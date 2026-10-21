@@ -1,5 +1,9 @@
 # graft's local graph cache — regenerable, not committed (run `graft build`).
 /graft/
+.trail/
+.gemini/
+AGENTS.md
+GEMINI.md
 experiments/
 Thesis-draft/
 .next/

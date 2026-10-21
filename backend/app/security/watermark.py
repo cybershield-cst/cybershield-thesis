@@ -75,7 +75,7 @@ def get_deep_model():
     return _DEEP_MODEL
 # QIM step: larger = more robust, more visible. Tuned to 30.0 for smooth, clean visuals
 # without visible grain, while preserving 100% extraction down to JPEG q60 and 50% downscale.
-DELTA = 40.0
+DELTA = 30.0
 # Coarse layer works on a 1/F-scale copy (~8F-px patterns). The largest F the image
 # has room for is used: 4 for full-size photos, 3 or 2 for small proofs.
 COARSE_FACTORS = (4, 3, 2)
@@ -333,6 +333,8 @@ def _texture_mask(y: np.ndarray) -> np.ndarray:
         c = p.cumsum(0).cumsum(1)
         return (c[k:, k:] - c[:-k, k:] - c[k:, :-k] + c[:-k, :-k])[:rows, :w] / (k * k)
 
+    # The image is processed in horizontal strips of whole 8x8 block rows, in
+    # order to not overload the memory
     for r0 in range(0, h, STRIP_ROWS):
         r1 = min(r0 + STRIP_ROWS, h)
         rows = np.clip(np.arange(r0 - r - 1, r1 + r + 1), 0, h - 1)  # edge padding at the border only
@@ -405,11 +407,20 @@ def _add_coarse(y: np.ndarray, payload: np.ndarray, key: bytes, factor: int, mas
     upsampled difference (times the mask for gentle)."""
     h, w = y.shape
     sw, sh = w // factor, h // factor
+    # downsample image by factor using box filter
+    # we use box filter because it is the most efficient filter for downsampling
     small = np.array(_as_float_image(y).resize((sw, sh), Image.Resampling.BOX), dtype=np.float32)
+    # add coarse watermark to small image
     marked = small.copy()
     _qim_blocks(marked, payload[_block_bit_map(_n_blocks(marked), _coarse_key(key))], COARSE_DELTA)
+    # compute difference between marked and small images
+    # it is done because we want to add the difference to the original image
     marked -= small
+    # upsample difference to original size using bicubic interpolation
+    # we use bicubic interpolation because it is the most efficient filter for upsampling
     diff = np.asarray(_as_float_image(marked).resize((w, h), Image.Resampling.BICUBIC))
+    # add difference to original image
+    # we add the difference in strips of whole 8x8 block rows, in order to not overload the memory
     for r0 in range(0, h, STRIP_ROWS):
         r1 = min(r0 + STRIP_ROWS, h)
         y[r0:r1] += diff[r0:r1] if mask is None else mask[r0:r1] * diff[r0:r1]
@@ -562,7 +573,7 @@ def extract(image_bytes: bytes, key: bytes, sizes: Iterable[tuple[int, int]] = (
 
 
 def extract_deep(img: Image.Image) -> tuple[str | None, bool]:
-    """Tier 4 Forensic Deep Decoder: Recovers 7-character text watermark from AI-inpainted images.
+    """Forensic Deep Decoder: Recovers 7-character text watermark from AI-inpainted images.
 
     Returns (tag_str, is_valid_ecc).
     - If 7-char text tag decoded with valid ECC: returns (tag_str, True).

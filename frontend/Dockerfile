@@ -1,0 +1,24 @@
+# Stage 1: build the static export (next.config.mjs: output "export" -> out/)
+FROM node:22-alpine AS build
+WORKDIR /src
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY . .
+# Same origin as the page: nginx proxies /api to the backend, so no CORS is needed
+ARG NEXT_PUBLIC_API_URL=/api
+ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL \
+    NEXT_TELEMETRY_DISABLED=1
+RUN npm run build
+
+# Stage 2: nginx serves the files and proxies the API (frontend/nginx/)
+FROM nginxinc/nginx-unprivileged:1.27-alpine
+
+USER root
+RUN apk update && apk upgrade --no-cache
+USER 101
+
+COPY nginx/default.conf /etc/nginx/conf.d/default.conf
+COPY nginx/api_proxy.conf nginx/security_headers.conf /etc/nginx/snippets/
+COPY --from=build /src/out /usr/share/nginx/html
+
+EXPOSE 8080

@@ -1,0 +1,8 @@
+# Secrets and local state never go into the image
+.env
+.env.*
+.venv/
+__pycache__/
+**/__pycache__/
+*.pyc
+_bench*

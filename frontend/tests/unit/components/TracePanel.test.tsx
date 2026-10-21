@@ -1,0 +1,240 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import TracePanel, { describeChanges, normalize, TraceResult, viaText } from "@/components/TracePanel";
+import { found, foundAligned, notFound, provenance } from "../../fixtures";
+import { bodyOf, mockFetch } from "../../helpers";
+
+const body = () => document.querySelector(".trace-body") as HTMLElement;
+
+describe("describeChanges", () => {
+  it("reports no change", () => {
+    expect(describeChanges({ leak_scale: 1.01, rotation_deg: 0.2, mirrored: false, perspective: false, area_covered: 0.99 }))
+      .toEqual(["no geometric change"]);
+  });
+  it("lists every alteration", () => {
+    expect(describeChanges({ leak_scale: 0.68, rotation_deg: -12.5, mirrored: true, perspective: true, area_covered: 0.53 })).toEqual([
+      "cropped to 53% of the image", "shrunk to 68%", "rotated 12.5°", "mirrored", "viewed at an angle (e.g. photo of a screen)",
+    ]);
+  });
+  it("handles enlargement, integer rotation and null scale", () => {
+    expect(describeChanges({ leak_scale: 1.5, rotation_deg: 90, mirrored: false, perspective: false, area_covered: 1 }))
+      .toEqual(["enlarged to 150%", "rotated 90°"]);
+    expect(describeChanges({ leak_scale: null, rotation_deg: 0, mirrored: false, perspective: false, area_covered: 1 }))
+      .toEqual(["no geometric change"]);
+  });
+});
+
+describe("viaText", () => {
+  it("joins the chain", () => {
+    expect(viaText({ via: ["a", "b"], leaked_mark_id: "", leaked_delivered_at: "" })).toBe("re-shared by a, then b");
+  });
+});
+
+describe("normalize", () => {
+  it("fills every missing section", () => {
+    const n = normalize({});
+    expect(n.found).toBe(false);
+    expect(n.analysis.report_id).toBe("—");
+    expect(n.file).toEqual({ format: "?", width: 0, height: 0, bytes: 0 });
+    expect(n.registration).toEqual({ attempted: false });
+    expect(n.exif.present).toBe(false);
+    expect(n.xmp.ai_opt_out).toBe(false);
+    expect(n.provenance).toBeNull();
+    expect((n as { reason: string }).reason).toBe("");
+  });
+  it("fills missing provenance arrays and keeps given values", () => {
+    const n = normalize({ found: false, reason: "r", provenance: { state: "Invalid" } as never, exif: { gps: true } as never });
+    expect(n.provenance).toMatchObject({ state: "Invalid", history: [], issues: [], checks_passed: [], actions: [], training_mining: {}, ingredients: [] });
+    expect(n.exif.gps).toBe(true);
+    expect((n as { reason: string }).reason).toBe("r");
+  });
+});
+
+describe("TraceResult", () => {
+  it("shows a direct match and file summary", () => {
+    render(<TraceResult result={found} raw={found} />);
+    expect(within(body()).getByText("Match found")).toBeInTheDocument();
+    expect(within(body()).getByText("Proof (visibly marked)")).toBeInTheDocument();
+    expect(within(body()).getByText("Read directly")).toBeInTheDocument();
+    expect(screen.getByText(/JPEG · 800×600 · 2.0 KB/)).toBeInTheDocument();
+  });
+
+  it("shows an aligned, re-shared match", () => {
+    render(<TraceResult result={foundAligned} raw={foundAligned} />);
+    const b = within(body());
+    expect(b.getByText("Original")).toBeInTheDocument();
+    expect(b.getByText("Aligned against your original first")).toBeInTheDocument();
+    expect(b.getByText(/cropped to 50%/)).toBeInTheDocument();
+    expect(b.getByText("b@x.com → c@y.com")).toBeInTheDocument();
+    expect(b.getByText(/re-shared by b@x.com, then c@y.com/)).toBeInTheDocument();
+    expect(b.getByText(/120 matching points/)).toBeInTheDocument();
+  });
+
+  it("shows no match with registration info and error", () => {
+    const { rerender } = render(<TraceResult result={notFound} raw={null} />);
+    expect(within(body()).getByText("No mark detected")).toBeInTheDocument();
+    expect(within(body()).getByText(/7 of your delivered originals/)).toBeInTheDocument();
+    rerender(<TraceResult result={{ ...notFound, registration: { attempted: true, error: true } }} raw={null} />);
+    expect(within(body()).getByText(/failed with an error/)).toBeInTheDocument();
+    rerender(<TraceResult result={{ ...notFound, registration: { attempted: false } }} raw={null} />);
+    expect(within(body()).queryByText(/delivered originals/)).toBeNull();
+  });
+
+  it("switches sections and marks the active tab", async () => {
+    render(<TraceResult result={found} raw={found} />);
+    const nav = within(screen.getByRole("navigation", { name: "Trace results" }));
+
+    await userEvent.click(nav.getByRole("button", { name: "C2PA" }));
+    expect(nav.getByRole("button", { name: "C2PA" })).toHaveAttribute("aria-current", "true");
+    const b = within(body());
+    expect(b.getByText("Valid")).toHaveClass("ok-text");
+    expect(b.getByText("Opened from original")).toBeInTheDocument();
+    expect(b.getByText("custom.act")).toBeInTheDocument();
+    expect(b.getByText("Earlier history")).toBeInTheDocument();
+    expect(b.getByText("not allowed")).toBeInTheDocument();
+    expect(b.getByText("2 integrity checks")).toBeInTheDocument();
+
+    await userEvent.click(nav.getByRole("button", { name: "EXIF" }));
+    expect(within(body()).getByText(/Contains GPS/)).toBeInTheDocument();
+    expect(within(body()).getByText("Canon")).toBeInTheDocument();
+    expect(within(body()).getByText("Other tags: Lens")).toBeInTheDocument();
+
+    await userEvent.click(nav.getByRole("button", { name: "XMP rights" }));
+    expect(within(body()).getByText("AI training reserved")).toBeInTheDocument();
+  });
+
+  it("displays tamper analysis when present", async () => {
+    const tamperedResult = {
+      ...found,
+      tamper: {
+        performed: true,
+        tampered: true,
+        tampered_pct: 2.5,
+        tampered_tile_count: 8,
+        total_tile_count: 320,
+        noise_floor: 2.1,
+        sensitivity: 3.5,
+        regions: [{ id: 1, grid: [5, 5] as [number, number], bbox: [160, 160, 192, 192] as [number, number, number, number], score: 45.2, z_score: 8.5 }],
+        overlay_base64: "data:image/jpeg;base64,/9j/4AAQSkZJRg==",
+      },
+    };
+    render(<TraceResult result={tamperedResult} raw={tamperedResult} />);
+    const nav = within(screen.getByRole("navigation", { name: "Trace results" }));
+    await userEvent.click(nav.getByRole("button", { name: /Tamper \/ Inpaint/ }));
+    const b = within(body());
+    expect(b.getByText("Tampering Detected")).toBeInTheDocument();
+    expect(b.getByText("2.5%")).toBeInTheDocument();
+    expect(b.getByText(/Modified Tiles/)).toBeInTheDocument();
+    expect(b.getByAltText("Tamper Localization Heatmap")).toBeInTheDocument();
+  });
+
+  it("shows empty sections", async () => {
+    render(<TraceResult result={notFound} raw={null} />);
+    const nav = within(screen.getByRole("navigation", { name: "Trace results" }));
+    await userEvent.click(nav.getByRole("button", { name: "C2PA" }));
+    expect(within(body()).getByText("No Content Credentials")).toBeInTheDocument();
+    await userEvent.click(nav.getByRole("button", { name: "EXIF" }));
+    expect(within(body()).getByText("No EXIF")).toBeInTheDocument();
+    await userEvent.click(nav.getByRole("button", { name: "XMP rights" }));
+    expect(within(body()).getByText("No XMP")).toBeInTheDocument();
+  });
+
+  it("describes C2PA issues and non-GPS EXIF / no opt-out XMP", async () => {
+    const r = {
+      ...found,
+      provenance: { ...provenance, state: "Invalid", issues: ["signingCredential.untrusted"], history: [], training_mining: {}, actions: [] },
+      exif: { ...found.exif, gps: false, other_tags: [] },
+      xmp: { ...found.xmp, ai_opt_out: false },
+    };
+    const { rerender } = render(<TraceResult result={r} raw={r} />);
+    const nav = within(screen.getByRole("navigation", { name: "Trace results" }));
+    await userEvent.click(nav.getByRole("button", { name: "C2PA" }));
+    expect(within(body()).getByText("Invalid")).toHaveClass("error");
+    expect(within(body()).getByText(/development certificate/)).toBeInTheDocument();
+    rerender(<TraceResult result={{ ...r, provenance: { ...r.provenance, issues: ["x", "y"] } }} raw={r} />);
+    expect(within(body()).getByText("Problems: x, y")).toBeInTheDocument();
+    await userEvent.click(nav.getByRole("button", { name: "EXIF" }));
+    expect(within(body()).getByText("No GPS location data.")).toBeInTheDocument();
+    await userEvent.click(nav.getByRole("button", { name: "XMP rights" }));
+    expect(within(body()).getByText("No AI opt-out")).toBeInTheDocument();
+  });
+
+  it("prints reports with a descriptive title and restores it", async () => {
+    document.title = "App";
+    render(<TraceResult result={found} raw={found} />);
+    await userEvent.click(screen.getByRole("button", { name: "Full forensic report" }));
+    expect(window.print).toHaveBeenCalled();
+    expect(document.title).toBe("forensic-report_leak_photo_2026-01-02");
+    expect(document.querySelector(".trace-report h1")).toHaveTextContent("Leak traced to recipient");
+    window.dispatchEvent(new Event("afterprint"));
+    expect(document.title).toBe("App");
+    await userEvent.click(screen.getByRole("button", { name: "Simple report" }));
+    expect(document.title).toBe("trace-summary_leak_photo_2026-01-02");
+  });
+
+  it("exports the raw JSON, not the normalised copy", async () => {
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    const blobs: Blob[] = [];
+    vi.mocked(URL.createObjectURL).mockImplementation((b) => { blobs.push(b as Blob); return "blob:x"; });
+    render(<TraceResult result={found} raw={{ raw: true }} />);
+    await userEvent.click(screen.getByRole("button", { name: "Export JSON" }));
+    expect(click).toHaveBeenCalled();
+    expect(JSON.parse(await blobs[0].text())).toEqual({ raw: true });
+  });
+
+  it("renders extra actions", () => {
+    render(<TraceResult result={found} raw={found} actions={<button>Extra</button>} />);
+    expect(screen.getByRole("button", { name: "Extra" })).toBeInTheDocument();
+  });
+});
+
+describe("TracePanel", () => {
+  async function upload() {
+    const input = document.querySelector("input[type=file]") as HTMLInputElement;
+    await userEvent.upload(input, new File(["x"], "leak.jpg", { type: "image/jpeg" }));
+    fireEvent.submit(input.form!);
+  }
+
+  it("uploads the file, shows the result and saves it", async () => {
+    vi.stubGlobal("prompt", vi.fn(() => "My title"));
+    const f = mockFetch([
+      { method: "POST", path: "/forensics/trace", body: found },
+      { method: "POST", path: "/forensics/reports" },
+    ]);
+    render(<TracePanel onError={vi.fn()} />);
+    await upload();
+    expect(await screen.findByText("Match found")).toBeInTheDocument();
+    expect(f.mock.calls[0][1]!.body).toBeInstanceOf(FormData);
+    await userEvent.click(screen.getByRole("button", { name: "Save to My reports" }));
+    expect(prompt).toHaveBeenCalledWith("Name this report (optional)", "leak photo.jpg");
+    expect(bodyOf(f, "/forensics/reports")).toEqual({ report_id: "rep-1", title: "My title" });
+    expect(await screen.findByRole("link", { name: /Saved/ })).toHaveAttribute("href", "/reports");
+  });
+
+  it("does not save when the prompt is cancelled", async () => {
+    vi.stubGlobal("prompt", vi.fn(() => null));
+    const f = mockFetch([{ method: "POST", path: "/forensics/trace", body: found }]);
+    render(<TracePanel onError={vi.fn()} />);
+    await upload();
+    await userEvent.click(await screen.findByRole("button", { name: "Save to My reports" }));
+    expect(f).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports trace and save errors", async () => {
+    const onError = vi.fn();
+    mockFetch([{ method: "POST", path: "/forensics/trace", status: 400, body: { detail: "bad image" } }]);
+    const { unmount } = render(<TracePanel onError={onError} />);
+    await upload();
+    await waitFor(() => expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: "bad image" })));
+    unmount();
+
+    vi.stubGlobal("prompt", vi.fn(() => ""));
+    mockFetch([{ method: "POST", path: "/forensics/trace", body: found }, { method: "POST", path: "/forensics/reports", status: 500 }]);
+    render(<TracePanel onError={onError} />);
+    await upload();
+    await userEvent.click(await screen.findByRole("button", { name: "Save to My reports" }));
+    await waitFor(() => expect(onError).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole("button", { name: "Save to My reports" })).toBeEnabled();
+  });
+});

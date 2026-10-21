@@ -1,0 +1,68 @@
+"""Periodic cleanup (plan.md 3.3), run every few minutes from the API lifespan.
+
+* Expired or used-up shares -> EXPIRED, and their wrapped DEK is destroyed, so the
+  link is cryptographically dead, not just refused by a status check.
+* Packages stuck in PROCESSING (never uploaded, or the worker died) -> FAILED, and
+  any raw unencrypted upload left in the ingest bucket is deleted.
+"""
+import asyncio
+import logging
+from datetime import timedelta
+
+from sqlalchemy import text
+
+from app.db import SessionLocal
+from app.storage import delete_ingest_object, ingest_key_for
+
+log = logging.getLogger("cst.maintenance")
+
+INTERVAL_SECONDS = 300
+STALE_PROCESSING = timedelta(hours=1)
+
+
+def run_cleanup() -> dict:
+    with SessionLocal() as db:
+        # Expired, or every file used up: the whole share ends
+        shares = db.execute(
+            text(
+                "UPDATE transfer_shares s SET status = 'EXPIRED', otp_hash = NULL, otp_expires_at = NULL "
+                "WHERE s.status = 'ACTIVE' AND (s.expires_at <= now() OR NOT EXISTS ("
+                "  SELECT 1 FROM share_items i WHERE i.share_id = s.share_id "
+                "  AND i.wrapped_dek IS NOT NULL AND i.download_count < s.max_downloads))"
+            )
+        ).rowcount
+        # Destroy the wrapped keys of ended shares and of used-up files, so those links
+        # are cryptographically dead, not just refused by a status check
+        db.execute(
+            text(
+                "UPDATE share_items i SET wrapped_dek = NULL FROM transfer_shares s "
+                "WHERE s.share_id = i.share_id AND i.wrapped_dek IS NOT NULL "
+                "  AND (s.status <> 'ACTIVE' OR i.download_count >= s.max_downloads)"
+            )
+        )
+        stale = db.execute(
+            text(
+                "UPDATE transfer_packages SET status = 'FAILED' "
+                "WHERE status = 'PROCESSING' AND created_at < now() - make_interval(secs => :secs) "
+                "RETURNING package_id, sender_id"
+            ),
+            {"secs": STALE_PROCESSING.total_seconds()},
+        ).all()
+        db.commit()
+
+    for package_id, sender_id in stale:
+        delete_ingest_object(ingest_key_for(sender_id, package_id))
+
+    result = {"shares_expired": shares, "packages_failed": len(stale)}
+    if shares or stale:
+        log.info("Cleanup: %s", result)
+    return result
+
+
+async def cleanup_loop() -> None:
+    while True:
+        try:
+            await asyncio.to_thread(run_cleanup)
+        except Exception:
+            log.exception("Cleanup run failed")
+        await asyncio.sleep(INTERVAL_SECONDS)

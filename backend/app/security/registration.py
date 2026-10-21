@@ -1,0 +1,193 @@
+"""Geometric recovery for leak tracing: undo crops, rotations, flips, screenshots
+and (to a degree) photos of a screen, by aligning the leak against the owner's
+original, then reading the forensic mark at the delivered geometry.
+
+Blind watermark reading fails after these, because block positions move. But the
+platform holds a 1600 px working copy of every original (made at upload), so the tracer
+can register the leak against it (non-blind detection):
+
+  1. screen:   cheap low-resolution feature match against each candidate original,
+               keep the few with the most geometric inliers
+  2. register: SIFT features + RANSAC homography, leak -> original coordinates
+               (the leak is also tried mirrored, since SIFT is not flip-invariant)
+  3. refine:   ECC alignment to sub-pixel accuracy (the fine layer needs <~0.5 px)
+  4. read:     warp the leak to each size that original was delivered at and vote,
+               counting only blocks the leak actually covers
+
+Prototype results on a synthetic 3000x2000 photo, then JPEG q80, both strengths:
+centre/corner crops, Instagram 4:5 and square crops with downscale, 90 deg and 7 deg
+rotation, mirroring, screenshot with borders at 80%, and a perspective + blur + noise
+"photo of a screen": all traced. Validate on real photos before relying on it.
+
+A recovered mark only counts if it matches a 64-bit ID in the sender's own
+watermark_log, so a wrong registration can't produce a false accusation.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+import cv2
+import numpy as np
+
+from app.security import watermark
+
+SCREEN_PX = 480        # stage 1: long edge for the quick candidate match
+REGISTER_PX = 1200     # stage 2: long edge for the precise match
+MIN_INLIERS_SCREEN = 8
+MIN_INLIERS = 10
+TOP_CANDIDATES = 3
+
+_sift_small = cv2.SIFT_create(nfeatures=800)
+_sift = cv2.SIFT_create(nfeatures=4000)
+
+
+@dataclass
+class Registered:
+    mark: bytes
+    layer: str
+    inliers: int
+    transform: dict
+
+
+def _gray(rgb: np.ndarray) -> np.ndarray:
+    return cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+
+
+def _luma(rgb: np.ndarray) -> np.ndarray:
+    return cv2.cvtColor(rgb, cv2.COLOR_RGB2YCrCb)[:, :, 0].astype(np.float32)
+
+
+def _shrink(gray: np.ndarray, long_edge: int) -> tuple[np.ndarray, float]:
+    s = min(1.0, long_edge / max(gray.shape))
+    return (cv2.resize(gray, None, fx=s, fy=s, interpolation=cv2.INTER_AREA) if s < 1 else gray), s
+
+
+def _features(gray: np.ndarray, long_edge: int, sift) -> tuple[list, np.ndarray | None, float]:
+    small, s = _shrink(gray, long_edge)
+    kp, desc = sift.detectAndCompute(small, None)
+    return kp, desc, s
+
+
+def _match(leak_f, orig_f, ransac_px: float) -> tuple[np.ndarray | None, int]:
+    """Homography leak -> original (full-resolution coordinates) and inlier count."""
+    kl, dl, sl = leak_f
+    ko, do, so = orig_f
+    if dl is None or do is None or len(kl) < 4 or len(ko) < 4:
+        return None, 0
+    pairs = cv2.BFMatcher(cv2.NORM_L2).knnMatch(dl, do, k=2)
+    good = [m for m, n in (p for p in pairs if len(p) == 2) if m.distance < 0.75 * n.distance]
+    if len(good) < 4:
+        return None, 0
+    src = np.float32([kl[m.queryIdx].pt for m in good]) / sl
+    dst = np.float32([ko[m.trainIdx].pt for m in good]) / so
+    H, inl = cv2.findHomography(src, dst, cv2.RANSAC, ransac_px / so)
+    if H is None:
+        return None, 0
+    return H, int(inl.sum())
+
+
+def _mirror(width: int) -> np.ndarray:
+    return np.array([[-1, 0, width - 1], [0, 1, 0], [0, 0, 1]], dtype=np.float64)
+
+
+class Leak:
+    """A leaked image, prepared once and matched against many candidate originals."""
+
+    def __init__(self, rgb: np.ndarray):
+        self.rgb = rgb
+        self.luma = _luma(rgb)
+        gray = _gray(rgb)
+        flipped = np.ascontiguousarray(gray[:, ::-1])
+        self.width = rgb.shape[1]
+        self.small = [_features(g, SCREEN_PX, _sift_small) for g in (gray, flipped)]
+        self._full = None
+        self._grays = (gray, flipped)
+
+    def full(self):
+        if self._full is None:
+            self._full = [_features(g, REGISTER_PX, _sift) for g in self._grays]
+        return self._full
+
+    def screen(self, original_rgb: np.ndarray) -> int:
+        """Stage 1: how well does this original match? (inlier count, 0 = no)."""
+        orig_f = _features(_gray(original_rgb), SCREEN_PX, _sift_small)
+        return max(_match(f, orig_f, 4.0)[1] for f in self.small)
+
+    def register(self, original_rgb: np.ndarray) -> tuple[np.ndarray | None, int]:
+        """Stage 2 + 3: refined homography leak -> original coordinates."""
+        orig_gray = _gray(original_rgb)
+        orig_f = _features(orig_gray, REGISTER_PX, _sift)
+        best, best_n = None, 0
+        for flipped, leak_f in enumerate(self.full()):
+            H, n = _match(leak_f, orig_f, 3.0)
+            if H is not None and n > best_n:
+                best, best_n = (H @ _mirror(self.width) if flipped else H), n
+        if best is None or best_n < MIN_INLIERS:
+            return None, best_n
+        return self._refine(best, original_rgb), best_n
+
+    def _refine(self, H: np.ndarray, original_rgb: np.ndarray) -> np.ndarray:
+        """ECC on the reference's luma: a small correcting homography for sub-pixel accuracy.
+        The reference is the 1600 px working copy, so full resolution is cheap here, and
+        it keeps the error small once scaled up to a larger delivered original."""
+        ho, wo = original_rgb.shape[:2]
+        in_orig = cv2.warpPerspective(self.luma, H, (wo, ho), flags=cv2.INTER_CUBIC)
+        valid = cv2.warpPerspective(np.ones_like(self.luma), H, (wo, ho))
+        s = 1.0
+        a = cv2.resize(_luma(original_rgb), None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
+        b = cv2.resize(in_orig, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
+        mask = (cv2.resize(valid, None, fx=s, fy=s) > 0.99).astype(np.uint8)
+        warp = np.eye(3, dtype=np.float32)
+        try:
+            _, warp = cv2.findTransformECC(
+                a, b, warp, cv2.MOTION_HOMOGRAPHY,
+                (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 60, 1e-6), mask, 5,
+            )
+        except cv2.error:
+            return H  # ECC didn't converge; the feature homography may still be good enough
+        S = np.diag([s, s, 1.0])
+        return np.linalg.inv(np.linalg.inv(S) @ warp @ S) @ H
+
+    def read(self, H: np.ndarray, original_size: tuple[int, int], delivered_size: tuple[int, int],
+             key: bytes) -> tuple[bytes | None, str | None]:
+        """Warp the leak to the delivered geometry and read the mark from covered blocks."""
+        wo, ho = original_size
+        wd, hd = delivered_size
+        to_delivered = np.diag([wd / wo, hd / ho, 1.0]) @ H
+        y = cv2.warpPerspective(self.luma, to_delivered, (wd, hd), flags=cv2.INTER_CUBIC)
+        valid = cv2.warpPerspective(np.ones_like(self.luma), to_delivered, (wd, hd), flags=cv2.INTER_LINEAR)
+        valid = cv2.erode(valid, np.ones((5, 5), np.uint8))  # drop edge pixels blended with the border
+        return watermark.extract_aligned(y, valid, key)  # float32 from OpenCV; no full-size float64 copies
+
+    def unwarp_rgb(self, H: np.ndarray, original_size: tuple[int, int], delivered_size: tuple[int, int]) -> np.ndarray:
+        """Warp the full-color leak back to the delivered geometry, undoing crops, rotations, skew and scaling."""
+        wo, ho = original_size
+        wd, hd = delivered_size
+        to_delivered = np.diag([wd / wo, hd / ho, 1.0]) @ H
+        return cv2.warpPerspective(self.rgb, to_delivered, (wd, hd), flags=cv2.INTER_CUBIC)
+
+
+
+def describe(H: np.ndarray, leak_size: tuple[int, int], original_size: tuple[int, int]) -> dict:
+    """Human-readable summary of how the leak differs from the original."""
+    a, b, c, d = H[0, 0], H[0, 1], H[1, 0], H[1, 1]
+    det = a * d - b * c
+    mirrored = det < 0
+    scale = math.sqrt(abs(det))  # original px per leak px
+    angle = math.degrees(math.atan2(c, a)) if not mirrored else math.degrees(math.atan2(-c, -a))
+    angle = (angle + 180) % 360 - 180
+    wl, hl = leak_size
+    corners = cv2.perspectiveTransform(np.float32([[[0, 0], [wl, 0], [wl, hl], [0, hl]]]), H)[0]
+    wo, ho = original_size
+    x0, y0 = np.clip(corners.min(0), 0, [wo, ho])
+    x1, y1 = np.clip(corners.max(0), 0, [wo, ho])
+    covered = float((x1 - x0) * (y1 - y0) / (wo * ho))
+    perspective = float(abs(H[2, 0]) * wl + abs(H[2, 1]) * hl) > 0.02
+    return {
+        "leak_scale": round(1 / scale, 3) if scale else None,  # leak px per original px
+        "rotation_deg": round(angle, 1),
+        "mirrored": bool(mirrored),
+        "perspective": perspective,
+        "area_covered": round(min(covered, 1.0), 3),
+    }

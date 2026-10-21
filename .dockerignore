@@ -1,0 +1,13 @@
+.git
+.gitignore
+.venv
+*/.venv
+experiments/.venv
+backend/.venv
+frontend/node_modules
+**/__pycache__
+**/*.pyc
+**/*.pyo
+**/*.pyd
+.pytest_cache
+experiments/test-outputs/real-world-wm-removed

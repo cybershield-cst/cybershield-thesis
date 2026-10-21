@@ -1,0 +1,16 @@
+# Ruff linter settings (`ruff check`), used locally and in CI (.github/workflows/backend.yml).
+# The rule set is listed explicitly so results don't change when Ruff's defaults do.
+target-version = "py312"
+line-length = 120
+
+[lint]
+select = [
+  "E4", "E7", "E9",  # pycodestyle: syntax and statement errors
+  "F",               # Pyflakes: undefined names, unused imports/variables
+  "I",               # isort: import order
+  "UP",              # pyupgrade: modern syntax for the target Python
+  "B",               # flake8-bugbear: likely bugs
+]
+ignore = [
+  "B008",  # FastAPI's Depends(), File() and Cookie() are meant to be called in argument defaults
+]

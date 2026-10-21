@@ -1,0 +1,66 @@
+from pathlib import Path
+
+from pydantic import SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=(_ENV_FILE, ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+
+    database_url: SecretStr
+    # MinIO object storage, as "host:port" or a URL ("https://..." turns TLS on)
+    minio_endpoint: str
+    # Address the *browser* uses for presigned upload URLs, when it differs from the one
+    # the API uses (e.g. in Docker: API -> minio:9000, browser -> localhost:9000)
+    minio_public_endpoint: str | None = None
+    minio_access_key: SecretStr
+    minio_secret_key: SecretStr
+    # Fixed, so presigning never has to ask the server for the bucket region
+    minio_region: str = "us-east-1"
+    ingest_bucket: str
+    vault_bucket: str
+    server_secret_a: SecretStr
+    jwt_secret: SecretStr
+    frontend_origin: str
+    # Unset in local dev: recipient codes are logged instead of emailed
+    resend_api_key: SecretStr | None = None
+    email_from: str = "CyberShield Transfer <onboarding@resend.dev>"
+
+    # Content Provenance (C2PA) signing of delivered copies
+    c2pa_key_path: str
+    c2pa_cert_path: str
+
+    # Redis Keystore
+    keystore_kek: SecretStr
+    cache_url: str
+
+    # RabbitMQ: the API publishes jobs, the background worker (app/worker.py) runs them
+    rabbitmq_url: SecretStr
+    # Jobs the worker runs at once. Each can hold a full-size image in memory (~1-3 GB
+    # at the 60 MP cap, watermark.MAX_PIXELS), so size this to the worker's RAM.
+    worker_concurrency: int = 2
+
+    # OpenTelemetry tracing. If set (e.g. "http://jaeger:4318"), traces are exported via OTLP.
+    otel_exporter_otlp_endpoint: str | None = None
+
+
+    @property
+    def redis_url(self) -> str:
+        return self.cache_url
+
+    @property
+    def cookie_secure(self) -> bool:
+        """Mark the session cookie Secure when the site is served over HTTPS."""
+        return self.frontend_origin.startswith("https://")
+
+
+settings = Settings()
+
+

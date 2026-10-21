@@ -1,0 +1,375 @@
+"""Identity management, MFA, session token tracking (plan.md 2.2)."""
+import hashlib
+import hmac
+import secrets
+import time
+from typing import Literal
+
+import pyotp
+from argon2 import PasswordHasher
+from argon2.exceptions import InvalidHashError, VerifyMismatchError
+from cryptography.exceptions import InvalidTag
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Response, status
+from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.config import settings
+from app.db import get_db
+from app.modules.auth.tokens import (
+    MFA_PENDING_TTL,
+    SESSION_COOKIE,
+    SESSION_TTL,
+    current_user,
+    decode,
+    issue,
+)
+from app.security import keystore
+from app.security.kdf import (
+    decrypt,
+    derive_kek,
+    encrypt,
+    generate_keypair,
+    new_salt,
+    password_secret_b,
+    server_secret_a,
+)
+
+router = APIRouter()
+hasher = PasswordHasher()  # Argon2id
+
+# Verified against when the email is unknown, so response time doesn't reveal which emails exist
+_DUMMY_HASH = hasher.hash("timing-equaliser")
+
+ISSUER = "CyberShield Transfer"
+USER_KEY_CONTEXT = b"user-private-key"
+
+
+def _user_kek(password: str, salt: bytes) -> bytes:
+    return derive_kek(server_secret_a(), password_secret_b(password, salt), USER_KEY_CONTEXT)
+
+
+class Credentials(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=12, max_length=256)
+
+
+class LoginBody(BaseModel):
+    email: EmailStr
+    password: str = Field(max_length=256)
+
+
+class MfaVerify(BaseModel):
+    mfa_token: str
+    # Exactly one: the authenticator code, or a one-time recovery code
+    code: str | None = Field(default=None, pattern=r"^\d{6}$")
+    recovery_code: str | None = Field(default=None, max_length=32)
+
+    @model_validator(mode="after")
+    def _one_factor(self):
+        if (self.code is None) == (self.recovery_code is None):
+            raise ValueError("give exactly one of code or recovery_code")
+        return self
+
+
+# --- Recovery codes (migration 019) ----------------------------------------------
+
+RECOVERY_CODE_COUNT = 10
+# No 0/O, 1/I/L: easy to copy by hand. 31 symbols, so ~4.95 bits per character:
+# a 10-character recovery code carries ~50 bits.
+_RECOVERY_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+
+
+def _normalise_recovery(code: str) -> str:
+    return "".join(c for c in code.upper() if c in _RECOVERY_ALPHABET)
+
+
+def _recovery_hash(user_id, code: str) -> str:
+    """Bound to the account, so equal codes on two accounts hash differently."""
+    return hashlib.sha256(f"cst-recovery|{user_id}|{_normalise_recovery(code)}".encode()).hexdigest()
+
+
+def new_recovery_codes(db: Session, user_id) -> list[str]:
+    """The account's recovery codes, created once at sign-up; returned for one-time display."""
+    codes = []
+    for _ in range(RECOVERY_CODE_COUNT):
+        raw = "".join(secrets.choice(_RECOVERY_ALPHABET) for _ in range(10))
+        codes.append(f"{raw[:5]}-{raw[5:]}")
+    db.execute(text("INSERT INTO recovery_codes (user_id, code_hash) VALUES (:u, :h)"),
+               [{"u": user_id, "h": _recovery_hash(user_id, c)} for c in codes])
+    return codes
+
+
+def use_recovery_code(db: Session, user_id, code: str) -> bool:
+    """Spend one recovery code (atomically, so it works exactly once)."""
+    used = db.execute(
+        text("UPDATE recovery_codes SET used_at = now() "
+             "WHERE user_id = :u AND code_hash = :h AND used_at IS NULL RETURNING user_id"),
+        {"u": user_id, "h": _recovery_hash(user_id, code)},
+    ).first()
+    db.commit()
+    return used is not None
+
+
+# --- Account recovery key (migration 020) --------------------------------------------
+# A second wrapping of the private key, under KEK(Secret A, recovery key). The recovery
+# key is random (30 characters, ~149 bits), shown once at sign-up and never stored, so
+# the server alone still can't unwrap anything. With it, a forgotten password can be
+# replaced without losing files.
+
+RECOVERY_KEY_CONTEXT = b"user-private-key-recovery"
+
+
+def new_recovery_key() -> str:
+    raw = "".join(secrets.choice(_RECOVERY_ALPHABET) for _ in range(30))
+    return "-".join(raw[i:i + 5] for i in range(0, 30, 5))
+
+
+def _recovery_kek(recovery_key: str) -> bytes:
+    # High-entropy random input, so HKDF alone suffices (no slow hash needed)
+    return derive_kek(server_secret_a(), _normalise_recovery(recovery_key).encode(), RECOVERY_KEY_CONTEXT)
+
+
+def _accept_totp(db: Session, user_id, secret: str | None, code: str) -> None:
+    """Check an authenticator code and spend its time step, so each code works once."""
+    step = _matching_totp_step(secret, code) if secret else None
+    if step is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid code")
+    fresh = db.execute(
+        text("UPDATE users SET totp_last_step = :s WHERE user_id = :id AND totp_last_step < :s RETURNING user_id"),
+        {"s": step, "id": user_id},
+    ).first()
+    db.commit()
+    if not fresh:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Code already used, wait for the next one")
+
+
+@router.post("/register", status_code=status.HTTP_201_CREATED)
+def register(body: Credentials, db: Session = Depends(get_db)):
+    email = body.email.lower()
+    mfa_secret = pyotp.random_base32()
+    salt = new_salt()
+    private_key, public_key = generate_keypair()
+    wrapped = encrypt(_user_kek(body.password, salt), private_key, aad=email.encode())
+    recovery_key = new_recovery_key()
+    recovery_wrapped = encrypt(_recovery_kek(recovery_key), private_key, aad=email.encode())
+    try:
+        user_id = db.execute(
+            text(
+                "INSERT INTO users (email, password_hash, mfa_secret, kdf_salt, public_key, wrapped_private_key, "
+                "  recovery_wrapped_private_key) "
+                "VALUES (:email, :hash, :mfa, :salt, :pub, :wrapped, :rwrapped) RETURNING user_id"
+            ),
+            {
+                "email": email, "hash": hasher.hash(body.password), "mfa": mfa_secret,
+                "salt": salt, "pub": public_key, "wrapped": wrapped, "rwrapped": recovery_wrapped,
+            },
+        ).scalar()
+        recovery_codes = new_recovery_codes(db, user_id)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, "Email already registered") from None
+
+    # Shown once: the frontend renders the URI as a QR code for the authenticator app,
+    # and lists the recovery codes and recovery key to save. Codes are stored only as
+    # hashes; the recovery key is not stored at all.
+    uri = pyotp.TOTP(mfa_secret).provisioning_uri(name=body.email, issuer_name=ISSUER)
+    return {"otpauth_uri": uri, "recovery_codes": recovery_codes, "recovery_key": recovery_key}
+
+
+@router.post("/login")
+def login(body: LoginBody, db: Session = Depends(get_db)):
+    email = body.email.lower()
+    row = db.execute(
+        text(
+            "SELECT user_id, password_hash, kdf_salt, wrapped_private_key "
+            "FROM users WHERE email = :email"
+        ),
+        {"email": email},
+    ).mappings().first()
+
+    try:
+        hasher.verify(row["password_hash"] if row else _DUMMY_HASH, body.password)
+    except (VerifyMismatchError, InvalidHashError):
+        row = None
+    if not row:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid email or password")
+
+    # The password is only in hand now, so unwrap the private key here and park it
+    # under the MFA token until the code is verified
+    private_key = decrypt(
+        _user_kek(body.password, bytes(row["kdf_salt"])),
+        bytes(row["wrapped_private_key"]),
+        aad=email.encode(),
+    )
+
+    # Password alone never grants a session: only this short-lived, MFA-only token
+    mfa_token, mfa_jti = issue(row["user_id"], "mfa_pending", MFA_PENDING_TTL)
+    keystore.put(mfa_jti, private_key, MFA_PENDING_TTL.total_seconds(), owner=str(row["user_id"]))
+    return {"mfa_token": mfa_token}
+
+
+def _matching_totp_step(secret: str, code: str) -> int | None:
+    """Time step of the code if valid now or up to two steps either side (clock drift)."""
+    totp = pyotp.TOTP(secret)
+    current = int(time.time() // totp.interval)
+    for step in (current - 2, current - 1, current, current + 1, current + 2):
+        if hmac.compare_digest(totp.at(step * totp.interval), code):
+            return step
+    return None
+
+
+@router.post("/mfa/verify")
+def verify_mfa(body: MfaVerify, response: Response, db: Session = Depends(get_db)):
+    claims = decode(body.mfa_token, "mfa_pending")
+    row = db.execute(
+        text("SELECT user_id, mfa_secret FROM users WHERE user_id = :id"),
+        {"id": claims["sub"]},
+    ).mappings().first()
+    if not row or not row["mfa_secret"]:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "MFA not configured")
+
+    if body.recovery_code is not None:
+        # Lost authenticator: a one-time recovery code stands in for the TOTP code
+        if not use_recovery_code(db, row["user_id"], body.recovery_code):
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid or already used recovery code")
+    else:
+        _accept_totp(db, row["user_id"], row["mfa_secret"], body.code)
+
+    private_key = keystore.pop(claims["jti"])
+    if private_key is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Login expired, sign in again")
+
+    session, session_jti = issue(row["user_id"], "session", SESSION_TTL)
+    keystore.put(session_jti, private_key, SESSION_TTL.total_seconds(), owner=str(row["user_id"]))
+    response.set_cookie(
+        SESSION_COOKIE,
+        session,
+        max_age=int(SESSION_TTL.total_seconds()),
+        httponly=True,
+        secure=settings.cookie_secure,  # HTTPS only when the site is served over HTTPS
+        samesite="lax",
+    )
+    return {"ok": True}
+
+
+class PasswordReset(BaseModel):
+    email: EmailStr
+    recovery_key: str = Field(max_length=64)
+    # Second factor, exactly one: the authenticator code, or a one-time recovery code
+    code: str | None = Field(default=None, pattern=r"^\d{6}$")
+    recovery_code: str | None = Field(default=None, max_length=32)
+    new_password: str = Field(min_length=12, max_length=256)
+
+    @model_validator(mode="after")
+    def _one_factor(self):
+        if (self.code is None) == (self.recovery_code is None):
+            raise ValueError("give exactly one of code or recovery_code")
+        return self
+
+
+@router.post("/password-reset")
+def reset_password(body: PasswordReset, db: Session = Depends(get_db)):
+    """Forgotten password: the recovery key unwraps the private key, which is re-wrapped
+    under the new password, so every file stays readable. Needs a second factor too, so
+    a stolen recovery key alone can't take over the account. Ends all sessions."""
+    email = body.email.lower()
+    invalid = HTTPException(status.HTTP_401_UNAUTHORIZED, "Email or recovery key is incorrect")
+    row = db.execute(
+        text("SELECT user_id, mfa_secret, recovery_wrapped_private_key FROM users WHERE email = :e"),
+        {"e": email},
+    ).mappings().first()
+    if not row or row["recovery_wrapped_private_key"] is None:
+        raise invalid
+    # Check the recovery key first, so a wrong key never spends a recovery code
+    try:
+        private_key = decrypt(_recovery_kek(body.recovery_key), bytes(row["recovery_wrapped_private_key"]),
+                              aad=email.encode())
+    except InvalidTag:
+        raise invalid from None
+
+    if body.recovery_code is not None:
+        if not use_recovery_code(db, row["user_id"], body.recovery_code):
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid or already used recovery code")
+    else:
+        _accept_totp(db, row["user_id"], row["mfa_secret"], body.code)
+
+    salt = new_salt()
+    db.execute(
+        text("UPDATE users SET password_hash = :h, kdf_salt = :s, wrapped_private_key = :w WHERE user_id = :u"),
+        {"h": hasher.hash(body.new_password), "s": salt, "u": row["user_id"],
+         "w": encrypt(_user_kek(body.new_password, salt), private_key, aad=email.encode())},
+    )
+    db.commit()
+    keystore.end_sessions(str(row["user_id"]))
+    return {"ok": True}
+
+
+@router.post("/logout")
+def logout(response: Response, cst_session: str | None = Cookie(default=None)):
+    if cst_session:
+        try:
+            keystore.pop(decode(cst_session, "session")["jti"])
+        except HTTPException:
+            pass  # already invalid; nothing to wipe
+    response.delete_cookie(SESSION_COOKIE)
+    return {"ok": True}
+
+
+@router.get("/me")
+def me(user: dict = Depends(current_user)):
+    return {"user_id": user["user_id"], "email": user["email"]}
+
+
+AiUse = Literal["allowed", "notAllowed"]
+
+
+class Profile(BaseModel):
+    """Credit and AI/ML terms embedded in every copy you share (XMP/IPTC, EXIF, C2PA), and
+    what the shareable (simple) trace report reveals. Empty strings clear a text field."""
+    creator_name: str | None = Field(default=None, max_length=200)
+    copyright_notice: str | None = Field(default=None, max_length=500)
+    website: str | None = Field(default=None, max_length=300, pattern=r"^(https?://\S+)?$")
+    # AI / ML use of delivered copies (C2PA vocabulary); everything reserved by default
+    ai_training: AiUse = "notAllowed"
+    ai_generative_training: AiUse = "notAllowed"
+    ai_inference: AiUse = "notAllowed"
+    data_mining: AiUse = "notAllowed"
+    ai_policy_url: str | None = Field(default=None, max_length=300, pattern=r"^(https?://\S+)?$")
+    # Simple trace report privacy
+    report_recipient: Literal["full", "masked", "hidden"] = "masked"
+    report_show_file_name: bool = True
+    report_show_analyst: bool = False
+
+    @field_validator("creator_name", "copyright_notice", "website", "ai_policy_url")
+    @classmethod
+    def _clean(cls, v):
+        if v is None:
+            return None
+        v = v.strip()
+        if any(ord(c) < 32 for c in v):
+            raise ValueError("control characters are not allowed")
+        return v or None
+
+
+PROFILE_FIELDS = tuple(Profile.model_fields)  # column names match field names
+
+
+@router.get("/profile", response_model=Profile)
+def get_profile(user: dict = Depends(current_user), db: Session = Depends(get_db)):
+    row = db.execute(
+        text(f"SELECT {', '.join(PROFILE_FIELDS)} FROM users WHERE user_id = :id"),
+        {"id": user["user_id"]},
+    ).mappings().first()
+    return dict(row)
+
+
+@router.put("/profile", response_model=Profile)
+def put_profile(body: Profile, user: dict = Depends(current_user), db: Session = Depends(get_db)):
+    # Field names come from the Profile model, never from the request, so this is not injectable
+    sets = ", ".join(f"{f} = :{f}" for f in PROFILE_FIELDS)
+    db.execute(text(f"UPDATE users SET {sets} WHERE user_id = :id"), {**body.model_dump(), "id": user["user_id"]})
+    db.commit()
+    return get_profile(user, db)

@@ -1,0 +1,6 @@
+-r requirements.txt
+pytest
+pytest-cov
+httpx2  # FastAPI/Starlette's TestClient needs it (plain httpx is no longer accepted)
+ruff  # linter, settings in ruff.toml
+testcontainers[postgres,redis]  # integration tests: throwaway Postgres and Redis in Docker

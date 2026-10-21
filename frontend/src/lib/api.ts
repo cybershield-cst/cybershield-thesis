@@ -1,0 +1,73 @@
+export const API_URL = process.env.NEXT_PUBLIC_API_URL
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+async function errorMessage(res: Response): Promise<string> {
+  let devDetail: string | null = null;
+  try {
+    const body = await res.json();
+    if (typeof body.detail === "string") devDetail = body.detail;
+    else if (Array.isArray(body.detail)) devDetail = body.detail.map((d: { msg: string }) => d.msg).join("; ");
+  } catch {
+    /* not JSON */
+  }
+
+  if (res.status === 504) {
+    return "The AI request timed out. Please try again or switch to the auto-routed free model.";
+  }
+
+  if (res.status === 502 || res.status === 503) {
+    if (devDetail) console.error("[Dev Error]", devDetail);
+    return "The system is currently experiencing high load. Please try again shortly.";
+  }
+
+  return devDetail ?? `${res.status} ${res.statusText}`;
+}
+
+/** Fetch against the API with the session cookie. Returns the raw Response. */
+export async function apiRaw(path: string, init: RequestInit = {}): Promise<Response> {
+  const isForm = init.body instanceof FormData;
+  const res = await fetch(`${API_URL}${path}`, {
+    ...init,
+    credentials: "include",
+    headers: isForm ? init.headers : { "Content-Type": "application/json", ...init.headers },
+  });
+  if (!res.ok) throw new ApiError(res.status, await errorMessage(res));
+  return res;
+}
+
+export async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await apiRaw(path, init);
+  return res.status === 204 ? (undefined as T) : res.json();
+}
+
+export const post = <T,>(path: string, body?: unknown) =>
+  api<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
+
+export function saveBlob(blob: Blob, fileName: string) {
+  const url = URL.createObjectURL(blob);
+  const a = Object.assign(document.createElement("a"), { href: url, download: fileName });
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+export function fileNameFrom(res: Response, fallback: string): string {
+  const m = res.headers.get("Content-Disposition")?.match(/filename\*=UTF-8''([^;]+)/);
+  return m ? decodeURIComponent(m[1]) : fallback;
+}
+
+export function formatBytes(n: number): string {
+  const units = ["B", "KB", "MB", "GB"];
+  let i = 0;
+  while (n >= 1024 && i < units.length - 1) {
+    n /= 1024;
+    i++;
+  }
+  return `${n.toFixed(i ? 1 : 0)} ${units[i]}`;
+}

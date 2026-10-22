@@ -1,0 +1,9 @@
+# Bandit configuration for CyberShield backend
+# Excluded checks for intentional patterns:
+# - B110: Try, Except, Pass (used in image EXIF parsing & optional deep watermark model fallbacks)
+# - B311: Standard random (used for exponential backoff network retry jitter, non-cryptographic)
+# - B406: xml.sax.saxutils.escape (used for escaping XML metadata attributes in C2PA manifests)
+skips:
+  - B110
+  - B311
+  - B406

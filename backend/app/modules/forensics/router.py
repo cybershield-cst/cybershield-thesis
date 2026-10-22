@@ -201,7 +201,7 @@ def save_report(body: SaveReport, user: dict = Depends(current_user), db: Sessio
 @router.get("/reports")
 def list_reports(user: dict = Depends(current_user), db: Session = Depends(get_db)):
     rows = db.execute(
-        text(f"SELECT {REPORT_LIST_COLUMNS} FROM trace_reports WHERE owner_id = :uid ORDER BY saved_at DESC LIMIT 500"),
+        text(f"SELECT {REPORT_LIST_COLUMNS} FROM trace_reports WHERE owner_id = :uid ORDER BY saved_at DESC LIMIT 500"),  # nosec B608
         {"uid": user["user_id"]},
     ).mappings().all()
     return [dict(r) for r in rows]
@@ -215,7 +215,7 @@ def get_report(
     db: Session = Depends(get_db),
 ):
     row = db.execute(
-        text(f"SELECT {REPORT_LIST_COLUMNS}, storage_key, sealed_dek FROM trace_reports "
+        text(f"SELECT {REPORT_LIST_COLUMNS}, storage_key, sealed_dek FROM trace_reports "  # nosec B608
              "WHERE report_id = :id AND owner_id = :uid"),
         {"id": report_id, "uid": user["user_id"]},
     ).mappings().first()

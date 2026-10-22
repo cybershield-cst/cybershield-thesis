@@ -150,7 +150,7 @@ def update_folder(folder_id: UUID, body: FolderUpdate, user: dict = Depends(curr
     sets = ", ".join(f"{k} = :{k}" for k in fields)
     try:
         row = db.execute(
-            text(f"UPDATE folders SET {sets} WHERE folder_id = :id RETURNING folder_id, name, parent_id, created_at"),
+            text(f"UPDATE folders SET {sets} WHERE folder_id = :id RETURNING folder_id, name, parent_id, created_at"),  # nosec B608
             {**fields, "id": folder_id},
         ).mappings().first()
         db.commit()

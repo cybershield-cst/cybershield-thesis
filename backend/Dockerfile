@@ -28,6 +28,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     TORCH_HOME=/opt/venv/torch_cache \
     PATH="/opt/venv/bin:$PATH"
+
+# Upgrade base packages to patch OS vulnerabilities
+RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
+
 COPY --from=build /opt/venv /opt/venv
 # The base image's own pip isn't needed either
 RUN python -m pip uninstall -y pip setuptools wheel 2>/dev/null || true

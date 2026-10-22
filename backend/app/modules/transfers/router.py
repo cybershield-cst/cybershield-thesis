@@ -214,7 +214,7 @@ def update_package(package_id: UUID, body: PackageUpdate, user: dict = Depends(c
     if not fields:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Nothing to change")
     sets = ", ".join(f"{k} = :{k}" for k in fields)
-    db.execute(text(f"UPDATE transfer_packages SET {sets} WHERE package_id = :id"), {**fields, "id": package_id})
+    db.execute(text(f"UPDATE transfer_packages SET {sets} WHERE package_id = :id"), {**fields, "id": package_id})  # nosec B608
     db.commit()
     if "watermark_enabled" in fields:
         # Invalidate any cached recipient copies so new deliveries reflect the toggle

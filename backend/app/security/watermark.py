@@ -481,10 +481,14 @@ def encode(img: Image.Image, fmt: str, *, icc: bytes | None = None, xmp: bytes |
     if exif:
         extra["exif"] = exif
     if fmt in ("JPEG", "MPO"):
+        # subsampling=0 means no chroma subsampling (4:4:4), which preserves the most detail
+        # quality=95 means 95% quality, which is a good balance between quality and file size
+        # xmp=xmp or b"" means that the xmp data is embedded in the image
         img.convert("RGB").save(buf, "JPEG", quality=95, subsampling=0, xmp=xmp or b"", **extra)
     elif fmt == "PNG":
         info = PngInfo()
         if xmp:
+            # add xmp data to png image in the iTXt chunk
             info.add_itxt("XML:com.adobe.xmp", xmp.decode())
         img.save(buf, "PNG", pnginfo=info, **extra)
     elif fmt == "WEBP":
@@ -492,9 +496,14 @@ def encode(img: Image.Image, fmt: str, *, icc: bytes | None = None, xmp: bytes |
         opts = {"lossless": True} if webp_lossless else {"quality": 95}
         img.save(buf, "WEBP", xmp=xmp or b"", **opts, **extra)
     elif fmt == "TIFF":
+        # tiffinfo={700: xmp} means that the xmp data is embedded in the image in the tiff tag 700
+        # compression="tiff_lzw" means that the image is compressed using lzw compression
         img.save(buf, "TIFF", compression="tiff_lzw", tiffinfo={700: xmp} if xmp else None, **extra)
     elif fmt == "HEIF":
         # Tested: both mark layers survive HEIC q70-q95, and a later JPEG q80 re-save
+        # convert the image to rgba if it is not already and save it in heif format
+        # quality=95 means 95% quality, which is a good balance between quality and file size
+        # xmp=xmp or None means that the xmp data is embedded in the image
         if img.mode not in ("RGB", "RGBA", "L"):
             img = img.convert("RGBA" if "A" in img.getbands() else "RGB")
         img.save(buf, "HEIF", quality=95, xmp=xmp or None, **extra)
@@ -505,16 +514,28 @@ def encode(img: Image.Image, fmt: str, *, icc: bytes | None = None, xmp: bytes |
 
 def webp_is_lossless(data: bytes) -> bool:
     """Walk the RIFF chunks: lossless WebP stores its image in a VP8L chunk."""
+    # check if the image is a webp image by checking the first 4 bytes and the 8th to 12th bytes
+    # if it is not a webp image or lossy webp image, return False
+    # if lossless webp, return True
     if data[:4] != b"RIFF" or data[8:12] != b"WEBP":
         return False
+    # move to the next chunk
     pos = 12
+    # iterate over the chunks
+    # we need at least 8 bytes to read the chunk type and size, if there are less, then it means we have reached the end of the file
+    # and there is no VP8L or VP8 chunk, so the image is not a webp image
     while pos + 8 <= len(data):
         fourcc, size = data[pos:pos + 4], int.from_bytes(data[pos + 4:pos + 8], "little")
+        # if the chunk type is "VP8L", it is a lossless webp image, return True
         if fourcc == b"VP8L":
             return True
+        # if the chunk type is "VP8 ", it is a lossy webp image, return False
         if fourcc == b"VP8 ":
             return False
+        # move to the next chunk
+        # if size is odd, add 1 to the position to move to the next chunk (chunk sizes are stored in little-endian format)
         pos += 8 + size + (size & 1)
+    # if no chunk type is found, return False
     return False
 
 
@@ -565,7 +586,9 @@ def extract(image_bytes: bytes, key: bytes, sizes: Iterable[tuple[int, int]] = (
         if (sw, sh) in tried or abs(sw / sh - aspect) > 0.01 * aspect:
             continue
         tried.add((sw, sh))
+        # Resize image to the given size using bicubic resampling
         resized = np.asarray(_as_float_image(y).resize((sw, sh), Image.Resampling.BICUBIC), dtype=np.float32)
+        # Extract the watermark from the resized image
         mark, _ = _extract_at(resized, key)
         if mark is not None:
             return mark

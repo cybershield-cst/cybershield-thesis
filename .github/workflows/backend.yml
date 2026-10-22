@@ -1,0 +1,154 @@
+name: Backend CI
+
+on:
+  # Adds a 'Run workflow' button in the Actions tab
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'backend/**'
+      - 'database/migrations/**'
+      - 'scripts/**'
+      - '.github/workflows/backend.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/**'
+      - 'database/migrations/**'
+      - 'scripts/**'
+      - '.github/workflows/backend.yml'
+
+jobs:
+  quality:
+    name: Code Quality & Filesystem Scan
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Check Python syntax
+        run: python -m compileall app/
+
+      # Rules are in backend/ruff.toml; GitHub output format annotates problems on the PR diff
+      - name: Lint with Ruff
+        run: ruff check . --output-format github
+
+      # AST security analysis; rules and skips configured in backend/bandit.yaml (CI only)
+      - name: Security scan with Bandit
+        run: |
+          pip install bandit
+          bandit -r app/ -c bandit.yaml
+
+      # trivy scans for vulnerabilities in the backend filesystem
+      - name: Run Trivy filesystem scan on backend
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: "fs"
+          scan-ref: "backend"
+          format: "sarif"
+          severity: "CRITICAL,HIGH"
+          exit-code: "1"
+          # Only fail on vulnerabilities that have a fix: unfixed OS CVEs can't be acted on yet
+          ignore-unfixed: true
+          output: "trivy-backend-fs.sarif"
+          # SARIF lists every severity unless told otherwise
+          limit-severities-for-sarif: true
+
+      # Always runs, so the report shows on the run's Summary page even when the scan fails
+      - name: Show fs scan results
+        if: always() && hashFiles('trivy-backend-fs.sarif') != ''
+        uses: b-zurg/sarif-to-markdown@v1
+        with:
+          file-path: trivy-backend-fs.sarif
+
+  tests:
+    name: Unit & Integration Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      # C2PA manifest signing needs dev certs in backend/.c2pa/ which is gitignored
+      - name: Generate C2PA dev keys
+        run: python ../scripts/generate_c2pa.py
+
+      - name: Run unit tests
+        run: python -m pytest tests/unit -o addopts="" -q
+
+      # Starts a throwaway Postgres with Testcontainers (Docker is on the runner)
+      - name: Run integration tests
+        run: python -m pytest tests/integration -o addopts="" -q --cov=app --cov-report=term
+
+  container:
+    name: Docker Build & Trivy Image Scan
+    needs: [quality, tests]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # backend/Dockerfile copies backend/.c2pa, which is gitignored: generate throwaway dev keys
+      - name: Generate C2PA dev keys for Docker build
+        run: |
+          pip install cryptography
+          python scripts/generate_c2pa.py
+
+      - name: Build Backend & Worker Docker Image
+        run: docker build -t cybershield-backend:latest backend
+
+      # Verify that both the API (app.main) and background worker (app.worker) import cleanly
+      - name: Smoke test Backend & Worker container
+        run: |
+          docker run --rm cybershield-backend:latest python -c "import app.main; import app.worker; print('CyberShield container modules loaded successfully')"
+
+      - name: Run Trivy container image scan
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: "image"
+          image-ref: "cybershield-backend:latest"
+          format: "sarif"
+          scanners: "vuln"
+          trivyignores: ".trivyignore"
+          severity: "CRITICAL,HIGH"
+          exit-code: "1"
+          # Only fail on vulnerabilities that have a fix: unfixed OS CVEs can't be acted on yet
+          ignore-unfixed: true
+          output: "trivy-backend-image.sarif"
+          # SARIF lists every severity unless told otherwise
+          limit-severities-for-sarif: true
+
+      # Always runs, so the report shows on the run's Summary page even when the scan fails
+      - name: Show image scan results
+        if: always() && hashFiles('trivy-backend-image.sarif') != ''
+        uses: b-zurg/sarif-to-markdown@v1
+        with:
+          file-path: trivy-backend-image.sarif

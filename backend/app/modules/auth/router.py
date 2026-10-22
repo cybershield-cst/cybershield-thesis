@@ -360,7 +360,7 @@ PROFILE_FIELDS = tuple(Profile.model_fields)  # column names match field names
 @router.get("/profile", response_model=Profile)
 def get_profile(user: dict = Depends(current_user), db: Session = Depends(get_db)):
     row = db.execute(
-        text(f"SELECT {', '.join(PROFILE_FIELDS)} FROM users WHERE user_id = :id"),
+        text(f"SELECT {', '.join(PROFILE_FIELDS)} FROM users WHERE user_id = :id"),  # nosec B608
         {"id": user["user_id"]},
     ).mappings().first()
     return dict(row)
@@ -370,6 +370,6 @@ def get_profile(user: dict = Depends(current_user), db: Session = Depends(get_db
 def put_profile(body: Profile, user: dict = Depends(current_user), db: Session = Depends(get_db)):
     # Field names come from the Profile model, never from the request, so this is not injectable
     sets = ", ".join(f"{f} = :{f}" for f in PROFILE_FIELDS)
-    db.execute(text(f"UPDATE users SET {sets} WHERE user_id = :id"), {**body.model_dump(), "id": user["user_id"]})
+    db.execute(text(f"UPDATE users SET {sets} WHERE user_id = :id"), {**body.model_dump(), "id": user["user_id"]})  # nosec B608
     db.commit()
     return get_profile(user, db)

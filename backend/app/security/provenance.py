@@ -235,8 +235,8 @@ def sign(asset: bytes, fmt: str, original: bytes, *, title: str, edits: list[str
             }}},
         ],
     }
-    # Thumbnails OFF: an ingredient thumbnail would embed a copy of the owner's
-    # unwatermarked original, and for proof shares, the full-resolution image
+    # Thumbnails OFF: an ingredient thumbnail would embed a copy of the owner's unwatermarked original in metadata
+    # This would allow users to extract the original and bypass watermarking
     settings = c2pa.Settings.from_dict({"builder": {"thumbnail": {"enabled": False}}})
     context = c2pa.ContextBuilder().with_settings(settings).build()
     signer = c2pa.Signer.from_info(c2pa.C2paSignerInfo(b"es256", chain, key, None))

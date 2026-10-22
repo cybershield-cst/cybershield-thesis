@@ -1,0 +1,4 @@
+# Trivy ignore file
+# Ignore development C2PA signing private keys generated for testing/builds
+/app/.c2pa/signer.key
+backend/.c2pa/signer.key

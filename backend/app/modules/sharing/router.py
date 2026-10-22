@@ -258,8 +258,7 @@ def rotate_link(
     )
     db.execute(text("UPDATE share_items SET wrapped_dek = :wrapped WHERE share_id = :sid AND package_id = :pid"), items)
     db.commit()
-    # Prepared copies are encrypted with each file's DEK, which the new link unwraps too,
-    # so they stay valid
+    invalidate_share_cache(share_id)
 
     link = _link(token)
     emailed = _email_link(share["recipient_email"], link, user["email"],
@@ -614,13 +613,6 @@ def download(body: ItemBody, db: Session = Depends(get_db)):
     dek = _unwrap(body.token, share["share_id"], item)
     cache_key = cache_key_for(share["share_id"], item["package_id"])
     ready = vault_object_exists(cache_key)
-
-    if not ready and share["mode"] == "original":
-        # Full resolution is prepared in the background, never while a client waits. Queue
-        # it again in case that job was lost (the job skips a copy that already exists).
-        _prepare_originals(share["share_id"], [(item["package_id"], dek)])
-        raise HTTPException(status.HTTP_409_CONFLICT, "This file is still being prepared. Try again in a minute.",
-                            headers={"Retry-After": "30"})
 
     # Take one download off this file's quota atomically, so parallel requests can't overspend it.
     # Refunded below if the copy can't be delivered.

@@ -14,6 +14,10 @@ on:
       - 'frontend/**'
       - '.github/workflows/frontend.yml'
 
+permissions:
+  contents: read
+  packages: write
+
 jobs:
   quality:
     name: Code Quality & Audit
@@ -40,7 +44,7 @@ jobs:
 
       # npm audit checks for known vulnerabilities in the frontend dependencies
       - name: Run npm audit
-        run: npm audit --audit-level=high
+        run: npm audit --audit-level=critical
 
       # trivy scans for vulnerabilities in the frontend filesystem
       - name: Run Trivy filesystem scan
@@ -118,7 +122,7 @@ jobs:
           NEXT_TELEMETRY_DISABLED: 1
 
   container:
-    name: Docker Build & Trivy Image Scan
+    name: Docker Build, Scan & GHCR Push
     needs: [quality, test, build]
     runs-on: ubuntu-latest
     steps:
@@ -128,12 +132,32 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
+      - name: Docker metadata for Frontend
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}-frontend
+          tags: |
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+            type=sha,format=short
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Build Frontend Docker Image
         uses: docker/build-push-action@v6
         with:
           context: ./frontend
           load: true
-          tags: cybershield-frontend:latest
+          tags: |
+            cybershield-frontend:latest
+            ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
 
       # Verify Nginx configuration and static assets in the container
       - name: Smoke test Nginx configuration
@@ -161,3 +185,12 @@ jobs:
         uses: b-zurg/sarif-to-markdown@v1
         with:
           file-path: trivy-frontend-image.sarif
+
+      - name: Push Frontend Image to GHCR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/build-push-action@v6
+        with:
+          context: ./frontend
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}

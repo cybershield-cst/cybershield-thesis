@@ -192,5 +192,19 @@ def process_delivery_item(share_id: UUID, package_id: UUID, dek: bytes) -> dict:
 
 
 def run(payload: dict) -> dict:
-    return process_delivery_item(UUID(payload["share_id"]), UUID(payload["package_id"]),
-                                 bytes.fromhex(payload["dek_hex"]))
+    if "dek_hex" in payload:
+        dek = bytes.fromhex(payload["dek_hex"])
+    elif "token" in payload:
+        with SessionLocal() as db:
+            row = db.execute(
+                text("SELECT wrapped_dek FROM share_items WHERE share_id = :sid AND package_id = :pid"),
+                {"sid": payload["share_id"], "pid": payload["package_id"]},
+            ).mappings().first()
+            if not row or row["wrapped_dek"] is None:
+                return {"status": "ITEM_NOT_FOUND", "error": "File not in this share"}
+            from app.modules.sharing.router import _share_kek
+            dek = decrypt(_share_kek(payload["token"]), bytes(row["wrapped_dek"]),
+                          aad=share_item_aad(UUID(payload["share_id"]), UUID(payload["package_id"])))
+    else:
+        raise KeyError("dek_hex or token required")
+    return process_delivery_item(UUID(payload["share_id"]), UUID(payload["package_id"]), dek)

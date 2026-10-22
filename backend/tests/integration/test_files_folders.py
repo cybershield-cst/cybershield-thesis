@@ -1,6 +1,8 @@
 import io
 
 from harness import Photographer
+
+# pyrefly: ignore[missing-import]
 from images import jpeg, png
 from PIL import Image
 from sqlalchemy import text
@@ -13,9 +15,9 @@ def test_upload_is_encrypted_at_rest_and_owner_gets_exact_bytes(engine, minio):
 
     f = ana.http.get(f"/transfers/{pid}").json()
     assert f["status"] == "READY" and f["is_image"] and f["shareable"]
-    # The raw upload is gone; the vault holds only ciphertext (file + thumbnail)
+    # The raw upload is gone; the vault holds only ciphertext (file + thumbnail + working copy)
     assert not minio.keys("test-ingest")
-    assert minio.keys("test-vault") == {f"vault/{pid}", f"vault/{pid}.thumb"}
+    assert minio.keys("test-vault") == {f"vault/{pid}", f"vault/{pid}.thumb", f"vault/{pid}.base"}
     stored = minio.data("test-vault", f"vault/{pid}")
     assert original not in stored and stored[:3] != b"\xff\xd8\xff"
 
@@ -134,5 +136,5 @@ def test_deleting_a_folder_crypto_shreds_everything_inside(engine, minio, db):
     assert ana.http.delete(f"/folders/{a}").status_code == 204
     assert ana.http.get("/folders/all").json() == []
     assert [f["package_id"] for f in ana.http.get("/transfers").json()] == [keep]
-    assert minio.keys("test-vault") == {f"vault/{keep}", f"vault/{keep}.thumb"}
+    assert minio.keys("test-vault") == {f"vault/{keep}", f"vault/{keep}.thumb", f"vault/{keep}.base"}
     assert db.execute(text("SELECT count(*) FROM transfer_packages")).scalar() == 1

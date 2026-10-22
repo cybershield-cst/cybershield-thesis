@@ -21,7 +21,7 @@ from PIL import Image
 from sqlalchemy import text
 
 from app.db import SessionLocal
-from app.security import custody, metadata, provenance, registration, tamper, watermark
+from app.security import custody, kdf, metadata, provenance, registration, tamper, watermark
 from app.security.kdf import base_aad, decrypt, server_secret_a
 from app.storage import read_vault_object, read_vault_object_if_exists
 
@@ -39,12 +39,18 @@ def _rgb(image) -> np.ndarray:
 def _original_rgb(c: dict) -> np.ndarray | None:
     """One candidate's 1600 px working copy (made at upload), decrypted with the DEK the
     API opened for this trace. None if it has none (not a supported image)."""
-    ciphertext = read_vault_object_if_exists(c["base_key"])
+    base_key = c.get("base_key") or (kdf.base_key_for(c["storage_key"]) if "storage_key" in c else None)
+    ciphertext = read_vault_object_if_exists(base_key) if base_key else None
+    aad = base_aad(c["package_id"])
+    if ciphertext is None and "storage_key" in c:
+        ciphertext = read_vault_object_if_exists(c["storage_key"])
+        aad = kdf.package_aad(c["package_id"])
     if ciphertext is None:
         return None
     try:
-        return _rgb(watermark.load(decrypt(bytes.fromhex(c["dek_hex"]), ciphertext, aad=base_aad(c["package_id"]))))
-    except watermark.UnsupportedImage:
+        raw = decrypt(bytes.fromhex(c["dek_hex"]), ciphertext, aad=aad)
+        return _rgb(watermark.load(raw))
+    except Exception:
         return None
 
 

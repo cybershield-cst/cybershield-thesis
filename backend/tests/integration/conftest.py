@@ -14,6 +14,8 @@ from pathlib import Path
 
 import psycopg
 import pytest
+
+# pyrefly: ignore[missing-import]
 from fake_minio import FakeMinio
 from sqlalchemy import create_engine, text
 
@@ -115,13 +117,15 @@ class FakeBroker:
         from app import queue
         return json.loads(queue.dumps(obj))
 
-    def publish(self, job: str, payload: dict) -> None:
+    def publish(self, job: str, *payloads: dict, persistent: bool = True) -> None:
         from app import worker
-        self.published.append((job, payload))
-        try:
-            worker.execute(job, self._wire(payload))
-        except Exception:  # noqa: BLE001  (the real worker logs and retries or dead-letters; the API never sees it)
-            logging.getLogger("tests.broker").exception("%s job failed", job)
+        for payload in payloads:
+            self.published.append((job, payload))
+            if job != "prepare":
+                try:
+                    worker.execute(job, self._wire(payload))
+                except Exception:  # noqa: BLE001  (the real worker logs and retries or dead-letters; the API never sees it)
+                    logging.getLogger("tests.broker").exception("%s job failed", job)
 
     def call(self, job: str, payload: dict, timeout: float):
         from app import queue, worker

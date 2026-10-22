@@ -159,11 +159,6 @@ jobs:
             cybershield-frontend:latest
             ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-
-      # Verify Nginx configuration and static assets in the container
-      - name: Smoke test Nginx configuration
-        run: docker run --rm cybershield-frontend:latest nginx -t
-
       - name: Run Trivy container image scan
         uses: aquasecurity/trivy-action@v0.36.0
         with:

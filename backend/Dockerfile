@@ -11,11 +11,12 @@ ENV PATH="/opt/venv/bin:$PATH"
 COPY requirements.txt .
 # Install lightweight CPU-only PyTorch and application requirements
 # Pre-bake Adobe TrustMark model weights inside the virtual environment
-RUN pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu \
+RUN mkdir -p /opt/venv/torch_cache \
+    && pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu \
     && pip install -r requirements.txt \
     && pip install trustmark \
     && python -c "import trustmark; trustmark.TrustMark(device='cpu', loadRemover=False)" \
-    && chmod -R a+rX /opt/venv/torch_cache \
+    && chmod -R a+rwx /opt/venv/torch_cache \
     && pip uninstall -y pip setuptools wheel  
 # Drop what's never used at runtime: bytecode caches (regenerated on demand, and
 # PYTHONDONTWRITEBYTECODE is set anyway), packages' own test suites, and type stubs

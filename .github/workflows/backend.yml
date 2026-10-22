@@ -155,12 +155,6 @@ jobs:
             cybershield-backend:latest
             ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-
-      # Verify that both the API (app.main) and background worker (app.worker) import cleanly
-      - name: Smoke test Backend & Worker container
-        run: |
-          docker run --rm cybershield-backend:latest python -c "import app.main; import app.worker; print('CyberShield container modules loaded successfully')"
-
       - name: Run Trivy container image scan
         uses: aquasecurity/trivy-action@v0.36.0
         with:

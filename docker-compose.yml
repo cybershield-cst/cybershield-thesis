@@ -91,7 +91,7 @@ services:
 
   # FastAPI. Not published to the host: reachable only through nginx (web).
   backend:
-    build: ./backend
+    image: ghcr.io/rocketonthemoon/cybershield-thesis-backend:latest
     env_file: backend/.env
     ports:
       - 8000:8000
@@ -130,7 +130,7 @@ services:
   # Background worker: runs every ingest, delivery and forensics job from RabbitMQ (app/worker.py).
   # Scale out with `docker compose up --scale worker=N`; each replica runs WORKER_CONCURRENCY jobs.
   worker:
-    build: ./backend
+    image: ghcr.io/rocketonthemoon/cybershield-thesis-backend:latest
     init: true
     command: python -m app.worker
     env_file: backend/.env
@@ -148,10 +148,7 @@ services:
   # nginx: serves the static frontend and proxies /api to the backend, with rate
   # limits, concurrency caps and body-size limits (frontend/nginx/default.conf)
   web:
-    build:
-      context: ./frontend
-      args:
-        NEXT_PUBLIC_API_URL: /api
+    image: ghcr.io/rocketonthemoon/cybershield-thesis-frontend:latest
     ports:
       - "8080:8080"
     depends_on:

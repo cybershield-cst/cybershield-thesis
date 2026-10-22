@@ -1,0 +1,170 @@
+services:
+  # Object storage. The API creates both buckets at startup (app/storage.py ensure_buckets).
+  # Console: http://localhost:9001
+  minio:
+    # minio/minio is no longer on Docker Hub; this is the quay.io build
+    image: quay.io/minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY}
+      # Browsers PUT uploads straight to MinIO with presigned URLs: the dev server (3000)
+      # and the nginx container (8080)
+      MINIO_API_CORS_ALLOW_ORIGIN: http://localhost:3000,http://localhost:8080
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio-data:/data
+    networks:
+      - backend
+    healthcheck:
+      test: [ "CMD", "mc", "ready", "local" ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # Job queue between the API and the worker (app/queue.py). Management UI: http://localhost:15672
+  rabbitmq:
+    image: rabbitmq:4-management
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD}
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+      - ./rabbitmq.conf:/etc/rabbitmq/conf.d/10-logging.conf:ro
+    networks:
+      - backend
+    healthcheck:
+      test: [ "CMD", "rabbitmq-diagnostics", "-q", "ping" ]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:18.6
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      - "5432:5432"
+    volumes:
+      # Postgres 18+ keeps data in a versioned subfolder; mount the parent
+      - pg-data:/var/lib/postgresql
+      # Runs once, on first start with an empty volume
+      - ./database/migrations:/docker-entrypoint-initdb.d:ro
+    networks:
+      - backend
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}" ]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    command: redis-server --save "" --appendonly no
+    ports:
+      - "6379:6379"
+    networks:
+      - backend
+    restart: unless-stopped
+
+  # Distributed tracing with Jaeger & OpenTelemetry (UI: http://localhost:16686)
+  jaeger:
+    image: jaegertracing/jaeger:latest
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "16686:16686"
+      - "4317:4317"
+      - "4318:4318"
+    networks:
+      - backend
+    restart: unless-stopped
+
+  # FastAPI. Not published to the host: reachable only through nginx (web).
+  backend:
+    build: ./backend
+    env_file: backend/.env
+    ports:
+      - 8000:8000
+    environment:
+      # Inside Docker, every dependency is reached by service name
+      &service-env
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      CACHE_URL: redis://redis:6379/0
+      RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
+      MINIO_ENDPOINT: minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY}
+      # ...but presigned upload URLs are opened by the browser, on the host
+      MINIO_PUBLIC_ENDPOINT: localhost:9000
+      # Share links and CORS: the site is served by nginx on port 8080
+      FRONTEND_ORIGIN: http://localhost:8080
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+      OTEL_METRICS_EXPORTER: "none"
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+    depends_on: &service-deps
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      jaeger:
+        condition: service_started
+    networks:
+      - backend
+      - frontend
+    restart: unless-stopped
+
+  # Background worker: runs every ingest, delivery and forensics job from RabbitMQ (app/worker.py).
+  # Scale out with `docker compose up --scale worker=N`; each replica runs WORKER_CONCURRENCY jobs.
+  worker:
+    build: ./backend
+    init: true
+    command: python -m app.worker
+    env_file: backend/.env
+    environment:
+      <<: *service-env
+      # Each job can hold a full-size image in memory (~1-3 GB at the 60 MP cap)
+      WORKER_CONCURRENCY: 2
+    depends_on: *service-deps
+    # Give running jobs time to finish on `docker compose stop` (app/worker.py SHUTDOWN_GRACE_S)
+    stop_grace_period: 130s
+    networks:
+      - backend
+    restart: unless-stopped
+
+  # nginx: serves the static frontend and proxies /api to the backend, with rate
+  # limits, concurrency caps and body-size limits (frontend/nginx/default.conf)
+  web:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_URL: /api
+    ports:
+      - "8080:8080"
+    depends_on:
+      - backend
+    networks:
+      - frontend
+    restart: unless-stopped
+
+networks:
+  backend:
+  frontend:
+
+volumes:
+  minio-data:
+  rabbitmq-data:
+  pg-data:

@@ -16,8 +16,8 @@ import time
 import uuid
 from uuid import UUID
 
-from PIL import Image
 import numpy as np
+from PIL import Image
 from sqlalchemy import text
 
 from app.db import SessionLocal

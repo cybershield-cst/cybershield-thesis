@@ -45,7 +45,7 @@ jobs:
       - name: Lint with Ruff
         run: ruff check . --output-format github
 
-      # AST security analysis; rules and skips configured in backend/bandit.yaml (CI only)
+      # SAST security analysis; rules and skips configured in backend/bandit.yaml (CI only)
       - name: Security scan with Bandit
         run: |
           pip install bandit

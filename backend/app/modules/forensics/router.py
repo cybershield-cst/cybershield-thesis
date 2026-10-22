@@ -27,7 +27,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.db import get_db
-from app.modules.auth.tokens import current_private_key, current_user, optional_private_key, optional_user
+from app.modules.auth.tokens import current_private_key, current_user
 from app.queue import run_forensics
 from app.security.kdf import base_key_for, decrypt, encrypt, new_dek, open_sealed, package_aad, report_aad, seal
 from app.storage import delete_vault_object, read_vault_object, write_vault_object

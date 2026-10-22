@@ -1,5 +1,4 @@
 import numpy as np
-import pytest
 from PIL import Image, ImageDraw
 
 from app.security import tamper

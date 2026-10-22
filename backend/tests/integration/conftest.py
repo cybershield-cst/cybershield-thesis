@@ -81,6 +81,7 @@ def redis_url():
 @pytest.fixture(scope="session", autouse=True)
 def wire_redis(redis_url):
     import redis
+
     from app.security import keystore
     r = redis.from_url(redis_url)
     keystore._redis = r

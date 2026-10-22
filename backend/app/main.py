@@ -6,6 +6,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
+from app.db import engine
 from app.maintenance import cleanup_loop
 from app.modules.account.router import router as account_router
 from app.modules.auth.router import router as auth_router
@@ -14,6 +15,7 @@ from app.modules.forensics.router import router as forensics_router
 from app.modules.sharing.router import router as sharing_router
 from app.modules.transfers.router import router as transfers_router
 from app.storage import ensure_buckets
+from app.telemetry import init_telemetry
 
 
 @asynccontextmanager
@@ -25,8 +27,6 @@ async def lifespan(app: FastAPI):
     with contextlib.suppress(asyncio.CancelledError):
         await cleanup
 
-from app.db import engine
-from app.telemetry import init_telemetry
 
 app = FastAPI(title="CyberShield Transfer", lifespan=lifespan)
 init_telemetry("cst-api", app=app, engine=engine)

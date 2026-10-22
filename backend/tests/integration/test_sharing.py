@@ -2,6 +2,7 @@ import io
 from urllib.parse import unquote
 
 from harness import Client, Photographer, in_days
+
 # pyrefly: ignore [missing-import]
 from images import jpeg, png
 from PIL import Image

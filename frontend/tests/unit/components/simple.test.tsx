@@ -115,5 +115,17 @@ describe("ThemeToggle", () => {
     expect(theme2).not.toBe(theme1);
     expect(localStorage.getItem("cst-theme")).toBe(theme2);
   });
+
+  it("respects stored theme and switches on first click after reload", async () => {
+    localStorage.setItem("cst-theme", "dark");
+    document.documentElement.setAttribute("data-theme", "dark");
+    render(<ThemeToggle />);
+    const btn = await screen.findByRole("button", { name: "Switch to light theme" });
+    expect(btn).toBeInTheDocument();
+
+    await userEvent.click(btn);
+    expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+    expect(localStorage.getItem("cst-theme")).toBe("light");
+  });
 });
 

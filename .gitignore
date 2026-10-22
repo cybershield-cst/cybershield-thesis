@@ -31,3 +31,5 @@ data/
 *.dll
 *.msi
 *.bat
+docker-compose.staged.yml
+docker-compose.yml

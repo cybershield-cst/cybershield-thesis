@@ -11,7 +11,7 @@ pyjwt
 pyotp
 numpy
 opencv-python-headless  # leak alignment (security/registration.py), used by the worker
-pillow>=11.1.0
+pillow>=13.0.0
 pillow-heif
 python-multipart
 email-validator

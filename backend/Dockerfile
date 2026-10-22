@@ -14,7 +14,7 @@ COPY requirements.txt .
 RUN mkdir -p /opt/venv/torch_cache \
     && pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu \
     && pip install -r requirements.txt \
-    && pip install trustmark \
+    && pip install trustmark "pillow>=13.0.0" \
     && python -c "import trustmark; trustmark.TrustMark(device='cpu', loadRemover=False)" \
     && chmod -R a+rwx /opt/venv/torch_cache \
     && pip uninstall -y pip setuptools wheel  

@@ -1,9 +1,13 @@
 """Generate C2PA development certificate chain (chain.pem) and private key (signer.key)."""
 import datetime as dt
 from pathlib import Path
+# pyrefly: ignore[missing-import]
 from cryptography import x509
+# pyrefly: ignore[missing-import]
 from cryptography.x509.oid import NameOID, ExtendedKeyUsageOID
+# pyrefly: ignore[missing-import]
 from cryptography.hazmat.primitives import hashes, serialization
+# pyrefly: ignore[missing-import]
 from cryptography.hazmat.primitives.asymmetric import ec
 
 

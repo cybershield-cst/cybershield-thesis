@@ -1,25 +1,29 @@
 services:
   # Object storage. The API creates both buckets at startup (app/storage.py ensure_buckets).
   # Console: http://localhost:9001
-  minio:
+  rustfs:
     # minio/minio is no longer on Docker Hub; this is the quay.io build
-    image: quay.io/minio/minio:latest
+    image: rustfs/rustfs:latest
     command: server /data --console-address ":9001"
     environment:
-      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY}
-      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY}
-      # Browsers PUT uploads straight to MinIO with presigned URLs: the dev server (3000)
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY}
+      RUSTFS_ROOT_USER: ${RUSTFS_ACCESS_KEY}
+      RUSTFS_ROOT_PASSWORD: ${RUSTFS_SECRET_KEY}
+      # Browsers PUT uploads straight to RustFS with presigned URLs: the dev server (3000)
       # and the nginx container (8080)
-      MINIO_API_CORS_ALLOW_ORIGIN: http://localhost:3000,http://localhost:8080
+      RUSTFS_CORS_ALLOWED_ORIGINS: http://localhost:3000,http://localhost:8080
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_CONSOLE_CORS_ALLOWED_ORIGINS: http://localhost:3000,http://localhost:8080
     ports:
       - "9000:9000"
       - "9001:9001"
     volumes:
-      - minio-data:/data
+      - rustfs-data:/data
     networks:
       - backend
     healthcheck:
-      test: [ "CMD", "mc", "ready", "local" ]
+      test: [ "CMD", "curl", "-f", "http://localhost:9000/health" ]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -101,9 +105,9 @@ services:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       CACHE_URL: redis://redis:6379/0
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
-      MINIO_ENDPOINT: minio:9000
-      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY}
-      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY}
+      MINIO_ENDPOINT: rustfs:9000
+      MINIO_ACCESS_KEY: ${RUSTFS_ACCESS_KEY}
+      MINIO_SECRET_KEY: ${RUSTFS_SECRET_KEY}
       # ...but presigned upload URLs are opened by the browser, on the host
       MINIO_PUBLIC_ENDPOINT: localhost:9000
       # Share links and CORS: the site is served by nginx on port 8080
@@ -114,7 +118,7 @@ services:
     depends_on: &service-deps
       postgres:
         condition: service_healthy
-      minio:
+      rustfs:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
@@ -165,6 +169,6 @@ networks:
   frontend:
 
 volumes:
-  minio-data:
+  rustfs-data:
   rabbitmq-data:
   pg-data:

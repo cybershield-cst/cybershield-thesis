@@ -180,6 +180,11 @@ def register(body: Credentials, db: Session = Depends(get_db)):
 
 
 def _check_mfa_lockout(user_id: str | int) -> None:
+    """Raise HTTPException 429 during account MFA backoff or lockout.
+
+    Retry-After gives the remaining wait in seconds. Otherwise return normally;
+    Redis errors propagate, while an unconfigured Redis client skips the check.
+    """
     locked, remaining = keystore.is_mfa_locked(user_id)
     if locked:
         minutes = max(1, (remaining + 59) // 60)
@@ -197,6 +202,13 @@ def _check_mfa_lockout(user_id: str | int) -> None:
 
 @router.post("/login")
 def login(body: LoginBody, db: Session = Depends(get_db)):
+    """Verify the password and return a five-minute mfa_token for factor verification.
+
+    Cache the private key for the pending challenge without creating a session or
+    clearing the account's MFA failure budget. Raise HTTPException 401 for invalid
+    credentials, or 429 with Retry-After in seconds for MFA backoff or lockout.
+    Database and Redis errors, and InvalidTag when unwrapping the key, propagate.
+    """
     email = body.email.lower()
     row = db.execute(
         text(
@@ -241,6 +253,19 @@ def _matching_totp_step(secret: str, code: str) -> int | None:
 
 @router.post("/mfa/verify")
 def verify_mfa(body: MfaVerify, response: Response, db: Session = Depends(get_db)):
+    """Exchange a pending login token and a TOTP or recovery code for a session.
+
+    Consume the accepted factor and pending key, cache the session key, set an
+    HttpOnly session cookie on response, and return {"ok": True}. An accepted
+    factor clears account and challenge failures even if the pending key then expires.
+    Rejected factors count against both budgets and can consume the challenge.
+
+    Raise HTTPException 401 for invalid, expired, or wrong-type tokens, unavailable
+    challenges or MFA setup, or invalid or reused factors. Missing or undecryptable
+    pending keys count as expired challenges. Account backoff or lockout raises 429
+    with Retry-After in seconds, including when triggered by this attempt.
+    Database and Redis errors propagate.
+    """
     claims = decode(body.mfa_token, "mfa_pending")
     user_id = str(claims["sub"])
     jti = claims["jti"]
@@ -314,7 +339,15 @@ class PasswordReset(BaseModel):
 def reset_password(body: PasswordReset, db: Session = Depends(get_db)):
     """Forgotten password: the recovery key unwraps the private key, which is re-wrapped
     under the new password, so every file stays readable. Needs a second factor too, so
-    a stolen recovery key alone can't take over the account. Ends all sessions."""
+    a stolen recovery key alone can't take over the account. Ends all sessions.
+
+    Consume the accepted TOTP or recovery code, clear account MFA failures, and
+    return {"ok": True}. Raise HTTPException 401 for an unknown email, unavailable
+    recovery wrapping, a recovery key that fails authentication, or an invalid or
+    reused factor. A wrong recovery key does not spend a factor or failure attempt.
+    Rejected factors share the login MFA budget; backoff or lockout raises 429 with
+    Retry-After in seconds. Database and Redis errors propagate.
+    """
     email = body.email.lower()
     invalid = HTTPException(status.HTTP_401_UNAUTHORIZED, "Email or recovery key is incorrect")
     row = db.execute(

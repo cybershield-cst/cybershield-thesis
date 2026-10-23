@@ -89,7 +89,10 @@ def get_mfa_backoff_seconds(attempt: int) -> int:
 
 def is_mfa_locked(user_id: str | int) -> tuple[bool, int]:
     """Check if the account is currently locked out or in backoff.
-    Returns (is_locked, remaining_seconds).
+
+    Return (is_locked, remaining_seconds), treating a missing lock, a lock without
+    a positive TTL, or an unconfigured Redis client as (False, 0).
+    Redis errors propagate.
     """
     if not _redis:
         return False, 0
@@ -101,8 +104,19 @@ def is_mfa_locked(user_id: str | int) -> tuple[bool, int]:
 
 
 def record_mfa_failure(user_id: str | int, jti: str | None = None) -> tuple[int, int, bool]:
-    """Atomically record a failed MFA factor attempt for the account and challenge.
-    Returns (account_failures, challenge_failures, is_locked).
+    """Record a failed MFA factor for an account and optional pending-token jti.
+
+    Return (account_failures, challenge_failures, is_locked), where is_locked means
+    this call set backoff. Account failures expire after 900 seconds without renewal;
+    a supplied nonempty jti's failure count expires 600 seconds after its last failure.
+    Apply the account's backoff schedule and attempt to consume the pending key at
+    three challenge failures or five account failures. Key decryption errors are
+    swallowed by pop(), leaving an undecryptable entry until it expires.
+
+    Counter updates are transactional; account expiration, lockout, and challenge
+    consumption happen separately. Redis errors propagate and may leave partial
+    effects. Without a Redis client, return (1, 1, False) without recording anything;
+    otherwise the challenge count is zero when jti is omitted or empty.
     """
     if not _redis:
         return 1, 1, False
@@ -138,7 +152,12 @@ def record_mfa_failure(user_id: str | int, jti: str | None = None) -> tuple[int,
 
 
 def clear_mfa_failures(user_id: str | int, jti: str | None = None) -> None:
-    """Reset the failure budget upon successful factor verification."""
+    """Reset the account failure budget and lockout after successful factor verification.
+
+    Also clear challenge failures for a nonempty pending-token jti, leaving other
+    challenges' counters intact. Without a Redis client, do nothing; Redis errors
+    otherwise propagate.
+    """
     if not _redis:
         return
     uid = str(user_id)

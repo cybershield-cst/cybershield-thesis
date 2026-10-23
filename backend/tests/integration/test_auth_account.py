@@ -214,3 +214,52 @@ def test_totp_uri_matches_the_stored_secret(engine, minio):
     ana = Photographer(engine, minio)
     body = ana.register()
     assert pyotp.parse_uri(body["otpauth_uri"]).issuer == "CyberShield Transfer"
+
+
+def test_failed_mfa_guesses_consume_pending_challenge(engine, minio):
+    ana = Photographer(engine, minio)
+    ana.register()
+    r = ana.http.post("/auth/login", json={"email": ana.email, "password": ana.password})
+    token = r.json()["mfa_token"]
+
+    # 1st and 2nd failed guess return 401
+    r1 = ana.http.post("/auth/mfa/verify", json={"mfa_token": token, "code": "000000"})
+    assert r1.status_code == 401 and r1.json()["detail"] == "Invalid code"
+
+    r2 = ana.http.post("/auth/mfa/verify", json={"mfa_token": token, "code": "000001"})
+    assert r2.status_code == 401 and r2.json()["detail"] == "Invalid code"
+
+    # 3rd failed guess exhausts the challenge limit and triggers backoff
+    r3 = ana.http.post("/auth/mfa/verify", json={"mfa_token": token, "code": "000002"})
+    assert r3.status_code in (401, 429)
+
+    # Challenge is consumed: even the correct code on this token is rejected as expired/already used
+    r4 = ana.http.post("/auth/mfa/verify", json={"mfa_token": token, "code": ana.code()})
+    assert r4.status_code in (401, 429)
+
+
+def test_account_mfa_attempt_budget_persists_across_token_renewal_and_locks_out(engine, minio):
+    ana = Photographer(engine, minio)
+    ana.register()
+
+    # Challenge 1: 2 failed guesses
+    r1 = ana.http.post("/auth/login", json={"email": ana.email, "password": ana.password})
+    t1 = r1.json()["mfa_token"]
+    ana.http.post("/auth/mfa/verify", json={"mfa_token": t1, "code": "000000"})
+    ana.http.post("/auth/mfa/verify", json={"mfa_token": t1, "code": "000001"})
+
+    # Attacker renews challenge: budget is preserved, not reset
+    r2 = ana.http.post("/auth/login", json={"email": ana.email, "password": ana.password})
+    assert r2.status_code == 200
+    t2 = r2.json()["mfa_token"]
+
+    # Challenge 2: 1 failed guess (total account failures now = 3 -> backoff active)
+    r3 = ana.http.post("/auth/mfa/verify", json={"mfa_token": t2, "code": "000002"})
+    # Account is now in backoff (HTTP 429)
+    assert r3.status_code == 429
+    assert "Retry-After" in r3.headers
+
+    # While in backoff, login renewal is also blocked
+    r_renew = ana.http.post("/auth/login", json={"email": ana.email, "password": ana.password})
+    assert r_renew.status_code == 429
+

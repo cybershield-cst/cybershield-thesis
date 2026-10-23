@@ -61,3 +61,89 @@ def reset() -> None:
     """Flush all session keys from Redis (for tests / maintenance)."""
     if _redis:
         _redis.flushdb()
+
+
+# --- MFA attempt budget and lockout -------------------------------------------
+
+MFA_MAX_ACCOUNT_ATTEMPTS = 5
+MFA_MAX_CHALLENGE_ATTEMPTS = 3
+MFA_LOCKOUT_SECONDS = 900
+MFA_ATTEMPT_WINDOW_SECONDS = 900
+
+
+def get_mfa_backoff_seconds(attempt: int) -> int:
+    """Increasing backoff for failed MFA attempts:
+    Attempt 1-2: 0s
+    Attempt 3: 5s
+    Attempt 4: 30s
+    Attempt 5+: 900s (15 min lockout)
+    """
+    if attempt >= 5:
+        return MFA_LOCKOUT_SECONDS
+    if attempt == 4:
+        return 30
+    if attempt == 3:
+        return 5
+    return 0
+
+
+def is_mfa_locked(user_id: str | int) -> tuple[bool, int]:
+    """Check if the account is currently locked out or in backoff.
+    Returns (is_locked, remaining_seconds).
+    """
+    if not _redis:
+        return False, 0
+    key = f"mfa_lock:{user_id}"
+    ttl = _redis.ttl(key)
+    if ttl and ttl > 0:
+        return True, ttl
+    return False, 0
+
+
+def record_mfa_failure(user_id: str | int, jti: str | None = None) -> tuple[int, int, bool]:
+    """Atomically record a failed MFA factor attempt for the account and challenge.
+    Returns (account_failures, challenge_failures, is_locked).
+    """
+    if not _redis:
+        return 1, 1, False
+
+    uid = str(user_id)
+    pipe = _redis.pipeline()
+    acct_key = f"mfa_attempts:{uid}"
+    pipe.incr(acct_key)
+    pipe.ttl(acct_key)
+    if jti:
+        jti_key = f"mfa_challenge_attempts:{jti}"
+        pipe.incr(jti_key)
+        pipe.expire(jti_key, 600)
+    results = pipe.execute()
+
+    acct_fails = int(results[0])
+    acct_ttl = int(results[1])
+    if acct_ttl < 0:
+        _redis.expire(acct_key, MFA_ATTEMPT_WINDOW_SECONDS)
+
+    jti_fails = int(results[2]) if jti else 0
+
+    backoff = get_mfa_backoff_seconds(acct_fails)
+    is_locked = False
+    if backoff > 0:
+        is_locked = True
+        _redis.set(f"mfa_lock:{uid}", "1", ex=backoff)
+
+    if jti and (jti_fails >= MFA_MAX_CHALLENGE_ATTEMPTS or acct_fails >= MFA_MAX_ACCOUNT_ATTEMPTS):
+        pop(jti)
+
+    return acct_fails, jti_fails, is_locked
+
+
+def clear_mfa_failures(user_id: str | int, jti: str | None = None) -> None:
+    """Reset the failure budget upon successful factor verification."""
+    if not _redis:
+        return
+    uid = str(user_id)
+    keys = [f"mfa_attempts:{uid}", f"mfa_lock:{uid}"]
+    if jti:
+        keys.append(f"mfa_challenge_attempts:{jti}")
+    _redis.delete(*keys)
+

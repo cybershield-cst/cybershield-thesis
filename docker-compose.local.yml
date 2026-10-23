@@ -114,7 +114,6 @@ services:
       FRONTEND_ORIGIN: http://localhost:8080
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
       OTEL_METRICS_EXPORTER: "none"
-      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
     depends_on: &service-deps
       postgres:
         condition: service_healthy

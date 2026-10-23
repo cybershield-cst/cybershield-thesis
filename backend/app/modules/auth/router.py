@@ -270,54 +270,55 @@ def verify_mfa(body: MfaVerify, response: Response, db: Session = Depends(get_db
     user_id = str(claims["sub"])
     jti = claims["jti"]
 
-    _check_mfa_lockout(user_id)
+    with keystore.mfa_guard(user_id):
+        _check_mfa_lockout(user_id)
 
-    # Challenge must exist in keystore (if it was consumed or expired, fail fast)
-    if keystore.get(jti) is None:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Login expired or already used, sign in again")
+        # Challenge must exist in keystore (if it was consumed or expired, fail fast)
+        if keystore.get(jti) is None:
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Login expired or already used, sign in again")
 
-    row = db.execute(
-        text("SELECT user_id, mfa_secret FROM users WHERE user_id = :id"),
-        {"id": claims["sub"]},
-    ).mappings().first()
-    if not row or not row["mfa_secret"]:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "MFA not configured")
+        row = db.execute(
+            text("SELECT user_id, mfa_secret FROM users WHERE user_id = :id"),
+            {"id": claims["sub"]},
+        ).mappings().first()
+        if not row or not row["mfa_secret"]:
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "MFA not configured")
 
-    try:
-        if body.recovery_code is not None:
-            # Lost authenticator: a one-time recovery code stands in for the TOTP code
-            if not use_recovery_code(db, row["user_id"], body.recovery_code):
-                raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid or already used recovery code")
-        else:
-            _accept_totp(db, row["user_id"], row["mfa_secret"], body.code)
-    except HTTPException as exc:
-        if exc.status_code == status.HTTP_401_UNAUTHORIZED:
-            acct_fails, jti_fails, is_now_locked = keystore.record_mfa_failure(user_id, jti)
-            if is_now_locked:
-                _check_mfa_lockout(user_id)
-            if jti_fails >= keystore.MFA_MAX_CHALLENGE_ATTEMPTS:
-                raise HTTPException(
-                    status.HTTP_401_UNAUTHORIZED,
-                    "Too many invalid attempts for this login challenge. Please sign in again.",
-                ) from None
-        raise
+        try:
+            if body.recovery_code is not None:
+                # Lost authenticator: a one-time recovery code stands in for the TOTP code
+                if not use_recovery_code(db, row["user_id"], body.recovery_code):
+                    raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid or already used recovery code")
+            else:
+                _accept_totp(db, row["user_id"], row["mfa_secret"], body.code)
+        except HTTPException as exc:
+            if exc.status_code == status.HTTP_401_UNAUTHORIZED:
+                acct_fails, jti_fails, is_now_locked = keystore.record_mfa_failure(user_id, jti)
+                if is_now_locked:
+                    _check_mfa_lockout(user_id)
+                if jti_fails >= keystore.MFA_MAX_CHALLENGE_ATTEMPTS:
+                    raise HTTPException(
+                        status.HTTP_401_UNAUTHORIZED,
+                        "Too many invalid attempts for this login challenge. Please sign in again.",
+                    ) from None
+            raise
 
-    keystore.clear_mfa_failures(user_id, jti)
-    private_key = keystore.pop(jti)
-    if private_key is None:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Login expired, sign in again")
+        keystore.clear_mfa_failures(user_id, jti)
+        private_key = keystore.pop(jti)
+        if private_key is None:
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Login expired, sign in again")
 
-    session, session_jti = issue(row["user_id"], "session", SESSION_TTL)
-    keystore.put(session_jti, private_key, SESSION_TTL.total_seconds(), owner=str(row["user_id"]))
-    response.set_cookie(
-        SESSION_COOKIE,
-        session,
-        max_age=int(SESSION_TTL.total_seconds()),
-        httponly=True,
-        secure=settings.cookie_secure,  # HTTPS only when the site is served over HTTPS
-        samesite="lax",
-    )
-    return {"ok": True}
+        session, session_jti = issue(row["user_id"], "session", SESSION_TTL)
+        keystore.put(session_jti, private_key, SESSION_TTL.total_seconds(), owner=str(row["user_id"]))
+        response.set_cookie(
+            SESSION_COOKIE,
+            session,
+            max_age=int(SESSION_TTL.total_seconds()),
+            httponly=True,
+            secure=settings.cookie_secure,  # HTTPS only when the site is served over HTTPS
+            samesite="lax",
+        )
+        return {"ok": True}
 
 
 class PasswordReset(BaseModel):
@@ -358,39 +359,40 @@ def reset_password(body: PasswordReset, db: Session = Depends(get_db)):
         raise invalid
 
     user_id = str(row["user_id"])
-    _check_mfa_lockout(user_id)
+    with keystore.mfa_guard(user_id):
+        _check_mfa_lockout(user_id)
 
-    # Check the recovery key first, so a wrong key never spends a recovery code
-    try:
-        private_key = decrypt(_recovery_kek(body.recovery_key), bytes(row["recovery_wrapped_private_key"]),
-                              aad=email.encode())
-    except InvalidTag:
-        raise invalid from None
+        # Check the recovery key first, so a wrong key never spends a recovery code
+        try:
+            private_key = decrypt(_recovery_kek(body.recovery_key), bytes(row["recovery_wrapped_private_key"]),
+                                  aad=email.encode())
+        except InvalidTag:
+            raise invalid from None
 
-    try:
-        if body.recovery_code is not None:
-            if not use_recovery_code(db, row["user_id"], body.recovery_code):
-                raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid or already used recovery code")
-        else:
-            _accept_totp(db, row["user_id"], row["mfa_secret"], body.code)
-    except HTTPException as exc:
-        if exc.status_code == status.HTTP_401_UNAUTHORIZED:
-            acct_fails, _, is_now_locked = keystore.record_mfa_failure(user_id)
-            if is_now_locked:
-                _check_mfa_lockout(user_id)
-        raise
+        try:
+            if body.recovery_code is not None:
+                if not use_recovery_code(db, row["user_id"], body.recovery_code):
+                    raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid or already used recovery code")
+            else:
+                _accept_totp(db, row["user_id"], row["mfa_secret"], body.code)
+        except HTTPException as exc:
+            if exc.status_code == status.HTTP_401_UNAUTHORIZED:
+                acct_fails, _, is_now_locked = keystore.record_mfa_failure(user_id)
+                if is_now_locked:
+                    _check_mfa_lockout(user_id)
+            raise
 
-    keystore.clear_mfa_failures(user_id)
+        keystore.clear_mfa_failures(user_id)
 
-    salt = new_salt()
-    db.execute(
-        text("UPDATE users SET password_hash = :h, kdf_salt = :s, wrapped_private_key = :w WHERE user_id = :u"),
-        {"h": hasher.hash(body.new_password), "s": salt, "u": row["user_id"],
-         "w": encrypt(_user_kek(body.new_password, salt), private_key, aad=email.encode())},
-    )
-    db.commit()
-    keystore.end_sessions(str(row["user_id"]))
-    return {"ok": True}
+        salt = new_salt()
+        db.execute(
+            text("UPDATE users SET password_hash = :h, kdf_salt = :s, wrapped_private_key = :w WHERE user_id = :u"),
+            {"h": hasher.hash(body.new_password), "s": salt, "u": row["user_id"],
+             "w": encrypt(_user_kek(body.new_password, salt), private_key, aad=email.encode())},
+        )
+        db.commit()
+        keystore.end_sessions(str(row["user_id"]))
+        return {"ok": True}
 
 
 @router.post("/logout")

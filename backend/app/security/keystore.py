@@ -1,7 +1,11 @@
 """Scalable keystore: unwrapped private keys are encrypted with KEYSTORE_KEK
 using AES-256-GCM and stored in Redis with native TTL.
 """
+import secrets
+from contextlib import contextmanager
+
 import redis
+from fastapi import HTTPException, status
 
 from app.config import settings
 from app.security.kdf import decrypt, encrypt
@@ -69,6 +73,62 @@ MFA_MAX_ACCOUNT_ATTEMPTS = 5
 MFA_MAX_CHALLENGE_ATTEMPTS = 3
 MFA_LOCKOUT_SECONDS = 900
 MFA_ATTEMPT_WINDOW_SECONDS = 900
+
+_SET_MONOTONIC_LOCK_LUA = """
+local current_ttl = redis.call('ttl', KEYS[1])
+local new_ttl = tonumber(ARGV[1])
+if current_ttl < new_ttl then
+    redis.call('set', KEYS[1], '1', 'ex', new_ttl)
+    return 1
+else
+    return 0
+end
+"""
+
+_RELEASE_GUARD_LUA = """
+if redis.call('get', KEYS[1]) == ARGV[1] then
+    return redis.call('del', KEYS[1])
+else
+    return 0
+end
+"""
+
+
+def acquire_mfa_guard(user_id: str | int, ttl_seconds: int = 5) -> str | None:
+    """Acquire a per-account serialization guard in Redis.
+    Returns ownership token on success, None if guard is currently held.
+    """
+    if not _redis:
+        return ""
+    token = secrets.token_hex(16)
+    acquired = _redis.set(f"mfa_guard:{user_id}", token, nx=True, ex=ttl_seconds)
+    return token if acquired else None
+
+
+def release_mfa_guard(user_id: str | int, token: str) -> None:
+    """Release per-account guard using atomic compare-and-delete."""
+    if not _redis or not token:
+        return
+    try:
+        _redis.eval(_RELEASE_GUARD_LUA, 1, f"mfa_guard:{user_id}", token)
+    except Exception:
+        pass
+
+
+@contextmanager
+def mfa_guard(user_id: str | int, ttl_seconds: int = 5):
+    """Serialize verification attempts per account, returning 429 if already in flight."""
+    token = acquire_mfa_guard(user_id, ttl_seconds)
+    if token is None:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            "Verification attempt already in progress, please retry.",
+            headers={"Retry-After": "1"},
+        )
+    try:
+        yield
+    finally:
+        release_mfa_guard(user_id, token)
 
 
 def get_mfa_backoff_seconds(attempt: int) -> int:
@@ -140,10 +200,9 @@ def record_mfa_failure(user_id: str | int, jti: str | None = None) -> tuple[int,
     jti_fails = int(results[2]) if jti else 0
 
     backoff = get_mfa_backoff_seconds(acct_fails)
-    is_locked = False
     if backoff > 0:
-        is_locked = True
-        _redis.set(f"mfa_lock:{uid}", "1", ex=backoff)
+        _redis.eval(_SET_MONOTONIC_LOCK_LUA, 1, f"mfa_lock:{uid}", str(backoff))
+    is_locked = is_mfa_locked(uid)[0]
 
     if jti and (jti_fails >= MFA_MAX_CHALLENGE_ATTEMPTS or acct_fails >= MFA_MAX_ACCOUNT_ATTEMPTS):
         pop(jti)
@@ -165,4 +224,5 @@ def clear_mfa_failures(user_id: str | int, jti: str | None = None) -> None:
     if jti:
         keys.append(f"mfa_challenge_attempts:{jti}")
     _redis.delete(*keys)
+
 

@@ -79,3 +79,48 @@ def test_mfa_failure_budget_challenge_consumption_and_lockout():
     assert not is_locked and remaining == 0
 
 
+def test_mfa_guard_serializes_and_releases():
+    uid = "user-guard-test"
+    with keystore.mfa_guard(uid):
+        # Nested or concurrent attempt for same user cannot acquire guard
+        assert keystore.acquire_mfa_guard(uid) is None
+        with pytest.raises(pytest.importorskip("fastapi").HTTPException) as exc:
+            with keystore.mfa_guard(uid):
+                pass
+        assert exc.value.status_code == 429
+        assert exc.value.headers.get("Retry-After") == "1"
+
+    # Once released, new attempts can acquire the guard again
+    assert keystore.acquire_mfa_guard(uid) is not None
+
+
+def test_mfa_guard_release_only_with_matching_token():
+    uid = "user-guard-token"
+    token = keystore.acquire_mfa_guard(uid)
+    assert token is not None
+
+    # Releasing with wrong token does not delete the guard
+    keystore.release_mfa_guard(uid, "wrong-token")
+    assert keystore.acquire_mfa_guard(uid) is None
+
+    # Releasing with correct token removes it
+    keystore.release_mfa_guard(uid, token)
+    assert keystore.acquire_mfa_guard(uid) is not None
+
+
+def test_monotonic_lock_cannot_be_shortened():
+    uid = "user-monotonic"
+    # Set longer lock (e.g. 900s)
+    keystore._redis.eval(keystore._SET_MONOTONIC_LOCK_LUA, 1, f"mfa_lock:{uid}", "900")
+    initial_ttl = keystore._redis.ttl(f"mfa_lock:{uid}")
+    assert initial_ttl > 800
+
+    # Attempt to set shorter backoff (e.g. 5s)
+    keystore._redis.eval(keystore._SET_MONOTONIC_LOCK_LUA, 1, f"mfa_lock:{uid}", "5")
+    ttl_after_shorter = keystore._redis.ttl(f"mfa_lock:{uid}")
+
+    # Monotonic update must preserve longer TTL, not shorten to 5s
+    assert ttl_after_shorter > 800
+
+
+

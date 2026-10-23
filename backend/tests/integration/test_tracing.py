@@ -2,6 +2,7 @@ import io
 from datetime import timedelta
 
 from harness import Client, Photographer
+
 # pyrefly: ignore[missing-import]
 from images import encoded, jpeg, photo, png
 from PIL import Image

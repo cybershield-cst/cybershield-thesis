@@ -123,9 +123,6 @@ function SimpleReport({ r, privacy }: { r: Trace; privacy: ReportPrivacy }) {
               ["Matched file", r.file_name],
               ["Source", "Direct vault original (unwatermarked)"],
               ["Changes detected", alterations(r)],
-              ...(r.tamper?.performed
-                ? [["Integrity & inpainting", r.tamper.tampered ? `Localized tampering detected (${r.tamper.tampered_pct}% altered)` : "Authentic (no inpainting detected)"]]
-                : []),
             ] as [string, React.ReactNode][]
           : r.found
           ? [
@@ -133,15 +130,9 @@ function SimpleReport({ r, privacy }: { r: Trace; privacy: ReportPrivacy }) {
               ...(fileName ? [["Original file", fileName]] : []),
               ["Delivered", `${fmt(r.downloaded_at)} as ${r.mode === "proof" ? "a proof (reduced size, visibly marked)" : "the full original"}`],
               ["Changes made to the copy", alterations(r)],
-              ...(r.tamper?.performed
-                ? [["Integrity & inpainting", r.tamper.tampered ? `Localized tampering detected (${r.tamper.tampered_pct}% altered)` : "Authentic (no inpainting detected)"]]
-                : []),
             ] as [string, React.ReactNode][]
           : [
               ["Result", r.reason],
-              ...(r.tamper?.performed
-                ? [["Integrity & inpainting", r.tamper.tampered ? `Localized tampering detected (${r.tamper.tampered_pct}% altered)` : "Authentic (no inpainting detected)"]]
-                : []),
             ] as [string, React.ReactNode][]),
         ["File examined", `${privacy.report_show_file_name ? `${a.file_name} · ` : ""}${r.file.format} · ${r.file.width} × ${r.file.height} px · ${formatBytes(r.file.bytes)}`],
         ["Analysed image fingerprint (SHA-256)", <code key="h">{a.sha256}</code>],
@@ -181,7 +172,6 @@ function FullReport({ r }: { r: Trace }) {
       <Rows rows={[
         ["Forensic watermark", r.found && !isVault ? `Match: ${r.recipient_email}` : isVault ? "Unwatermarked copy" : "No match"],
         ["Vault original match", isVault ? `Matched vault file: ${r.file_name} (${reg.inliers ?? 0} inliers)` : "—"],
-        ["Integrity & inpainting", r.tamper?.performed ? (r.tamper.tampered ? `Modified (${r.tamper.tampered_pct}% altered surface across ${r.tamper.tampered_tile_count} tiles)` : "Authentic (no inpainting detected)") : "Not performed"],
         ["Geometric alterations", alterations(r)],
         ["Content Credentials (C2PA)", p ? `${p.state}${onlyUntrusted ? " (development certificate)" : ""}` : "Not present"],
         ["EXIF", r.exif.present ? `Present${r.exif.gps ? ", includes GPS location" : ", no GPS"}` : "Not present"],
@@ -257,26 +247,7 @@ function FullReport({ r }: { r: Trace }) {
         </>
       )}
 
-      <h2>4. Localized integrity &amp; inpainting analysis</h2>
-      {r.tamper?.performed ? (
-        <>
-          <Rows rows={[
-            ["Tamper verdict", r.tamper.tampered ? "Localized modifications / inpainting detected" : "Authentic: no localized edits detected"],
-            ["Altered surface area", `${r.tamper.tampered_pct}% (${r.tamper.tampered_tile_count} of ${r.tamper.total_tile_count} tiles)`],
-            ["Noise floor (MAD)", `${r.tamper.noise_floor}`],
-            ["Outlier sensitivity", `${r.tamper.sensitivity}× threshold`],
-          ]} />
-          {r.tamper.overlay_base64 && (
-            <div style={{ marginTop: 12 }}>
-              <img src={r.tamper.overlay_base64} alt="Tamper Heatmap" style={{ maxWidth: 440, borderRadius: 6, border: "1px solid #ccc" }} />
-            </div>
-          )}
-        </>
-      ) : (
-        <p className="muted">Integrity comparison against original reference was not performed.</p>
-      )}
-
-      <h2>5. Content Credentials (C2PA)</h2>
+      <h2>4. Content Credentials (C2PA)</h2>
       {p ? (
         <>
           <Rows rows={[
@@ -333,7 +304,7 @@ function FullReport({ r }: { r: Trace }) {
           affect the watermark result.</p>
       )}
 
-      <h2>6. EXIF metadata</h2>
+      <h2>5. EXIF metadata</h2>
       {r.exif.present ? (
         <Rows rows={[
           ["GPS location", r.exif.gps ? "PRESENT — the file reveals a location" : "None"],
@@ -343,7 +314,7 @@ function FullReport({ r }: { r: Trace }) {
         ]} />
       ) : <p>No EXIF metadata present.</p>}
 
-      <h2>7. XMP rights metadata</h2>
+      <h2>6. XMP rights metadata</h2>
       {r.xmp.present ? (
         <Rows rows={[
           ["AI training / TDM", r.xmp.ai_opt_out ? "Reserved (opt-out present)" : "No opt-out found"],

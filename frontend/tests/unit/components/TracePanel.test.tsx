@@ -104,31 +104,6 @@ describe("TraceResult", () => {
     expect(within(body()).getByText("AI training reserved")).toBeInTheDocument();
   });
 
-  it("displays tamper analysis when present", async () => {
-    const tamperedResult = {
-      ...found,
-      tamper: {
-        performed: true,
-        tampered: true,
-        tampered_pct: 2.5,
-        tampered_tile_count: 8,
-        total_tile_count: 320,
-        noise_floor: 2.1,
-        sensitivity: 3.5,
-        regions: [{ id: 1, grid: [5, 5] as [number, number], bbox: [160, 160, 192, 192] as [number, number, number, number], score: 45.2, z_score: 8.5 }],
-        overlay_base64: "data:image/jpeg;base64,/9j/4AAQSkZJRg==",
-      },
-    };
-    render(<TraceResult result={tamperedResult} raw={tamperedResult} />);
-    const nav = within(screen.getByRole("navigation", { name: "Trace results" }));
-    await userEvent.click(nav.getByRole("button", { name: /Tamper \/ Inpaint/ }));
-    const b = within(body());
-    expect(b.getByText("Tampering Detected")).toBeInTheDocument();
-    expect(b.getByText("2.5%")).toBeInTheDocument();
-    expect(b.getByText(/Modified Tiles/)).toBeInTheDocument();
-    expect(b.getByAltText("Tamper Localization Heatmap")).toBeInTheDocument();
-  });
-
   it("shows empty sections", async () => {
     render(<TraceResult result={notFound} raw={null} />);
     const nav = within(screen.getByRole("navigation", { name: "Trace results" }));

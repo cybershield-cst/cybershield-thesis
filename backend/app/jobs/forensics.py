@@ -21,7 +21,7 @@ from PIL import Image
 from sqlalchemy import text
 
 from app.db import SessionLocal
-from app.security import custody, kdf, metadata, provenance, registration, tamper, watermark
+from app.security import custody, kdf, metadata, provenance, registration, watermark
 from app.security.kdf import base_aad, decrypt, server_secret_a
 from app.storage import read_vault_object, read_vault_object_if_exists
 
@@ -53,11 +53,10 @@ def _original_rgb(c: dict) -> np.ndarray | None:
     except Exception:
         return None
 
-
 def _mark_row(db, mark_hex: str) -> dict | None:
     row = db.execute(
         text("SELECT mark_id, sender_id, parent_mark_id, recipient_email, share_id, package_id, file_name, mode, "
-             "  created_at AS downloaded_at FROM watermark_log WHERE mark_id = :m"),
+             "  width, height, created_at AS downloaded_at FROM watermark_log WHERE mark_id = :m"),
         {"m": mark_hex},
     ).mappings().first()
     return dict(row) if row else None
@@ -262,33 +261,16 @@ def run(payload: dict) -> dict:
                 except Exception:
                     log.exception("Tier 4 SIFT-aligned deep extraction error")
 
-    tamper_res = None
     matched_cand = None
     if row and candidates:
         matched_cand = next((c for c in candidates if str(c.get("package_id")) == str(row.get("package_id"))), None)
     elif isinstance(reg, dict) and reg.get("visual_only"):
         matched_cand = reg.get("candidate")
 
-    if matched_cand:
-        orig_rgb = _original_rgb(matched_cand)
-        if orig_rgb is not None:
-            try:
-                H = reg.get("_H") if isinstance(reg, dict) else None
-                tamper_res = tamper.audit_tamper(orig_rgb, _rgb(img), H=H)
-            except Exception as e:
-                log.warning("Tamper audit error: %s", e)
-
     if isinstance(reg, dict):
         reg.pop("_H", None)
         reg.pop("candidate", None)
         reg.pop("original_size", None)
-
-    if tamper_res is None:
-        tamper_res = {
-            "performed": False,
-            "tampered": False,
-            "reason": "Matching original reference from your vault is needed to perform pixel integrity comparison.",
-        }
 
     details = {
         "analysis": {
@@ -305,7 +287,6 @@ def run(payload: dict) -> dict:
         "xmp": metadata.read_xmp(img),
         "provenance": provenance.read(data, fmt),
         "registration": reg,
-        "tamper": tamper_res,
     }
 
     if not row:

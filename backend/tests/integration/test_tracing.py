@@ -132,26 +132,6 @@ def test_trace_worker_failure_is_a_503(engine, minio):
     assert not any(k.startswith("forensics-staging/") for k in minio.keys("test-vault"))
 
 
-def test_an_inpainted_leak_is_detected_and_localized(engine, minio, outbox):
-    from PIL import ImageDraw
-    ana = Photographer(engine, minio).signed_up()
-    _, copy = deliver(ana, outbox, jpeg(1200, 900))
-    leak_pil = Image.open(io.BytesIO(copy))
-    draw = ImageDraw.Draw(leak_pil)
-    draw.rectangle([400, 300, 600, 500], fill=(20, 20, 20))
-    inpainted = encoded(leak_pil, "JPEG", quality=85)
-
-    res = trace(ana, inpainted).json()
-    assert res["found"] is True
-    assert res["recipient_email"] == "client@mail.com"
-    assert "tamper" in res
-    assert res["tamper"]["performed"] is True
-    assert res["tamper"]["tampered"] is True
-    assert res["tamper"]["tampered_pct"] > 0
-    assert len(res["tamper"]["regions"]) > 0
-    assert res["tamper"]["overlay_base64"] is not None
-
-
 # --- periodic cleanup ------------------------------------------------------------------
 
 def test_cleanup_expires_shares_and_destroys_their_keys(engine, minio, outbox, db):

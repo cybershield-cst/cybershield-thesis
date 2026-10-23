@@ -52,27 +52,6 @@ export function describeChanges(t: NonNullable<Registration["transform"]>): stri
   return out.length ? out : ["no geometric change"];
 }
 
-export type TamperRegion = {
-  id: number;
-  grid: [number, number];
-  bbox: [number, number, number, number];
-  score: number;
-  z_score: number;
-};
-
-export type TamperAnalysis = {
-  performed: boolean;
-  tampered: boolean;
-  tampered_pct?: number;
-  tampered_tile_count?: number;
-  total_tile_count?: number;
-  noise_floor?: number;
-  sensitivity?: number;
-  regions?: TamperRegion[];
-  overlay_base64?: string | null;
-  reason?: string;
-};
-
 type Common = {
   analysis: Analysis;
   registration: Registration;
@@ -80,7 +59,7 @@ type Common = {
   exif: Exif;
   xmp: Xmp;
   provenance: Provenance;
-  tamper?: TamperAnalysis;
+  tamper?: unknown;
 };
 export type Trace =
   | (Common & { found: false; reason: string })
@@ -102,7 +81,7 @@ export type Redistribution = { via: string[]; leaked_mark_id: string; leaked_del
 /** "re-shared by b@x.com, then c@y.com" */
 export const viaText = (d: Redistribution) => `re-shared by ${d.via.join(", then ")}`;
 
-type Section = "watermark" | "tamper" | "c2pa" | "exif" | "xmp";
+type Section = "watermark" | "c2pa" | "exif" | "xmp";
 
 const fmtDate = (s: string) => new Date(s).toLocaleString();
 
@@ -297,99 +276,7 @@ function ExifSection({ e }: { e: Exif }) {
   );
 }
 
-function TamperSection({ t }: { t?: TamperAnalysis }) {
-  const [showOverlay, setShowOverlay] = useState(true);
 
-  if (!t || !t.performed) {
-    return (
-      <div className="trace-section">
-        <h3>Localized Integrity & Inpainting</h3>
-        <p className="muted">
-          {t?.reason ?? "Pixel-by-pixel tampering audit requires matching the leak against an authentic reference image in your vault."}
-        </p>
-      </div>
-    );
-  }
-
-  return (
-    <div className="trace-section stack" style={{ gap: 16 }}>
-      <div>
-        <div className="row" style={{ alignItems: "center", gap: 10 }}>
-          <h3 style={{ margin: 0 }}>Integrity & Inpainting Audit</h3>
-          <span className={`badge ${t.tampered ? "EXPIRED" : "ACTIVE"}`}>
-            {t.tampered ? "Tampering Detected" : "Authentic / Untampered"}
-          </span>
-        </div>
-        <p className="muted small-print" style={{ marginTop: 4 }}>
-          {t.tampered
-            ? `Statistical outlier detection identified localized pixel and gradient discrepancies (${t.tampered_pct}% of surface across ${t.tampered_tile_count} tiles).`
-            : "No localized modifications, pixel tampering, or AI inpainting detected. Surface variation matches background compression noise."}
-        </p>
-      </div>
-
-      <div className="grid tight" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))" }}>
-        <div className="feature" style={{ padding: "10px 14px" }}>
-          <span className="eyebrow" style={{ margin: 0 }}>Altered Surface</span>
-          <b style={{ fontSize: 18 }}>{t.tampered_pct ?? 0}%</b>
-        </div>
-        <div className="feature" style={{ padding: "10px 14px" }}>
-          <span className="eyebrow" style={{ margin: 0 }}>Modified Tiles</span>
-          <b style={{ fontSize: 18 }}>{t.tampered_tile_count ?? 0} <span className="muted" style={{ fontSize: 13 }}>/ {t.total_tile_count ?? 0}</span></b>
-        </div>
-        <div className="feature" style={{ padding: "10px 14px" }}>
-          <span className="eyebrow" style={{ margin: 0 }}>Noise Floor (MAD)</span>
-          <b style={{ fontSize: 18 }}>{t.noise_floor ?? 0}</b>
-        </div>
-        <div className="feature" style={{ padding: "10px 14px" }}>
-          <span className="eyebrow" style={{ margin: 0 }}>Cutoff Multiplier</span>
-          <b style={{ fontSize: 18 }}>{t.sensitivity ?? 3.5}×</b>
-        </div>
-      </div>
-
-      {t.overlay_base64 && (
-        <div className="stack" style={{ gap: 8 }}>
-          <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
-            <span className="eyebrow" style={{ margin: 0 }}>Tamper Heatmap Overlay</span>
-            <label className="check-row" style={{ fontSize: 13, cursor: "pointer" }}>
-              <input type="checkbox" checked={showOverlay} onChange={(e) => setShowOverlay(e.target.checked)} />
-              Show bounding boxes
-            </label>
-          </div>
-          <div style={{ position: "relative", borderRadius: 8, overflow: "hidden", border: "1px solid var(--border)", background: "#111", maxHeight: 440, display: "flex", justifyContent: "center" }}>
-            <img
-              src={t.overlay_base64}
-              alt="Tamper Localization Heatmap"
-              style={{
-                maxWidth: "100%",
-                maxHeight: 440,
-                objectFit: "contain",
-                filter: showOverlay ? "none" : "grayscale(30%)",
-              }}
-            />
-          </div>
-          <p className="muted small-print">
-            Red boxes mark regions where local pixel frequency and gradients exceed {t.sensitivity}× standard deviations above the baseline compression floor.
-          </p>
-        </div>
-      )}
-
-      {t.regions && t.regions.length > 0 && (
-        <details className="stack" style={{ gap: 8 }}>
-          <summary className="small muted" style={{ cursor: "pointer" }}>
-            View {t.regions.length} detected tile coordinates
-          </summary>
-          <div style={{ maxHeight: 180, overflowY: "auto", fontSize: 12, fontFamily: "monospace", background: "var(--code-bg, #0d1117)", padding: 8, borderRadius: 6 }}>
-            {t.regions.map((r) => (
-              <div key={r.id} style={{ padding: "2px 0" }}>
-                Tile #{r.id} [Row {r.grid[0]}, Col {r.grid[1]}] · BBox: [{r.bbox.join(", ")}] · Score: {r.score} · Z: {r.z_score}
-              </div>
-            ))}
-          </div>
-        </details>
-      )}
-    </div>
-  );
-}
 
 function XmpSection({ x }: { x: Xmp }) {
   if (!x.present) {
@@ -427,7 +314,6 @@ export function normalize(r: Partial<Trace>): Trace {
     registration: r.registration ?? { attempted: false },
     exif: { present: false, fields: {}, gps: false, tag_count: 0, other_tags: [], ...r.exif },
     xmp: { present: false, fields: {}, ai_opt_out: false, ...r.xmp },
-    tamper: r.tamper ?? { performed: false, tampered: false },
     provenance: r.provenance
       ? {
           ...r.provenance,
@@ -447,9 +333,7 @@ export function normalize(r: Partial<Trace>): Trace {
 export function TraceResult({ result, raw, privacy = DEFAULT_PRIVACY, actions }: {
   result: Trace; raw: unknown; privacy?: ReportPrivacy; actions?: React.ReactNode;
 }) {
-  const [section, setSection] = useState<Section>(
-    result.tamper?.performed && result.tamper.tampered ? "tamper" : "watermark"
-  );
+  const [section, setSection] = useState<Section>("watermark");
   const [variant, setVariant] = useState<ReportVariant>("simple");
 
   function printReport(r: Trace, v: ReportVariant) {
@@ -466,13 +350,6 @@ export function TraceResult({ result, raw, privacy = DEFAULT_PRIVACY, actions }:
       id: "watermark",
       label: "Watermark",
       state: result.found && !result.visual_only ? "hit" : result.found && result.visual_only ? "warn" : "none",
-    },
-    {
-      id: "tamper",
-      label: "Tamper / Inpaint",
-      state: result.tamper?.performed
-        ? (result.tamper.tampered ? "warn" : "hit")
-        : "none",
     },
     { id: "c2pa", label: "C2PA", state: result.provenance ? (result.provenance.state === "Valid" ? "hit" : "warn") : "none" },
     { id: "exif", label: "EXIF", state: result.exif.gps ? "warn" : result.exif.present ? "hit" : "none" },
@@ -507,7 +384,6 @@ export function TraceResult({ result, raw, privacy = DEFAULT_PRIVACY, actions }:
         </nav>
         <div className="trace-body">
           {section === "watermark" && <WatermarkSection r={result} />}
-          {section === "tamper" && <TamperSection t={result.tamper} />}
           {section === "c2pa" && <C2paSection p={result.provenance} />}
           {section === "exif" && <ExifSection e={result.exif} />}
           {section === "xmp" && <XmpSection x={result.xmp} />}

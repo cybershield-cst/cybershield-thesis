@@ -1,0 +1,122 @@
+# CyberShield
+
+CyberShield is a secure photo vault and transfer platform. It protects high-resolution images with client-side encryption, delivers watermarked proof copies to recipients, and logs provenance using C2PA credentials so leaked images can be traced back to their source.
+
+---
+
+## Quick Start (Docker)
+
+The fastest way to get the entire stack running is using Docker Compose.
+
+### 1. Configure Environment Files
+
+1. **Root environment** (database, message broker, and object storage credentials):
+   ```bash
+   cp .env.example .env
+   ```
+
+2. **Backend environment** (cryptographic secrets and settings):
+   ```bash
+   cp backend/.env.example backend/.env
+   ```
+
+3. **Generate cryptographic secrets**:
+   Run the following Python snippet to generate 32-byte hex tokens for `SERVER_SECRET_A`, `KEYSTORE_KEK`, and `JWT_SECRET`:
+   ```bash
+   python -c "import secrets; print('Secret:', secrets.token_hex(32))"
+   ```
+   Paste the generated values into `backend/.env`.
+
+4. **Generate C2PA signing keys**:
+   Generate local development keys used for image provenance signing:
+   ```bash
+   python scripts/generate_c2pa.py
+   ```
+   This generates `.c2pa/signer.key` and `.c2pa/chain.pem` inside `backend/`.
+
+### 2. Start the Stack
+
+Start all services (Database, Redis, RabbitMQ, RustFS object storage, Jaeger, Backend API, Worker, and Web frontend):
+
+```bash
+docker compose -f docker-compose.local.yml up --build -d
+```
+
+### 3. Open Services in Your Browser
+
+- **Web Application**: [http://localhost:8080](http://localhost:8080)
+- **RustFS Storage Console**: [http://localhost:9001](http://localhost:9001)
+- **RabbitMQ Management**: [http://localhost:15672](http://localhost:15672) (User/pass from `.env`)
+- **Jaeger Tracing**: [http://localhost:16686](http://localhost:16686)
+
+---
+
+## Local Development (Without Docker for App Code)
+
+If you are developing backend or frontend code directly on your host machine:
+
+### 1. Start Supporting Services
+
+Run only the backing infrastructure in Docker:
+
+```bash
+docker compose -f docker-compose.local.yml up postgres redis rabbitmq rustfs -d
+```
+
+Database migrations run automatically on the first start of the Postgres container. You can also manually apply them anytime:
+```bash
+python scripts/apply_migrations.py
+```
+
+### 2. Start the Backend API & Worker
+
+In a terminal:
+```bash
+cd backend
+python -m venv .venv
+
+# On Windows:
+.venv\Scripts\activate
+# On Linux / macOS:
+# source .venv/bin/activate
+
+pip install -r requirements-dev.txt
+uvicorn app.main:app --reload --port 8000
+```
+
+In a separate terminal, run the background worker (responsible for image watermarking, resizing, and C2PA signing):
+```bash
+cd backend
+# Activate virtual environment
+python -m app.worker
+```
+
+### 3. Start the Frontend
+
+In a separate terminal:
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+Open [http://localhost:3000](http://localhost:3000) to view the development frontend.
+
+---
+
+## Running Tests
+
+From the `backend/` directory:
+
+- **Unit tests**:
+  ```bash
+  python -m pytest tests/unit -v
+  ```
+- **Integration tests** (requires Docker running):
+  ```bash
+  python -m pytest tests/integration -v
+  ```
+- **Code style & linting**:
+  ```bash
+  ruff check .
+  ```

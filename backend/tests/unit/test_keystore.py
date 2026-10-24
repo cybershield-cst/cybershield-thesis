@@ -123,4 +123,60 @@ def test_monotonic_lock_cannot_be_shortened():
     assert ttl_after_shorter > 800
 
 
+# --- share otp security tests ------------------------------------------------
+
+def test_share_guard_serializes_and_releases():
+    sid = "share-guard-test"
+    with keystore.share_guard(sid):
+        assert keystore.acquire_share_guard(sid) is None
+        with pytest.raises(pytest.importorskip("fastapi").HTTPException) as exc:
+            with keystore.share_guard(sid):
+                pass
+        assert exc.value.status_code == 429
+        assert exc.value.headers.get("Retry-After") == "1"
+
+    # Once released, new verification attempt can acquire the guard
+    assert keystore.acquire_share_guard(sid) is not None
+
+
+def test_share_failure_budget_and_lockout():
+    sid = "share-lockout-test"
+
+    # Failures accumulate up to limit
+    for i in range(1, keystore.SHARE_MAX_CUMULATIVE_ATTEMPTS):
+        fails, is_locked = keystore.record_share_failure(sid)
+        assert fails == i
+        assert not is_locked
+
+    # Threshold reached -> locked out
+    fails, is_locked = keystore.record_share_failure(sid)
+    assert fails == keystore.SHARE_MAX_CUMULATIVE_ATTEMPTS
+    assert is_locked
+
+    locked, remaining = keystore.is_share_locked(sid)
+    assert locked and remaining > 0
+
+    # Successful verification clears failures and lock
+    keystore.clear_share_failures(sid)
+    locked, remaining = keystore.is_share_locked(sid)
+    assert not locked and remaining == 0
+
+
+def test_share_resend_cooldown_and_allowance():
+    sid = "share-resend-test"
+
+    # First request: allowed
+    limited, retry = keystore.check_share_resend_cooldown(sid, is_exhausted=False)
+    assert not limited and retry == 0
+
+    # Immediate second request while active: cooldown triggered
+    limited, retry = keystore.check_share_resend_cooldown(sid, is_exhausted=False)
+    assert limited and retry > 0
+
+    # Exhausted code bypasses cooldown
+    limited, retry = keystore.check_share_resend_cooldown(sid, is_exhausted=True)
+    assert not limited and retry == 0
+
+
+
 

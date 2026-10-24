@@ -226,3 +226,127 @@ def clear_mfa_failures(user_id: str | int, jti: str | None = None) -> None:
     _redis.delete(*keys)
 
 
+# --- Share Claim OTP attempt budget, cooldown, and lockout -------------------
+
+SHARE_MAX_CUMULATIVE_ATTEMPTS = 10
+SHARE_LOCKOUT_SECONDS = 900
+SHARE_ATTEMPT_WINDOW_SECONDS = 900
+SHARE_RESEND_COOLDOWN_SECONDS = 30
+SHARE_MAX_RESENDS = 5
+
+
+def acquire_share_guard(share_id: str, ttl_seconds: int = 5) -> str | None:
+    """Acquire a per-share serialization guard in Redis.
+    Returns ownership token on success, None if guard is currently held.
+    """
+    if not _redis:
+        return ""
+    token = secrets.token_hex(16)
+    acquired = _redis.set(f"share_guard:{share_id}", token, nx=True, ex=ttl_seconds)
+    return token if acquired else None
+
+
+def release_share_guard(share_id: str, token: str) -> None:
+    """Release per-share guard using atomic compare-and-delete."""
+    if not _redis or not token:
+        return
+    try:
+        _redis.eval(_RELEASE_GUARD_LUA, 1, f"share_guard:{share_id}", token)
+    except Exception:
+        pass
+
+
+@contextmanager
+def share_guard(share_id: str, ttl_seconds: int = 5):
+    """Serialize verification attempts per share, returning 429 if already in flight."""
+    token = acquire_share_guard(str(share_id), ttl_seconds)
+    if token is None:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            "Verification attempt already in progress, please retry.",
+            headers={"Retry-After": "1"},
+        )
+    try:
+        yield
+    finally:
+        release_share_guard(str(share_id), token)
+
+
+def is_share_locked(share_id: str) -> tuple[bool, int]:
+    """Check if the share is currently locked out due to excessive failed attempts.
+    Returns (is_locked, remaining_seconds).
+    """
+    if not _redis:
+        return False, 0
+    key = f"share_lock:{share_id}"
+    ttl = _redis.ttl(key)
+    if ttl and ttl > 0:
+        return True, ttl
+    return False, 0
+
+
+def record_share_failure(share_id: str) -> tuple[int, bool]:
+    """Record a failed OTP verification guess for a share.
+    Returns (cumulative_failures, is_locked).
+    Cumulative failures persist across OTP code replacements within a 900s window.
+    """
+    if not _redis:
+        return 1, False
+
+    sid = str(share_id)
+    key = f"share_attempts:{sid}"
+    pipe = _redis.pipeline()
+    pipe.incr(key)
+    pipe.ttl(key)
+    results = pipe.execute()
+
+    fails = int(results[0])
+    ttl = int(results[1])
+    if ttl < 0:
+        _redis.expire(key, SHARE_ATTEMPT_WINDOW_SECONDS)
+
+    if fails >= SHARE_MAX_CUMULATIVE_ATTEMPTS:
+        _redis.eval(_SET_MONOTONIC_LOCK_LUA, 1, f"share_lock:{sid}", str(SHARE_LOCKOUT_SECONDS))
+        return fails, True
+    return fails, False
+
+
+def clear_share_failures(share_id: str) -> None:
+    """Reset cumulative failure budget, cooldowns, and lockout after successful verification or owner link regen."""
+    if not _redis:
+        return
+    sid = str(share_id)
+    _redis.delete(f"share_attempts:{sid}", f"share_lock:{sid}", f"share_resends:{sid}", f"share_cooldown:{sid}")
+
+
+def check_share_resend_cooldown(share_id: str, is_exhausted: bool = False) -> tuple[bool, int]:
+    """Check and record resend rate limits for a share.
+    If is_exhausted is True, allow immediate replacement unless total resend cap is exceeded.
+    Returns (is_limited, retry_after).
+    """
+    if not _redis:
+        return False, 0
+
+    sid = str(share_id)
+
+    # 1. Check max resend budget (max 5 resends per window)
+    resend_count_key = f"share_resends:{sid}"
+    resends = _redis.incr(resend_count_key)
+    if resends == 1:
+        _redis.expire(resend_count_key, SHARE_ATTEMPT_WINDOW_SECONDS)
+    elif resends > SHARE_MAX_RESENDS:
+        ttl = _redis.ttl(resend_count_key)
+        return True, max(ttl, 1)
+
+    # 2. Check cooldown between consecutive requests (unless previous code was exhausted)
+    if not is_exhausted:
+        cooldown_key = f"share_cooldown:{sid}"
+        if _redis.get(cooldown_key):
+            ttl = _redis.ttl(cooldown_key)
+            return True, max(ttl, 1)
+        _redis.set(cooldown_key, "1", ex=SHARE_RESEND_COOLDOWN_SECONDS)
+
+    return False, 0
+
+
+

@@ -531,12 +531,13 @@ def claim(body: ClaimBody, db: Session = Depends(get_db)):
         )
 
     code = f"{secrets.randbelow(10**6):06d}"
-    db.execute(
-        text("UPDATE transfer_shares SET otp_hash = :h, otp_expires_at = :exp, otp_attempts = 0 WHERE share_id = :sid"),
-        {"h": _otp_hash(share["share_id"], code), "exp": datetime.now(UTC) + OTP_TTL, "sid": share["share_id"]},
-    )
-    count = db.execute(text("SELECT count(*) FROM share_items WHERE share_id = :sid"), {"sid": share["share_id"]}).scalar()
-    db.commit()
+    with keystore.share_guard(sid):
+        db.execute(
+            text("UPDATE transfer_shares SET otp_hash = :h, otp_expires_at = :exp, otp_attempts = 0 WHERE share_id = :sid"),
+            {"h": _otp_hash(share["share_id"], code), "exp": datetime.now(UTC) + OTP_TTL, "sid": share["share_id"]},
+        )
+        count = db.execute(text("SELECT count(*) FROM share_items WHERE share_id = :sid"), {"sid": share["share_id"]}).scalar()
+        db.commit()
     _send_code(share["recipient_email"], code, _describe(share["title"], count, share["gallery"]))
     return {
         "title": share["title"],

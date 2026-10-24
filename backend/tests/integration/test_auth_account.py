@@ -5,6 +5,9 @@ from harness import Photographer
 from images import jpeg
 from sqlalchemy import text
 
+from app.modules.auth.tokens import decode
+from app.security import keystore
+
 
 def test_register_login_with_2fa_and_logout(engine, minio):
     ana = Photographer(engine, minio)
@@ -231,11 +234,17 @@ def test_failed_mfa_guesses_consume_pending_challenge(engine, minio):
 
     # 3rd failed guess exhausts the challenge limit and triggers backoff
     r3 = ana.http.post("/auth/mfa/verify", json={"mfa_token": token, "code": "000002"})
-    assert r3.status_code in (401, 429)
+    assert r3.status_code == 429
+    assert "Retry-After" in r3.headers
+
+    # Clear account MFA failure state before the 4th verification so it reaches the consumed-challenge check
+    user_id = decode(token, "mfa_pending")["sub"]
+    keystore.clear_mfa_failures(user_id)
 
     # Challenge is consumed: even the correct code on this token is rejected as expired/already used
     r4 = ana.http.post("/auth/mfa/verify", json={"mfa_token": token, "code": ana.code()})
-    assert r4.status_code in (401, 429)
+    assert r4.status_code == 401
+    assert r4.json()["detail"] == "Login expired or already used, sign in again"
 
 
 def test_account_mfa_attempt_budget_persists_across_token_renewal_and_locks_out(engine, minio):

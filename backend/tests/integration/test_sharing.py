@@ -249,3 +249,56 @@ def test_expired_share_is_gone(engine, minio, outbox, db):
     db.commit()
     assert client.claim().status_code == 410
     assert db.execute(text("SELECT status::text FROM transfer_shares")).scalar() == "EXPIRED"
+
+
+def test_share_cumulative_attempt_budget_persists_across_replacement_and_locks_out(engine, minio, outbox):
+    ana = Photographer(engine, minio).signed_up()
+    share_info = ana.share(package_id=ana.upload("a.jpg", jpeg()))
+    client = Client(share_info["link"], outbox)
+
+    # 1. Request Code 1
+    assert client.claim().status_code == 200
+    real1 = outbox.last_code(client.email)
+    wrong = "000000" if real1 != "000000" else "111111"
+
+    # Fail 5 times on Code 1 (Code 1 is exhausted)
+    for _ in range(5):
+        assert client.verify(code=wrong).status_code == 401
+    assert client.verify(code=real1).status_code == 401  # exhausted
+
+    # 2. Attacker requests Code 2 (replacement): cumulative failure count persists!
+    assert client.claim().status_code == 200
+    real2 = outbox.last_code(client.email)
+    wrong2 = "000000" if real2 != "000000" else "111111"
+
+    # Attacker tries guessing on Code 2: failures 6, 7, 8, 9 return 401
+    for _ in range(4):
+        assert client.verify(code=wrong2).status_code == 401
+
+    # 10th cumulative failure triggers share lockout (HTTP 429)
+    r_lock = client.verify(code=wrong2)
+    assert r_lock.status_code == 429
+    assert "Retry-After" in r_lock.headers
+
+    # While locked out, requesting new codes via claim() is blocked with 429
+    r_claim_locked = client.claim()
+    assert r_claim_locked.status_code == 429
+    assert "Retry-After" in r_claim_locked.headers
+
+    # While locked out, verifying is blocked with 429
+    r_verify_locked = client.verify(code=real2)
+    assert r_verify_locked.status_code == 429
+
+
+def test_share_claim_resend_cooldown_enforced(engine, minio, outbox):
+    ana = Photographer(engine, minio).signed_up()
+    client = Client(ana.share(package_id=ana.upload("a.jpg", jpeg()))["link"], outbox)
+
+    # Initial claim succeeds
+    assert client.claim().status_code == 200
+
+    # Immediate second claim on active unexhausted code triggers cooldown (HTTP 429)
+    r_cooldown = client.claim()
+    assert r_cooldown.status_code == 429
+    assert "Retry-After" in r_cooldown.headers
+

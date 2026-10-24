@@ -39,7 +39,7 @@ from app.modules.auth.tokens import current_private_key, current_user, decode, i
 from app.modules.folders.router import owned_folder
 from app.modules.transfers.router import no_preview, stored_thumbnail
 from app.queue import JobError, prepare_copies, run_delivery
-from app.security import delivery, watermark
+from app.security import delivery, keystore, watermark
 from app.security.kdf import (
     SHARE_KEY_CONTEXT,
     decrypt,
@@ -259,6 +259,7 @@ def rotate_link(
     db.execute(text("UPDATE share_items SET wrapped_dek = :wrapped WHERE share_id = :sid AND package_id = :pid"), items)
     db.commit()
     invalidate_share_cache(share_id)
+    keystore.clear_share_failures(share_id)
 
     link = _link(token)
     emailed = _email_link(share["recipient_email"], link, user["email"],
@@ -503,13 +504,40 @@ def _email_link(to: str, link: str, sender_email: str, what: str, expires_at: da
 @router.post("/claim")
 def claim(body: ClaimBody, db: Session = Depends(get_db)):
     share = _active_share(db, body.token)
-    code = f"{secrets.randbelow(10**6):06d}"
-    db.execute(
-        text("UPDATE transfer_shares SET otp_hash = :h, otp_expires_at = :exp, otp_attempts = 0 WHERE share_id = :sid"),
-        {"h": _otp_hash(share["share_id"], code), "exp": datetime.now(UTC) + OTP_TTL, "sid": share["share_id"]},
+    sid = str(share["share_id"])
+
+    # 1. Enforce share lockout from cumulative failed verification attempts
+    is_locked, remaining = keystore.is_share_locked(sid)
+    if is_locked:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            "Too many failed verification attempts. Share is temporarily locked.",
+            headers={"Retry-After": str(remaining)},
+        )
+
+    # 2. Enforce resend cooldown and rate allowance
+    is_exhausted = (
+        share["otp_attempts"] >= OTP_MAX_ATTEMPTS
+        or (share["otp_expires_at"] is not None and share["otp_expires_at"] <= datetime.now(UTC))
     )
-    count = db.execute(text("SELECT count(*) FROM share_items WHERE share_id = :sid"), {"sid": share["share_id"]}).scalar()
-    db.commit()
+    is_limited, retry_after, reason = keystore.check_share_resend_cooldown(sid, is_exhausted=is_exhausted)
+    if is_limited:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            "Maximum code requests exceeded for this share. Please try again later."
+            if reason == "cap"
+            else "Please wait before requesting another code.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    code = f"{secrets.randbelow(10**6):06d}"
+    with keystore.share_guard(sid):
+        db.execute(
+            text("UPDATE transfer_shares SET otp_hash = :h, otp_expires_at = :exp, otp_attempts = 0 WHERE share_id = :sid"),
+            {"h": _otp_hash(share["share_id"], code), "exp": datetime.now(UTC) + OTP_TTL, "sid": share["share_id"]},
+        )
+        count = db.execute(text("SELECT count(*) FROM share_items WHERE share_id = :sid"), {"sid": share["share_id"]}).scalar()
+        db.commit()
     _send_code(share["recipient_email"], code, _describe(share["title"], count, share["gallery"]))
     return {
         "title": share["title"],
@@ -525,29 +553,67 @@ def claim(body: ClaimBody, db: Session = Depends(get_db)):
 @router.post("/claim/verify")
 def verify_claim(body: VerifyBody, db: Session = Depends(get_db)):
     share = _active_share(db, body.token)
-    if (
-        share["otp_hash"] is None
-        or share["otp_expires_at"] <= datetime.now(UTC)
-        or share["otp_attempts"] >= OTP_MAX_ATTEMPTS
-    ):
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Code expired, request a new one")
+    sid = str(share["share_id"])
 
-    if not secrets.compare_digest(share["otp_hash"], _otp_hash(share["share_id"], body.code)):
-        db.execute(text("UPDATE transfer_shares SET otp_attempts = otp_attempts + 1 WHERE share_id = :sid"),
-                   {"sid": share["share_id"]})
+    with keystore.share_guard(sid):
+        # Re-read share inside guard so otp_hash and otp_attempts reflect refreshed state
+        share = _active_share(db, body.token)
+
+        # 1. Enforce share lockout from cumulative failed verification attempts
+        is_locked, remaining = keystore.is_share_locked(sid)
+        if is_locked:
+            raise HTTPException(
+                status.HTTP_429_TOO_MANY_REQUESTS,
+                "Too many failed verification attempts. Share is temporarily locked.",
+                headers={"Retry-After": str(remaining)},
+            )
+
+        # 2. Check current OTP code expiry and per-code attempt limit
+        if (
+            share["otp_hash"] is None
+            or share["otp_expires_at"] <= datetime.now(UTC)
+            or share["otp_attempts"] >= OTP_MAX_ATTEMPTS
+        ):
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Code expired, request a new one")
+
+        if not secrets.compare_digest(share["otp_hash"], _otp_hash(share["share_id"], body.code)):
+            db.execute(
+                text(
+                    "UPDATE transfer_shares SET otp_attempts = otp_attempts + 1 "
+                    "WHERE share_id = :sid AND otp_attempts < :max_attempts"
+                ),
+                {"sid": share["share_id"], "max_attempts": OTP_MAX_ATTEMPTS},
+            )
+            db.commit()
+            _, locked_now = keystore.record_share_failure(sid)
+            if locked_now:
+                _, lock_rem = keystore.is_share_locked(sid)
+                raise HTTPException(
+                    status.HTTP_429_TOO_MANY_REQUESTS,
+                    "Too many failed verification attempts. Share is temporarily locked.",
+                    headers={"Retry-After": str(lock_rem)},
+                )
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid code")
+
+        # 3. Successful verification: clear OTP code in DB and clear cumulative failures in Redis
+        res = db.execute(
+            text(
+                "UPDATE transfer_shares SET otp_hash = NULL, otp_expires_at = NULL "
+                "WHERE share_id = :sid AND otp_hash = :expected_hash"
+            ),
+            {"sid": share["share_id"], "expected_hash": share["otp_hash"]},
+        )
+        if res.rowcount != 1:
+            db.rollback()
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Code expired or already used")
         db.commit()
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid code")
+        keystore.clear_share_failures(sid)
 
-    # Single use: clear the code so it cannot be replayed
-    db.execute(text("UPDATE transfer_shares SET otp_hash = NULL, otp_expires_at = NULL WHERE share_id = :sid"),
-               {"sid": share["share_id"]})
-    db.commit()
-
-    # Proofs are rendered on first download, not here: pre-rendering would log a delivery
-    # (watermark_log) for files the recipient never downloads. Originals are prepared when
-    # the share is created or released, since full resolution takes a while.
-    download_token, _ = issue(share["share_id"], "download", DOWNLOAD_TOKEN_TTL)
-    return {"download_token": download_token, "expires_in": int(DOWNLOAD_TOKEN_TTL.total_seconds())}
+        # Proofs are rendered on first download, not here: pre-rendering would log a delivery
+        # (watermark_log) for files the recipient never downloads. Originals are prepared when
+        # the share is created or released, since full resolution takes a while.
+        download_token, _ = issue(share["share_id"], "download", DOWNLOAD_TOKEN_TTL)
+        return {"download_token": download_token, "expires_in": int(DOWNLOAD_TOKEN_TTL.total_seconds())}
 
 
 

@@ -123,4 +123,77 @@ def test_monotonic_lock_cannot_be_shortened():
     assert ttl_after_shorter > 800
 
 
+# --- share otp security tests ------------------------------------------------
+
+def test_share_guard_serializes_and_releases():
+    sid = "share-guard-test"
+    with keystore.share_guard(sid):
+        assert keystore.acquire_share_guard(sid) is None
+        with pytest.raises(pytest.importorskip("fastapi").HTTPException) as exc:
+            with keystore.share_guard(sid):
+                pass
+        assert exc.value.status_code == 429
+        assert exc.value.headers.get("Retry-After") == "1"
+
+    # Once released, new verification attempt can acquire the guard
+    assert keystore.acquire_share_guard(sid) is not None
+
+
+def test_share_failure_budget_and_lockout():
+    sid = "share-lockout-test"
+
+    # Failures accumulate up to limit
+    for i in range(1, keystore.SHARE_MAX_CUMULATIVE_ATTEMPTS):
+        fails, is_locked = keystore.record_share_failure(sid)
+        assert fails == i
+        assert not is_locked
+
+    # Threshold reached -> locked out
+    fails, is_locked = keystore.record_share_failure(sid)
+    assert fails == keystore.SHARE_MAX_CUMULATIVE_ATTEMPTS
+    assert is_locked
+
+    locked, remaining = keystore.is_share_locked(sid)
+    assert locked and remaining > 0
+
+    # Successful verification clears failures and lock
+    keystore.clear_share_failures(sid)
+    locked, remaining = keystore.is_share_locked(sid)
+    assert not locked and remaining == 0
+
+
+def test_share_resend_cooldown_and_allowance():
+    sid = "share-resend-test"
+
+    # First request: allowed
+    limited, retry, reason = keystore.check_share_resend_cooldown(sid, is_exhausted=False)
+    assert not limited and retry == 0 and reason is None
+
+    # Immediate second request while active: cooldown triggered with reason="cooldown"
+    limited, retry, reason = keystore.check_share_resend_cooldown(sid, is_exhausted=False)
+    assert limited and retry > 0 and reason == "cooldown"
+
+    # Exhausted code bypasses cooldown (request 2 admitted)
+    limited, retry, reason = keystore.check_share_resend_cooldown(sid, is_exhausted=True)
+    assert not limited and retry == 0 and reason is None
+
+    # Admitting requests 3, 4, 5
+    for _ in range(3):
+        limited, retry, reason = keystore.check_share_resend_cooldown(sid, is_exhausted=True)
+        assert not limited and retry == 0 and reason is None
+
+    # 6th request hits cap limit with reason="cap"
+    limited, retry, reason = keystore.check_share_resend_cooldown(sid, is_exhausted=True)
+    assert limited and retry > 0 and reason == "cap"
+
+    # Verify missing-TTL repair
+    sid_ttl = "share-resend-ttl-repair"
+    keystore._redis.set(f"share_resends:{sid_ttl}", "1")
+    assert keystore._redis.ttl(f"share_resends:{sid_ttl}") == -1
+    limited, retry, reason = keystore.check_share_resend_cooldown(sid_ttl, is_exhausted=True)
+    assert keystore._redis.ttl(f"share_resends:{sid_ttl}") > 0
+
+
+
+
 

@@ -166,16 +166,33 @@ def test_share_resend_cooldown_and_allowance():
     sid = "share-resend-test"
 
     # First request: allowed
-    limited, retry = keystore.check_share_resend_cooldown(sid, is_exhausted=False)
-    assert not limited and retry == 0
+    limited, retry, reason = keystore.check_share_resend_cooldown(sid, is_exhausted=False)
+    assert not limited and retry == 0 and reason is None
 
-    # Immediate second request while active: cooldown triggered
-    limited, retry = keystore.check_share_resend_cooldown(sid, is_exhausted=False)
-    assert limited and retry > 0
+    # Immediate second request while active: cooldown triggered with reason="cooldown"
+    limited, retry, reason = keystore.check_share_resend_cooldown(sid, is_exhausted=False)
+    assert limited and retry > 0 and reason == "cooldown"
 
-    # Exhausted code bypasses cooldown
-    limited, retry = keystore.check_share_resend_cooldown(sid, is_exhausted=True)
-    assert not limited and retry == 0
+    # Exhausted code bypasses cooldown (request 2 admitted)
+    limited, retry, reason = keystore.check_share_resend_cooldown(sid, is_exhausted=True)
+    assert not limited and retry == 0 and reason is None
+
+    # Admitting requests 3, 4, 5
+    for _ in range(3):
+        limited, retry, reason = keystore.check_share_resend_cooldown(sid, is_exhausted=True)
+        assert not limited and retry == 0 and reason is None
+
+    # 6th request hits cap limit with reason="cap"
+    limited, retry, reason = keystore.check_share_resend_cooldown(sid, is_exhausted=True)
+    assert limited and retry > 0 and reason == "cap"
+
+    # Verify missing-TTL repair
+    sid_ttl = "share-resend-ttl-repair"
+    keystore._redis.set(f"share_resends:{sid_ttl}", "1")
+    assert keystore._redis.ttl(f"share_resends:{sid_ttl}") == -1
+    limited, retry, reason = keystore.check_share_resend_cooldown(sid_ttl, is_exhausted=True)
+    assert keystore._redis.ttl(f"share_resends:{sid_ttl}") > 0
+
 
 
 

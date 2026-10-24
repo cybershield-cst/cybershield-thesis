@@ -319,34 +319,100 @@ def clear_share_failures(share_id: str) -> None:
     _redis.delete(f"share_attempts:{sid}", f"share_lock:{sid}", f"share_resends:{sid}", f"share_cooldown:{sid}")
 
 
-def check_share_resend_cooldown(share_id: str, is_exhausted: bool = False) -> tuple[bool, int]:
-    """Check and record resend rate limits for a share.
+_CHECK_SHARE_RESEND_LUA = """
+local resend_key = KEYS[1]
+local cooldown_key = KEYS[2]
+
+local max_resends = tonumber(ARGV[1])
+local window_ttl = tonumber(ARGV[2])
+local cooldown_ttl = tonumber(ARGV[3])
+local is_exhausted = tonumber(ARGV[4])
+
+-- Check current resend count and repair missing TTL if needed
+local count = tonumber(redis.call('get', resend_key) or '0')
+if count > 0 then
+    local r_ttl = redis.call('ttl', resend_key)
+    if r_ttl == -1 then
+        redis.call('expire', resend_key, window_ttl)
+    end
+end
+
+-- 1. Reject at the cap before acquiring cooldown
+if count >= max_resends then
+    local r_ttl = redis.call('ttl', resend_key)
+    if r_ttl < 0 then
+        redis.call('expire', resend_key, window_ttl)
+        r_ttl = window_ttl
+    end
+    if r_ttl < 1 then
+        r_ttl = 1
+    end
+    return {1, r_ttl, "cap"}
+end
+
+-- 2. Check and acquire cooldown for non-exhausted requests
+if is_exhausted == 0 then
+    -- Repair missing TTL on existing cooldown if present
+    local c_ttl = redis.call('ttl', cooldown_key)
+    if c_ttl == -1 then
+        redis.call('expire', cooldown_key, cooldown_ttl)
+    end
+
+    local acquired = redis.call('set', cooldown_key, '1', 'EX', cooldown_ttl, 'NX')
+    if not acquired then
+        c_ttl = redis.call('ttl', cooldown_key)
+        if c_ttl < 1 then
+            c_ttl = 1
+        end
+        return {1, c_ttl, "cooldown"}
+    end
+end
+
+-- 3. Admitted request: increment resend counter and set expiry if first request or missing TTL
+local new_count = redis.call('incr', resend_key)
+if new_count == 1 then
+    redis.call('expire', resend_key, window_ttl)
+else
+    local r_ttl = redis.call('ttl', resend_key)
+    if r_ttl == -1 then
+        redis.call('expire', resend_key, window_ttl)
+    end
+end
+
+return {0, 0, ""}
+"""
+
+
+def check_share_resend_cooldown(
+    share_id: str, is_exhausted: bool = False
+) -> tuple[bool, int, str | None]:
+    """Check and record resend rate limits for a share atomically in Redis.
     If is_exhausted is True, allow immediate replacement unless total resend cap is exceeded.
-    Returns (is_limited, retry_after).
+    Returns (is_limited, retry_after, reason) where reason is 'cap', 'cooldown', or None.
     """
     if not _redis:
-        return False, 0
+        return False, 0, None
 
     sid = str(share_id)
-
-    # 1. Check max resend budget (max 5 resends per window)
     resend_count_key = f"share_resends:{sid}"
-    resends = _redis.incr(resend_count_key)
-    if resends == 1:
-        _redis.expire(resend_count_key, SHARE_ATTEMPT_WINDOW_SECONDS)
-    elif resends > SHARE_MAX_RESENDS:
-        ttl = _redis.ttl(resend_count_key)
-        return True, max(ttl, 1)
+    cooldown_key = f"share_cooldown:{sid}"
 
-    # 2. Check cooldown between consecutive requests (unless previous code was exhausted)
-    if not is_exhausted:
-        cooldown_key = f"share_cooldown:{sid}"
-        if _redis.get(cooldown_key):
-            ttl = _redis.ttl(cooldown_key)
-            return True, max(ttl, 1)
-        _redis.set(cooldown_key, "1", ex=SHARE_RESEND_COOLDOWN_SECONDS)
+    res = _redis.eval(
+        _CHECK_SHARE_RESEND_LUA,
+        2,
+        resend_count_key,
+        cooldown_key,
+        SHARE_MAX_RESENDS,
+        SHARE_ATTEMPT_WINDOW_SECONDS,
+        SHARE_RESEND_COOLDOWN_SECONDS,
+        1 if is_exhausted else 0,
+    )
+    is_limited = bool(res[0])
+    retry_after = int(res[1])
+    reason_raw = res[2].decode() if isinstance(res[2], bytes) else str(res[2] or "")
+    reason = reason_raw if is_limited and reason_raw else None
+    return is_limited, retry_after, reason
 
-    return False, 0
 
 
 

@@ -520,13 +520,13 @@ def claim(body: ClaimBody, db: Session = Depends(get_db)):
         share["otp_attempts"] >= OTP_MAX_ATTEMPTS
         or (share["otp_expires_at"] is not None and share["otp_expires_at"] <= datetime.now(UTC))
     )
-    is_limited, retry_after = keystore.check_share_resend_cooldown(sid, is_exhausted=is_exhausted)
+    is_limited, retry_after, reason = keystore.check_share_resend_cooldown(sid, is_exhausted=is_exhausted)
     if is_limited:
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS,
-            "Please wait before requesting another code."
-            if retry_after <= keystore.SHARE_RESEND_COOLDOWN_SECONDS
-            else "Maximum code requests exceeded for this share. Please try again later.",
+            "Maximum code requests exceeded for this share. Please try again later."
+            if reason == "cap"
+            else "Please wait before requesting another code.",
             headers={"Retry-After": str(retry_after)},
         )
 
@@ -555,6 +555,9 @@ def verify_claim(body: VerifyBody, db: Session = Depends(get_db)):
     sid = str(share["share_id"])
 
     with keystore.share_guard(sid):
+        # Re-read share inside guard so otp_hash and otp_attempts reflect refreshed state
+        share = _active_share(db, body.token)
+
         # 1. Enforce share lockout from cumulative failed verification attempts
         is_locked, remaining = keystore.is_share_locked(sid)
         if is_locked:
@@ -587,8 +590,16 @@ def verify_claim(body: VerifyBody, db: Session = Depends(get_db)):
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid code")
 
         # 3. Successful verification: clear OTP code in DB and clear cumulative failures in Redis
-        db.execute(text("UPDATE transfer_shares SET otp_hash = NULL, otp_expires_at = NULL WHERE share_id = :sid"),
-                   {"sid": share["share_id"]})
+        res = db.execute(
+            text(
+                "UPDATE transfer_shares SET otp_hash = NULL, otp_expires_at = NULL "
+                "WHERE share_id = :sid AND otp_hash = :expected_hash"
+            ),
+            {"sid": share["share_id"], "expected_hash": share["otp_hash"]},
+        )
+        if res.rowcount != 1:
+            db.rollback()
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Code expired or already used")
         db.commit()
         keystore.clear_share_failures(sid)
 

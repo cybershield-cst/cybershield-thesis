@@ -59,9 +59,12 @@ const LAYERS = [
 export default function Home() {
   return (
     <main className="landing">
-      <section>
+      <section className="hero-section">
         <span className="eyebrow">Zero-Knowledge Storage &amp; Leak Tracing</span>
-        <h1 className="hero">The zero-knowledge photo vault. Store securely, share safely, trace leaks.</h1>
+        <h1 className="hero">
+          <span className="hero-title-main">The zero-knowledge photo vault.</span>{" "}
+          <span className="hero-title-sub">Store securely. Share safely. Trace leaks.</span>
+        </h1>
         <p className="lead">
           Encrypted vault storage for professional photographers. Deliver protected client galleries
           and trace unauthorized leaks with invisible forensic watermarks.

@@ -576,8 +576,13 @@ def verify_claim(body: VerifyBody, db: Session = Depends(get_db)):
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Code expired, request a new one")
 
         if not secrets.compare_digest(share["otp_hash"], _otp_hash(share["share_id"], body.code)):
-            db.execute(text("UPDATE transfer_shares SET otp_attempts = otp_attempts + 1 WHERE share_id = :sid"),
-                       {"sid": share["share_id"]})
+            db.execute(
+                text(
+                    "UPDATE transfer_shares SET otp_attempts = otp_attempts + 1 "
+                    "WHERE share_id = :sid AND otp_attempts < :max_attempts"
+                ),
+                {"sid": share["share_id"], "max_attempts": OTP_MAX_ATTEMPTS},
+            )
             db.commit()
             _, locked_now = keystore.record_share_failure(sid)
             if locked_now:

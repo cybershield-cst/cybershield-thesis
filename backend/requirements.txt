@@ -13,6 +13,7 @@ numpy
 opencv-python-headless  # leak alignment (security/registration.py), used by the worker
 pillow>=13.0.0
 pillow-heif
+filelock>=4.2.1
 python-multipart
 email-validator
 resend

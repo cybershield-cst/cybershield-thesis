@@ -80,10 +80,23 @@ services:
       - backend
     restart: unless-stopped
 
+  # Distributed tracing with Jaeger & OpenTelemetry (UI: http://localhost:16686)
+  jaeger:
+    image: jaegertracing/jaeger:latest
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "16686:16686"
+      - "4317:4317"
+      - "4318:4318"
+    networks:
+      - backend
+    restart: unless-stopped
+
   # FastAPI. Not published to the host: reachable only through nginx (web).
   backend:
     build: ./backend
-    env_file: backend/.env
+    env_file: .env
     ports:
       - 8000:8000
     environment:
@@ -99,6 +112,8 @@ services:
       MINIO_PUBLIC_ENDPOINT: localhost:9000
       # Share links and CORS: the site is served by nginx on port 8080
       FRONTEND_ORIGIN: http://localhost:8080
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+      OTEL_METRICS_EXPORTER: "none"
     depends_on: &service-deps
       postgres:
         condition: service_healthy
@@ -107,6 +122,8 @@ services:
       rabbitmq:
         condition: service_healthy
       redis:
+        condition: service_started
+      jaeger:
         condition: service_started
     networks:
       - backend
@@ -119,7 +136,7 @@ services:
     build: ./backend
     init: true
     command: python -m app.worker
-    env_file: backend/.env
+    env_file: .env
     environment:
       <<: *service-env
       # Each job can hold a full-size image in memory (~1-3 GB at the 60 MP cap)

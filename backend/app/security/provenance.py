@@ -183,32 +183,103 @@ def build_exif(creator: Creator) -> bytes | None:
     return exif.tobytes()
 
 
+def _generate_dev_credentials() -> tuple[bytes, bytes]:
+    """Generate ephemeral C2PA development certificate chain and private key."""
+    import datetime as dt
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+    now = dt.datetime.now(dt.timezone.utc)
+    ca_key = ec.generate_private_key(ec.SECP256R1())
+    ca_name = x509.Name([
+        x509.NameAttribute(NameOID.COMMON_NAME, "CyberShield Dev C2PA CA"),
+        x509.NameAttribute(NameOID.ORGANIZATION_NAME, "CyberShield Transfer"),
+    ])
+    ca = (
+        x509.CertificateBuilder()
+        .subject_name(ca_name)
+        .issuer_name(ca_name)
+        .public_key(ca_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - dt.timedelta(days=1))
+        .not_valid_after(now + dt.timedelta(days=3650))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+        .add_extension(x509.KeyUsage(False, False, False, False, False, True, True, False, False), critical=True)
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()), critical=False)
+        .sign(ca_key, hashes.SHA256())
+    )
+
+    signer_key = ec.generate_private_key(ec.SECP256R1())
+    leaf_name = x509.Name([
+        x509.NameAttribute(NameOID.COMMON_NAME, "CyberShield Transfer content signer"),
+        x509.NameAttribute(NameOID.ORGANIZATION_NAME, "CyberShield Transfer"),
+    ])
+    leaf = (
+        x509.CertificateBuilder()
+        .subject_name(leaf_name)
+        .issuer_name(ca.subject)
+        .public_key(signer_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - dt.timedelta(days=1))
+        .not_valid_after(now + dt.timedelta(days=365))
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(x509.KeyUsage(True, False, False, False, False, False, False, False, False), critical=True)
+        .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.EMAIL_PROTECTION]), critical=False)
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(signer_key.public_key()), critical=False)
+        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
+        .sign(ca_key, hashes.SHA256())
+    )
+
+    pem = serialization.Encoding.PEM
+    chain_bytes = leaf.public_bytes(pem) + ca.public_bytes(pem)
+    key_bytes = signer_key.private_bytes(pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    return chain_bytes, key_bytes
+
+
 @lru_cache
 def _credentials() -> tuple[bytes, bytes]:
+    cert_b64 = None
+    key_b64 = None
+    cert_path = None
+    key_path = None
+
     try:
         from app.config import settings
+        cert_b64 = settings.c2pa_cert_base64 or os.environ.get("C2PA_CERT_BASE64")
+        key_b64 = (settings.c2pa_private_key_base64.get_secret_value() if settings.c2pa_private_key_base64 else None) or os.environ.get("C2PA_PRIVATE_KEY_BASE64") or os.environ.get("C2PA_KEY_BASE64")
         cert_path = settings.c2pa_cert_path or os.environ.get("C2PA_CERT_PATH")
         key_path = settings.c2pa_key_path or os.environ.get("C2PA_KEY_PATH")
     except ImportError:
+        cert_b64 = os.environ.get("C2PA_CERT_BASE64")
+        key_b64 = os.environ.get("C2PA_PRIVATE_KEY_BASE64") or os.environ.get("C2PA_KEY_BASE64")
         cert_path = os.environ.get("C2PA_CERT_PATH")
         key_path = os.environ.get("C2PA_KEY_PATH")
 
-    if not (cert_path and key_path):
-        raise RuntimeError("Missing C2PA configuration: C2PA_CERT_PATH and C2PA_KEY_PATH must be set in .env")
+    # 1. Base64 environment variables (ideal for Dokploy/cloud deployment)
+    if cert_b64 and key_b64:
+        import base64
+        return base64.b64decode(cert_b64.strip()), base64.b64decode(key_b64.strip())
 
-    cp = Path(cert_path)
-    kp = Path(key_path)
-    if not cp.is_file():
-        alt_cp = Path(__file__).resolve().parents[2] / cp
-        if alt_cp.is_file():
-            cp = alt_cp
-    if not kp.is_file():
-        alt_kp = Path(__file__).resolve().parents[2] / kp
-        if alt_kp.is_file():
-            kp = alt_kp
-    if not cp.is_file() or not kp.is_file():
-        raise RuntimeError(f"C2PA key/cert file not found: cert='{cert_path}' key='{key_path}'")
-    return cp.read_bytes(), kp.read_bytes()
+    # 2. File-based credentials
+    if cert_path and key_path:
+        cp = Path(cert_path)
+        kp = Path(key_path)
+        if not cp.is_file():
+            alt_cp = Path(__file__).resolve().parents[2] / cp
+            if alt_cp.is_file():
+                cp = alt_cp
+        if not kp.is_file():
+            alt_kp = Path(__file__).resolve().parents[2] / kp
+            if alt_kp.is_file():
+                kp = alt_kp
+        if cp.is_file() and kp.is_file():
+            return cp.read_bytes(), kp.read_bytes()
+
+    # 3. Fallback: auto-generate dev credentials so Dokploy deploys work out-of-the-box
+    log.warning("C2PA credentials not found in env or disk. Auto-generating development signing credentials.")
+    return _generate_dev_credentials()
 
 
 def sign(asset: bytes, fmt: str, original: bytes, *, title: str, edits: list[str],

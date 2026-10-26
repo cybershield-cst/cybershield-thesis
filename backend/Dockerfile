@@ -39,10 +39,8 @@ RUN python -m pip uninstall -y pip setuptools wheel 2>/dev/null || true
 
 WORKDIR /app
 COPY app ./app
-COPY .c2pa ./.c2pa
 
-# Unprivileged user. The C2PA signing key and .env are NOT baked into the image: the
-# key is mounted read-only at /app/.c2pa, settings come from env.
+# Unprivileged user. C2PA credentials and settings come from environment variables or auto-generation.
 RUN useradd --system --uid 10001 --no-create-home apiuser
 USER apiuser
 

@@ -99,6 +99,8 @@ services:
       MINIO_PUBLIC_ENDPOINT: localhost:9000
       # Share links and CORS: the site is served by nginx on port 8080
       FRONTEND_ORIGIN: http://localhost:8080
+      C2PA_PRIVATE_KEY_BASE64: ${C2PA_PRIVATE_KEY_BASE64:-}
+      C2PA_CERT_BASE64: ${C2PA_CERT_BASE64:-}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       OTEL_METRICS_EXPORTER: "none"
     depends_on: &service-deps

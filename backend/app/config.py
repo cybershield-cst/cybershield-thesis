@@ -34,8 +34,10 @@ class Settings(BaseSettings):
     email_from: str = "CyberShield Transfer <onboarding@resend.dev>"
 
     # Content Provenance (C2PA) signing of delivered copies
-    c2pa_key_path: str
-    c2pa_cert_path: str
+    c2pa_key_path: str | None = None
+    c2pa_cert_path: str | None = None
+    c2pa_private_key_base64: SecretStr | None = None
+    c2pa_cert_base64: str | None = None
 
     # Redis Keystore
     keystore_kek: SecretStr

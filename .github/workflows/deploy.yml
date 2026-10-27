@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   security-events: write
   issues: write
 
@@ -62,35 +62,19 @@ jobs:
             echo "Nuclei scan passed: Zero Critical or High vulnerabilities detected on staging."
           fi
 
-  deploy_dokploy:
-    name: Deploy Application via Dokploy Webhook
+  promote_to_production:
+    name: Promote Verified Build to Production
     needs: [dast_audit]
     runs-on: ubuntu-latest
     steps:
-      - name: Trigger Dokploy Deployment Webhook
-        env:
-          WEBHOOK_URL: ${{ secrets.DOKPLOY_WEBHOOK_URL }}
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Promote to Production Branch
         run: |
-          if [ -z "$WEBHOOK_URL" ]; then
-            echo "::error::DOKPLOY_WEBHOOK_URL secret is not configured in GitHub repository secrets!"
-            exit 1
-          fi
-
-          echo "Triggering Dokploy deployment for tag ${{ github.ref_name }}..."
-
-          RESPONSE=$(curl -s -w "\n%{http_code}" -X POST "$WEBHOOK_URL" \
-            -H "Content-Type: application/json" \
-            -d "{\"tag\": \"${{ github.ref_name }}\", \"ref\": \"${{ github.ref }}\", \"event\": \"tag_push\"}")
-
-          HTTP_BODY=$(echo "$RESPONSE" | sed '$d')
-          HTTP_STATUS=$(echo "$RESPONSE" | tail -n 1)
-
-          echo "Dokploy Response Status: $HTTP_STATUS"
-          echo "Dokploy Response Body: $HTTP_BODY"
-
-          if [ "$HTTP_STATUS" -ge 200 ] && [ "$HTTP_STATUS" -lt 300 ]; then
-            echo "Dokploy deployment triggered successfully for ${{ github.ref_name }}!"
-          else
-            echo "::error::Failed to trigger Dokploy deployment. Received HTTP status $HTTP_STATUS."
-            exit 1
-          fi
+          echo "DAST security gate passed: zero critical or high vulnerabilities."
+          echo "Promoting commit ${{ github.sha }} to production branch..."
+          git push origin ${{ github.sha }}:refs/heads/production --force
+          echo "Successfully updated production branch!"

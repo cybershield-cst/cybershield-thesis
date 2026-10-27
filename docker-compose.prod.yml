@@ -26,7 +26,7 @@ services:
       start_period: 5s
     labels:
       - "traefik.enable=true"
-      - "traefik.http.routers.rustfs.rule=Host(`${MINIO_PUBLIC_ENDPOINT}`)"
+      - "traefik.http.routers.rustfs.rule=Host(`${RUSTFS_HOST:-rustfs.theconsortia.tech}`)"
       - "traefik.http.routers.rustfs.entrypoints=websecure"
       - "traefik.http.routers.rustfs.tls.certresolver=letsencrypt"
       - "traefik.http.services.rustfs.loadbalancer.server.port=9000"
@@ -138,7 +138,7 @@ services:
     build:
       context: ./frontend
       args:
-        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL}
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-/api}
     expose:
       - "8080"
     depends_on:
@@ -148,7 +148,7 @@ services:
       - dokploy-network
     labels:
       - "traefik.enable=true"
-      - "traefik.http.routers.web.rule=Host(`${FRONTEND_ORIGIN}`)"
+      - "traefik.http.routers.web.rule=Host(`${WEB_HOST:-web.theconsortia.tech}`)"
       - "traefik.http.routers.web.entrypoints=websecure"
       - "traefik.http.routers.web.tls.certresolver=letsencrypt"
       - "traefik.http.services.web.loadbalancer.server.port=8080"

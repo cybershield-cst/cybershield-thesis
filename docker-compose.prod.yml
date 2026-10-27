@@ -1,0 +1,166 @@
+services:
+  # Object storage. Traefik routes public S3 requests directly to port 9000
+  rustfs:
+    image: rustfs/rustfs:latest
+    command: server /data --console-address ":9001"
+    environment:
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY}
+      RUSTFS_ROOT_USER: ${RUSTFS_ACCESS_KEY}
+      RUSTFS_ROOT_PASSWORD: ${RUSTFS_SECRET_KEY}
+      RUSTFS_CORS_ALLOWED_ORIGINS: ${RUSTFS_CORS_ALLOWED_ORIGINS:-https://web.theconsortia.tech}
+      RUSTFS_CONSOLE_ENABLE: ${RUSTFS_CONSOLE_ENABLE:-true}
+    expose:
+      - "9000"
+      - "9001"
+    volumes:
+      - rustfs-data:/data
+    networks:
+      - backend
+      - dokploy-network
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:9000/minio/health/live" ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.rustfs.rule=Host(`rustfs.theconsortia.tech`)"
+      - "traefik.http.routers.rustfs.entrypoints=websecure"
+      - "traefik.http.routers.rustfs.tls.certresolver=letsencrypt"
+      - "traefik.http.services.rustfs.loadbalancer.server.port=9000"
+    restart: unless-stopped
+
+  # RabbitMQ job queue
+  rabbitmq:
+    image: rabbitmq:4-management
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD}
+    expose:
+      - "5672"
+      - "15672"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+      - ./rabbitmq.conf:/etc/rabbitmq/conf.d/10-logging.conf:ro
+    networks:
+      - backend
+    healthcheck:
+      test: [ "CMD", "rabbitmq-diagnostics", "-q", "ping" ]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      PGDATA: /var/lib/postgresql/data/db
+    expose:
+      - "5432"
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - ./database/migrations:/docker-entrypoint-initdb.d:ro
+    networks:
+      - backend
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB" ]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: redis-server --save "" --appendonly no
+    expose:
+      - "6379"
+    networks:
+      - backend
+    restart: unless-stopped
+
+  # FastAPI API service
+  backend:
+    build: ./backend
+    env_file: .env
+    expose:
+      - "8000"
+    environment: &service-env
+      DATABASE_URL: ${DATABASE_URL}
+      CACHE_URL: ${CACHE_URL}
+      RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
+      MINIO_ENDPOINT: rustfs:9000
+      MINIO_ACCESS_KEY: ${RUSTFS_ACCESS_KEY}
+      MINIO_SECRET_KEY: ${RUSTFS_SECRET_KEY}
+      MINIO_PUBLIC_ENDPOINT: https://rustfs.theconsortia.tech
+      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-https://web.theconsortia.tech}
+      C2PA_PRIVATE_KEY_BASE64: ${C2PA_PRIVATE_KEY_BASE64:-}
+      C2PA_CERT_BASE64: ${C2PA_CERT_BASE64:-}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_METRICS_EXPORTER: ${OTEL_METRICS_EXPORTER:-none}
+    depends_on: &service-deps
+      postgres:
+        condition: service_healthy
+      rustfs:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    networks:
+      - backend
+      - frontend
+    restart: unless-stopped
+
+  # Background worker
+  worker:
+    build: ./backend
+    init: true
+    command: python -m app.worker
+    env_file: .env
+    environment:
+      <<: *service-env
+      WORKER_CONCURRENCY: 2
+    depends_on: *service-deps
+    stop_grace_period: 130s
+    networks:
+      - backend
+    restart: unless-stopped
+
+  # Web frontend / Reverse proxy
+  web:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-/api}
+    expose:
+      - "8080"
+    depends_on:
+      - backend
+    networks:
+      - frontend
+      - dokploy-network
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.web.rule=Host(`web.theconsortia.tech`)"
+      - "traefik.http.routers.web.entrypoints=websecure"
+      - "traefik.http.routers.web.tls.certresolver=letsencrypt"
+      - "traefik.http.services.web.loadbalancer.server.port=8080"
+    restart: unless-stopped
+
+networks:
+  backend:
+  frontend:
+  dokploy-network:
+    external: true
+
+volumes:
+  rustfs-data:
+  rabbitmq-data:
+  pg-data:

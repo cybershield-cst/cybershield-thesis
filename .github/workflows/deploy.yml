@@ -1,0 +1,90 @@
+name: Staging DAST & Automated Deployment
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  dast_audit:
+    name: Staging DAST Security Gate (ZAP & Nuclei)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set Staging Target URL
+        id: target
+        run: |
+          URL="${{ secrets.STAGING_URL }}"
+          if [ -z "$URL" ]; then
+            echo "::error::STAGING_URL secret is not configured in GitHub repository secrets!"
+            exit 1
+          fi
+          echo "STAGING_URL=$URL" >> $GITHUB_ENV
+          echo "Auditing staging server at: $URL"
+
+      # 1. OWASP ZAP DAST Scan
+      - name: OWASP ZAP Baseline DAST Scan
+        uses: zaproxy/action-baseline@v0.14.0
+        with:
+          target: ${{ env.STAGING_URL }}
+          issue_title: "OWASP ZAP Staging Security Alert"
+          fail_action: true
+          cmd_options: "-j -m 10"
+
+      # 2. ProjectDiscovery Nuclei Vulnerability Scan
+      - name: Nuclei DAST Security Audit
+        uses: projectdiscovery/nuclei-action@main
+        with:
+          target: ${{ env.STAGING_URL }}
+          flags: "-severity critical,high -silent"
+          output: "nuclei-staging-results.txt"
+
+      - name: Verify Nuclei Findings
+        run: |
+          if [ -s nuclei-staging-results.txt ]; then
+            echo "::error::Critical or High vulnerabilities detected by Nuclei on staging server!"
+            cat nuclei-staging-results.txt
+            exit 1
+          else
+            echo "Nuclei scan passed: Zero Critical or High vulnerabilities detected on staging."
+          fi
+
+  deploy_dokploy:
+    name: Deploy Application via Dokploy Webhook
+    needs: [dast_audit]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Dokploy Deployment Webhook
+        env:
+          WEBHOOK_URL: ${{ secrets.DOKPLOY_WEBHOOK_URL }}
+        run: |
+          if [ -z "$WEBHOOK_URL" ]; then
+            echo "::error::DOKPLOY_WEBHOOK_URL secret is not configured in GitHub repository secrets!"
+            exit 1
+          fi
+
+          echo "Triggering Dokploy deployment for tag ${{ github.ref_name }}..."
+
+          RESPONSE=$(curl -s -w "\n%{http_code}" -X POST "$WEBHOOK_URL" \
+            -H "Content-Type: application/json" \
+            -d "{\"tag\": \"${{ github.ref_name }}\", \"ref\": \"${{ github.ref }}\", \"event\": \"tag_push\"}")
+
+          HTTP_BODY=$(echo "$RESPONSE" | sed '$d')
+          HTTP_STATUS=$(echo "$RESPONSE" | tail -n 1)
+
+          echo "Dokploy Response Status: $HTTP_STATUS"
+          echo "Dokploy Response Body: $HTTP_BODY"
+
+          if [ "$HTTP_STATUS" -ge 200 ] && [ "$HTTP_STATUS" -lt 300 ]; then
+            echo "Dokploy deployment triggered successfully for ${{ github.ref_name }}!"
+          else
+            echo "::error::Failed to trigger Dokploy deployment. Received HTTP status $HTTP_STATUS."
+            exit 1
+          fi

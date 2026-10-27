@@ -10,7 +10,7 @@ Thesis-draft/
 coverage/
 node_modules/
 out/
-.env
+.env*
 .venv/
 venv/
 __pycache__/
@@ -31,5 +31,3 @@ data/
 *.dll
 *.msi
 *.bat
-docker-compose.staged.yml
-docker-compose.yml

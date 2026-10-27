@@ -1,0 +1,15 @@
+# Gitleaks configuration for CyberShield
+# Extends default rule set with repository-specific allowlists for test/example files
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allowlist for example configs and test fixtures"
+paths = [
+  '''^\.env\.example$''',
+  '''^\.env\.test$''',
+  '''^package-lock\.json$''',
+  '''^backend/tests/.*''',
+  '''^tests/.*''',
+]

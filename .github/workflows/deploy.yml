@@ -9,6 +9,7 @@ on:
 permissions:
   contents: read
   security-events: write
+  issues: write
 
 jobs:
   dast_audit:
@@ -40,6 +41,7 @@ jobs:
           target: ${{ env.AUDIT_URL }}
           issue_title: "OWASP ZAP Staging Security Alert"
           fail_action: false
+          allow_issue_writing: false
           cmd_options: "-j -m 3 -I"
 
       # 2. ProjectDiscovery Nuclei Vulnerability Scan

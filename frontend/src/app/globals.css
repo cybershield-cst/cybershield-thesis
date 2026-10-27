@@ -389,6 +389,44 @@ form.stack, .stack { display: flex; flex-direction: column; gap: 14px; }
   height: 42px;
 }
 
+/* Share form */
+.share-form {
+  display: flex;
+  gap: 10px;
+  align-items: flex-end;
+  flex-wrap: wrap;
+}
+.share-email-input {
+  flex: 0 1 280px;
+  min-width: 200px;
+  max-width: 340px;
+  height: 42px;
+  box-sizing: border-box;
+}
+.share-submit-btn {
+  height: 42px;
+  white-space: nowrap;
+}
+.share-notify-label {
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  gap: 8px;
+  flex-basis: 100%;
+  margin-top: 2px;
+  font-size: 14px;
+  text-transform: none !important;
+  letter-spacing: normal !important;
+  color: var(--muted);
+  cursor: pointer;
+}
+.share-notify-label input[type="checkbox"] {
+  width: 16px !important;
+  height: 16px !important;
+  flex-shrink: 0;
+  margin: 0;
+}
+
 @media (max-width: 600px) {
   .trace-upload-form {
     flex-direction: column;
@@ -685,17 +723,47 @@ details.card .card { border: 0; padding: 0; }
   .share-drawer {
     padding: 12px;
   }
-  .share-drawer form.row {
+  .share-drawer form.row,
+  .share-form {
     flex-direction: column;
     align-items: stretch;
     gap: 10px;
   }
-  .share-drawer form.row > * {
+  .share-drawer form.row > *,
+  .share-form > * {
+    width: 100% !important;
+    max-width: 100% !important;
+    box-sizing: border-box;
+  }
+  .share-drawer form.row input.share-email-input,
+  .share-form input.share-email-input {
+    flex: 0 0 42px !important;
+    height: 42px !important;
+    max-height: 42px !important;
     width: 100% !important;
   }
-  .share-drawer form.row > label input,
-  .share-drawer form.row > label select {
+  .share-drawer form.row > label input:not([type="checkbox"]),
+  .share-drawer form.row > label select,
+  .share-form > label input:not([type="checkbox"]),
+  .share-form > label select {
     width: 100% !important;
+  }
+  .share-drawer form.row .share-notify-label,
+  .share-form .share-notify-label {
+    flex-direction: row !important;
+    align-items: center !important;
+    width: auto !important;
+  }
+  .share-drawer form.row .share-notify-label input[type="checkbox"],
+  .share-form .share-notify-label input[type="checkbox"] {
+    width: 16px !important;
+    height: 16px !important;
+    flex-shrink: 0 !important;
+  }
+  .share-drawer form.row .share-submit-btn,
+  .share-form .share-submit-btn {
+    width: 100% !important;
+    height: 42px;
   }
   .share-drawer .table-wrap {
     margin: 0 -12px;

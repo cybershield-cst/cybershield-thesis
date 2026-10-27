@@ -109,8 +109,8 @@ export default function SharePanel({ target, onChanged, onError }: {
           Notice: Watermarking is toggled off for this image. Recipients will download the original unmodified file.
         </p>
       )}
-      <form className="row" onSubmit={create}>
-        <input name="email" type="email" placeholder="client@example.com" required style={{ flex: "1 1 200px" }} />
+      <form className="row share-form" onSubmit={create}>
+        <input name="email" type="email" placeholder="client@example.com" required className="share-email-input" />
         <label>{gallery ? "Downloads per file" : "Downloads"}<input name="max" type="number" min={1} max={100} defaultValue={3} style={{ width: 80 }} /></label>
         <label>Expires (days)<input name="days" type="number" min={1} max={30} defaultValue={7} style={{ width: 80 }} /></label>
         {canProof && (
@@ -134,10 +134,10 @@ export default function SharePanel({ target, onChanged, onError }: {
             </select>
           </label>
         )}
-        <button disabled={busy} style={{ alignSelf: "flex-end" }}>{busy ? "Creating…" : "Create link"}</button>
-        <label className="row" style={{ flexDirection: "row", alignItems: "center", flexBasis: "100%" }}>
-          <input name="notify" type="checkbox" defaultChecked style={{ width: 16, height: 16 }} />
-          Email the link to the recipient
+        <button disabled={busy} className="share-submit-btn">{busy ? "Creating…" : "Create link"}</button>
+        <label className="row share-notify-label">
+          <input name="notify" type="checkbox" defaultChecked />
+          <span>Email the link to the recipient</span>
         </label>
       </form>
 

@@ -240,9 +240,11 @@ def validate() -> None:
         storage.ensure_buckets()
     except Exception as e:  # noqa: BLE001
         problems.append(f"MinIO at {settings.minio_endpoint} unusable: {e}")
-    for path in (settings.c2pa_key_path, settings.c2pa_cert_path):
-        if not Path(path).is_file():
-            log.warning("C2PA file %s missing: deliveries will carry no provenance manifest", path)
+    has_b64 = bool(settings.c2pa_private_key_base64 and settings.c2pa_cert_base64)
+    if not has_b64:
+        for path in (settings.c2pa_key_path, settings.c2pa_cert_path):
+            if not path or not Path(path).is_file():
+                log.warning("C2PA file %s missing: deliveries will carry no provenance manifest", path)
     if problems:
         for p in problems:
             log.critical(p)

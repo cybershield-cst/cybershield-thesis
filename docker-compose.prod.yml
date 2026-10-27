@@ -3,7 +3,7 @@ services:
   rustfs:
     image: rustfs/rustfs:latest
     command: server /data --console-address ":9001"
-    env_file: .env.prod
+    env_file: .env
     environment:
       RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY}
       RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY}
@@ -36,7 +36,7 @@ services:
   # RabbitMQ job queue
   rabbitmq:
     image: rabbitmq:4-management
-    env_file: .env.prod
+    env_file: .env
     environment:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD}
@@ -58,7 +58,7 @@ services:
 
   postgres:
     image: postgres:17-alpine
-    env_file: .env.prod
+    env_file: .env
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
@@ -81,7 +81,7 @@ services:
 
   redis:
     image: redis:7-alpine
-    env_file: .env.prod
+    env_file: .env
     command: redis-server --save "" --appendonly no
     expose:
       - "6379"
@@ -92,7 +92,7 @@ services:
   # FastAPI API service
   backend:
     build: ./backend
-    env_file: .env.prod
+    env_file: .env
     expose:
       - "8000"
     environment: &service-env
@@ -127,7 +127,7 @@ services:
     build: ./backend
     init: true
     command: python -m app.worker
-    env_file: .env.prod
+    env_file: .env
     environment:
       <<: *service-env
       WORKER_CONCURRENCY: 2
@@ -141,7 +141,7 @@ services:
   web:
     build:
       context: ./frontend
-    env_file: .env.prod
+    env_file: .env
     expose:
       - "8080"
     depends_on:

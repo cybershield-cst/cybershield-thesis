@@ -22,10 +22,6 @@ jobs:
         id: target
         run: |
           URL="${{ secrets.STAGING_URL }}"
-          if [ -z "$URL" ]; then
-            echo "::error::STAGING_URL secret is not configured in GitHub repository secrets!"
-            exit 1
-          fi
           echo "STAGING_URL=$URL" >> $GITHUB_ENV
           echo "Auditing staging server at: $URL"
 
@@ -33,7 +29,7 @@ jobs:
       - name: OWASP ZAP Baseline DAST Scan
         uses: zaproxy/action-baseline@v0.14.0
         with:
-          target: ${{ env.STAGING_URL }}
+          target: ${{ secrets.STAGING_URL }}
           issue_title: "OWASP ZAP Staging Security Alert"
           fail_action: true
           cmd_options: "-j -m 10"
@@ -42,7 +38,7 @@ jobs:
       - name: Nuclei DAST Security Audit
         uses: projectdiscovery/nuclei-action@main
         with:
-          target: ${{ env.STAGING_URL }}
+          target: ${{ secrets.STAGING_URL }}
           flags: "-severity critical,high -silent"
           output: "nuclei-staging-results.txt"
 

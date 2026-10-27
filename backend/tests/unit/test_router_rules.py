@@ -220,7 +220,7 @@ def test_recipient_request_bodies():
 
 def test_share_helpers():
     assert sharing._mask("client@mail.com") == "c***@mail.com"
-    assert sharing._link("tok") == "http://frontend.test/share#tok"
+    assert sharing._link("tok") == "http://frontend.test/share/#tok"
     assert sharing._describe("Wedding", 1, True) == 'the gallery "Wedding" (1 file)'
     assert sharing._describe(None, 3, True) == 'the gallery "files" (3 files)'
     assert sharing._describe("bride.jpg", 1, False) == "bride.jpg"

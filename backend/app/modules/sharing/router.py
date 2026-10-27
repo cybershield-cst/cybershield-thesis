@@ -268,7 +268,7 @@ def rotate_link(
 
 
 def _link(token: str) -> str:
-    return f"{settings.frontend_origin}/share#{token}"
+    return f"{settings.frontend_origin}/share/#{token}"
 
 
 def _describe(title: str | None, count: int, gallery: bool) -> str:

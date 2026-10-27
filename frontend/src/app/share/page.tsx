@@ -23,9 +23,21 @@ export default function SharePage() {
     // would see the hash already cleared below and report the link as incomplete
     if (tokenRead.current) return;
     tokenRead.current = true;
-    setToken(window.location.hash.slice(1) || null);
+    let t = window.location.hash.slice(1) || null;
+    if (!t) {
+      const sp = new URLSearchParams(window.location.search);
+      t = sp.get("token") || sp.get("t") || null;
+    }
+    if (!t) {
+      const path = decodeURIComponent(window.location.pathname);
+      const hashIdx = path.indexOf("#");
+      if (hashIdx !== -1) {
+        t = path.slice(hashIdx + 1) || null;
+      }
+    }
+    setToken(t);
     // Drop the token from the address bar so it isn't left in browser history
-    history.replaceState(null, "", window.location.pathname);
+    history.replaceState(null, "", "/share/");
   }, []);
 
   async function run(action: () => Promise<void>) {

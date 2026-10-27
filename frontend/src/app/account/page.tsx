@@ -79,11 +79,11 @@ function NameSection({ acct, onSaved }: { acct: Account; onSaved: (a: Account) =
   return (
     <section className="card stack">
       <h2 style={{ margin: 0 }}>Your name</h2>
-      <form className="row" onSubmit={(e) => { e.preventDefault(); run(async () => {
+      <form className="row inline-action-form" onSubmit={(e) => { e.preventDefault(); run(async () => {
         onSaved(await api<Account>("/account", { method: "PATCH", body: JSON.stringify({ display_name: name }) }));
         return "Saved.";
       }); }}>
-        <input value={name} onChange={(e) => setName(e.target.value)} maxLength={100} placeholder="Your name" style={{ flex: "1 1 240px" }} />
+        <input value={name} onChange={(e) => setName(e.target.value)} maxLength={100} placeholder="Your name" />
         <button disabled={busy}>{busy ? "Saving…" : "Save"}</button>
       </form>
       <Feedback error={error} note={note} />
@@ -175,12 +175,12 @@ function DeactivateSection({ acct, onChanged }: { acct: Account; onChanged: (a: 
         A reversible pause: all your share links stop working and nothing can be shared, but your files and settings are
         kept. You can still sign in and reactivate at any time.
       </p>
-      <form className="row" onSubmit={(e) => { e.preventDefault(); run(async () => {
+      <form className="row inline-action-form" onSubmit={(e) => { e.preventDefault(); run(async () => {
         onChanged(await post<Account>("/account/deactivate", { password }));
         setPassword("");
         return "Account deactivated.";
       }); }}>
-        <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required placeholder="Your password" autoComplete="current-password" style={{ flex: "1 1 220px" }} />
+        <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required placeholder="Your password" autoComplete="current-password" />
         <button className="secondary" disabled={busy}>{busy ? "Deactivating…" : "Deactivate"}</button>
       </form>
       <Feedback error={error} note={note} />

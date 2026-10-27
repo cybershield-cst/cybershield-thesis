@@ -454,8 +454,8 @@ export default function TracePanel({ onError, privacy = DEFAULT_PRIVACY }: {
   return (
     <>
       <section className="card">
-        <form className="row" onSubmit={trace}>
-          <input name="file" type="file" accept="image/*,.heic,.heif" required style={{ flex: "1 1 260px" }} />
+        <form className="row trace-upload-form" onSubmit={trace}>
+          <input name="file" type="file" accept="image/*,.heic,.heif" required style={{ flex: "1 1 auto", minWidth: 0 }} />
           <button disabled={busy} className="trace-submit-btn">
             {busy && <span className="trace-spinner-inline" aria-hidden="true" />}
             {busy ? "Analysing…" : "Trace"}

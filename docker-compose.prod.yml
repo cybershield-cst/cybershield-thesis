@@ -8,8 +8,8 @@ services:
       RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY}
       RUSTFS_ROOT_USER: ${RUSTFS_ACCESS_KEY}
       RUSTFS_ROOT_PASSWORD: ${RUSTFS_SECRET_KEY}
-      RUSTFS_CORS_ALLOWED_ORIGINS: ${RUSTFS_CORS_ALLOWED_ORIGINS:-https://web.theconsortia.tech}
-      RUSTFS_CONSOLE_ENABLE: ${RUSTFS_CONSOLE_ENABLE:-true}
+      RUSTFS_CORS_ALLOWED_ORIGINS: ${RUSTFS_CORS_ALLOWED_ORIGINS}
+      RUSTFS_CONSOLE_ENABLE: ${RUSTFS_CONSOLE_ENABLE}
     expose:
       - "9000"
       - "9001"
@@ -26,7 +26,7 @@ services:
       start_period: 5s
     labels:
       - "traefik.enable=true"
-      - "traefik.http.routers.rustfs.rule=Host(`rustfs.theconsortia.tech`)"
+      - "traefik.http.routers.rustfs.rule=Host(`${MINIO_PUBLIC_ENDPOINT}`)"
       - "traefik.http.routers.rustfs.entrypoints=websecure"
       - "traefik.http.routers.rustfs.tls.certresolver=letsencrypt"
       - "traefik.http.services.rustfs.loadbalancer.server.port=9000"
@@ -95,15 +95,15 @@ services:
       DATABASE_URL: ${DATABASE_URL}
       CACHE_URL: ${CACHE_URL}
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
-      MINIO_ENDPOINT: rustfs:9000
+      MINIO_ENDPOINT: ${MINIO_ENDPOINT}
       MINIO_ACCESS_KEY: ${RUSTFS_ACCESS_KEY}
       MINIO_SECRET_KEY: ${RUSTFS_SECRET_KEY}
-      MINIO_PUBLIC_ENDPOINT: https://rustfs.theconsortia.tech
-      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-https://web.theconsortia.tech}
-      C2PA_PRIVATE_KEY_BASE64: ${C2PA_PRIVATE_KEY_BASE64:-}
-      C2PA_CERT_BASE64: ${C2PA_CERT_BASE64:-}
-      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
-      OTEL_METRICS_EXPORTER: ${OTEL_METRICS_EXPORTER:-none}
+      MINIO_PUBLIC_ENDPOINT: ${MINIO_PUBLIC_ENDPOINT}
+      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN}
+      C2PA_PRIVATE_KEY_BASE64: ${C2PA_PRIVATE_KEY_BASE64}
+      C2PA_CERT_BASE64: ${C2PA_CERT_BASE64}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT}
+      OTEL_METRICS_EXPORTER: ${OTEL_METRICS_EXPORTER}
     depends_on: &service-deps
       postgres:
         condition: service_healthy
@@ -138,7 +138,7 @@ services:
     build:
       context: ./frontend
       args:
-        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-/api}
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL}
     expose:
       - "8080"
     depends_on:
@@ -148,7 +148,7 @@ services:
       - dokploy-network
     labels:
       - "traefik.enable=true"
-      - "traefik.http.routers.web.rule=Host(`web.theconsortia.tech`)"
+      - "traefik.http.routers.web.rule=Host(`${FRONTEND_ORIGIN}`)"
       - "traefik.http.routers.web.entrypoints=websecure"
       - "traefik.http.routers.web.tls.certresolver=letsencrypt"
       - "traefik.http.services.web.loadbalancer.server.port=8080"

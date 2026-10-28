@@ -47,7 +47,7 @@ class Settings(BaseSettings):
     rabbitmq_url: SecretStr
     # Jobs the worker runs at once. Each can hold a full-size image in memory (~1-3 GB
     # at the 60 MP cap, watermark.MAX_PIXELS), so size this to the worker's RAM.
-    worker_concurrency: int = 2
+    worker_concurrency: int = 4
 
     # Database connection pool settings (sized for 100+ concurrent requests)
     db_pool_size: int = 25

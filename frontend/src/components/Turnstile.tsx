@@ -61,6 +61,11 @@ export default function Turnstile({
 }: TurnstileProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const widgetIdRef = useRef<string | null>(null);
+  const cbRef = useRef({ onVerify, onError, onExpire });
+
+  useEffect(() => {
+    cbRef.current = { onVerify, onError, onExpire };
+  });
 
   useEffect(() => {
     // If running in jsdom or SSR without DOM, skip gracefully
@@ -68,7 +73,7 @@ export default function Turnstile({
 
     // In unit test / mock environments without external script loading, mock token
     if (process.env.NODE_ENV === "test") {
-      onVerify("test-mock-turnstile-token");
+      cbRef.current.onVerify("test-mock-turnstile-token");
       return;
     }
 
@@ -83,13 +88,13 @@ export default function Turnstile({
         const id = window.turnstile.render(containerRef.current, {
           sitekey,
           callback: (token: string) => {
-            if (isMounted) onVerify(token);
+            if (isMounted) cbRef.current.onVerify(token);
           },
           "error-callback": () => {
-            if (isMounted && onError) onError();
+            if (isMounted) cbRef.current.onError?.();
           },
           "expired-callback": () => {
-            if (isMounted && onExpire) onExpire();
+            if (isMounted) cbRef.current.onExpire?.();
           },
           theme: "auto",
           size: "flexible",
@@ -136,7 +141,7 @@ export default function Turnstile({
         widgetIdRef.current = null;
       }
     };
-  }, [onVerify, onError, onExpire]);
+  }, []);
 
   return (
     <div

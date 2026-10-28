@@ -67,7 +67,7 @@ def current_user(
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Session ended, sign in again")
     try:
         row = db.execute(
-            text("SELECT user_id, email, COALESCE(is_admin, FALSE) AS is_admin FROM users WHERE user_id = :id"),
+            text("SELECT user_id, email, COALESCE(is_admin, FALSE) AS is_admin, COALESCE(suspended_by_admin, FALSE) AS suspended_by_admin FROM users WHERE user_id = :id"),
             {"id": claims["sub"]},
         ).mappings().first()
     except Exception:
@@ -78,6 +78,8 @@ def current_user(
 
     if not row:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "User no longer exists")
+    if row.get("suspended_by_admin"):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Account suspended by administrator")
     return {
         "user_id": row["user_id"],
         "email": row["email"],

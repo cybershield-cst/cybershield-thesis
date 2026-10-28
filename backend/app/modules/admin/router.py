@@ -2,16 +2,27 @@
 
 import time
 from datetime import UTC, datetime
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.db import get_db
 from app.modules.admin.dependencies import require_admin
+from app.queue import connect as queue_connect
+from app.security import keystore
 from app.storage import client as minio_client
 
 router = APIRouter(dependencies=[Depends(require_admin)])
+
+
+class UpdateRolePayload(BaseModel):
+    is_admin: bool
+
+
+class UpdateStatusPayload(BaseModel):
+    is_active: bool
 
 
 @router.get("/metrics")
@@ -62,6 +73,43 @@ def get_metrics(db: Session = Depends(get_db)):
             (SELECT COUNT(*) FROM trace_reports WHERE found = TRUE) AS leaks_identified;
     """)).mappings().first()
 
+    # 5. 7-Day Timeline Metrics for charts
+    timeline_rows = []
+    try:
+        timeline_rows = db.execute(text("""
+            WITH days AS (
+                SELECT generate_series(
+                    CURRENT_DATE - INTERVAL '6 days',
+                    CURRENT_DATE,
+                    INTERVAL '1 day'
+                )::date AS day
+            ),
+            uploads AS (
+                SELECT DATE(created_at) AS day, COUNT(*) AS files, COALESCE(SUM(file_size_bytes), 0) AS bytes
+                FROM transfer_packages
+                WHERE created_at >= CURRENT_DATE - INTERVAL '6 days'
+                GROUP BY DATE(created_at)
+            ),
+            shares AS (
+                SELECT DATE(created_at) AS day, COUNT(*) AS shares
+                FROM transfer_shares
+                WHERE created_at >= CURRENT_DATE - INTERVAL '6 days'
+                GROUP BY DATE(created_at)
+            )
+            SELECT
+                TO_CHAR(d.day, 'YYYY-MM-DD') AS date,
+                TO_CHAR(d.day, 'Mon DD') AS label,
+                COALESCE(u.files, 0) AS files,
+                COALESCE(u.bytes, 0) AS bytes,
+                COALESCE(s.shares, 0) AS shares
+            FROM days d
+            LEFT JOIN uploads u ON u.day = d.day
+            LEFT JOIN shares s ON s.day = d.day
+            ORDER BY d.day ASC;
+        """)).mappings().fetchall()
+    except Exception:
+        timeline_rows = []
+
     return {
         "users": dict(user_stats) if user_stats else {},
         "storage": dict(storage_stats) if storage_stats else {},
@@ -70,6 +118,16 @@ def get_metrics(db: Session = Depends(get_db)):
             "total_downloads": download_stats["total_downloads"] if download_stats else 0,
         },
         "forensics": dict(forensic_stats) if forensic_stats else {},
+        "timeline": [
+            {
+                "date": str(r["date"]),
+                "label": str(r["label"]),
+                "files": int(r["files"]),
+                "bytes": int(r["bytes"]),
+                "shares": int(r["shares"]),
+            }
+            for r in timeline_rows
+        ],
         "timestamp": datetime.now(UTC).isoformat(),
     }
 
@@ -84,6 +142,7 @@ def get_admin_users(db: Session = Depends(get_db)):
             u.display_name,
             u.is_admin,
             u.deactivated_at,
+            COALESCE(u.suspended_by_admin, FALSE) AS suspended_by_admin,
             u.created_at,
             COUNT(DISTINCT p.package_id) AS files_count,
             COALESCE(SUM(p.file_size_bytes), 0) AS total_bytes,
@@ -91,7 +150,7 @@ def get_admin_users(db: Session = Depends(get_db)):
         FROM users u
         LEFT JOIN transfer_packages p ON p.sender_id = u.user_id
         LEFT JOIN transfer_shares s ON s.transfer_package_id = p.package_id
-        GROUP BY u.user_id, u.email, u.display_name, u.is_admin, u.deactivated_at, u.created_at
+        GROUP BY u.user_id, u.email, u.display_name, u.is_admin, u.deactivated_at, u.suspended_by_admin, u.created_at
         ORDER BY u.created_at DESC;
     """)).mappings().fetchall()
 
@@ -102,6 +161,7 @@ def get_admin_users(db: Session = Depends(get_db)):
             "display_name": r["display_name"],
             "is_admin": bool(r["is_admin"]),
             "is_active": r["deactivated_at"] is None,
+            "suspended_by_admin": bool(r["suspended_by_admin"]),
             "created_at": r["created_at"].isoformat() if r["created_at"] else None,
             "files_count": r["files_count"],
             "total_bytes": r["total_bytes"],
@@ -111,9 +171,78 @@ def get_admin_users(db: Session = Depends(get_db)):
     ]
 
 
+@router.post("/users/{user_id}/role")
+def update_user_role(
+    user_id: str,
+    payload: UpdateRolePayload,
+    admin: dict = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Promotes or demotes a user from Administrator privileges."""
+    if str(user_id) == str(admin.get("user_id")) and not payload.is_admin:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot revoke your own administrator privileges.",
+        )
+
+    res = db.execute(
+        text("UPDATE users SET is_admin = :is_admin WHERE user_id = :user_id RETURNING user_id;"),
+        {"is_admin": payload.is_admin, "user_id": user_id},
+    ).fetchone()
+    if not res:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
+    db.commit()
+    return {"status": "ok", "user_id": user_id, "is_admin": payload.is_admin}
+
+
+@router.post("/users/{user_id}/status")
+def update_user_status(
+    user_id: str,
+    payload: UpdateStatusPayload,
+    admin: dict = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Suspends or reactivates a user account."""
+    if str(user_id) == str(admin.get("user_id")) and not payload.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot suspend your own account.",
+        )
+
+    deactivated_at = None if payload.is_active else datetime.now(UTC)
+    suspended_by_admin = not payload.is_active
+
+    res = db.execute(
+        text("""
+            UPDATE users
+            SET deactivated_at = :deactivated_at,
+                suspended_by_admin = :suspended_by_admin
+            WHERE user_id = :user_id
+            RETURNING user_id;
+        """),
+        {
+            "deactivated_at": deactivated_at,
+            "suspended_by_admin": suspended_by_admin,
+            "user_id": user_id,
+        },
+    ).fetchone()
+    if not res:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
+    
+    # If suspending, instantly terminate all active sessions server-side
+    if not payload.is_active:
+        try:
+            keystore.end_sessions(str(user_id))
+        except Exception:
+            pass
+
+    db.commit()
+    return {"status": "ok", "user_id": user_id, "is_active": payload.is_active}
+
+
 @router.get("/system")
 def get_system_health(db: Session = Depends(get_db)):
-    """Tests connection latency and status for Core Microservices."""
+    """Tests connection latency and status for Core Microservices including RabbitMQ."""
     # 1. Database check
     t0 = time.perf_counter()
     db.execute(text("SELECT 1;"))
@@ -130,9 +259,42 @@ def get_system_health(db: Session = Depends(get_db)):
     except Exception:
         storage_ok = False
 
+    # 3. RabbitMQ Queue Telemetry
+    queue_ok = False
+    queue_latency_ms = 0.0
+    queue_stats = {"ingest": 0, "delivery": 0, "prepare": 0, "forensics": 0, "total_pending": 0}
+    try:
+        t0 = time.perf_counter()
+        conn = queue_connect()
+        ch = conn.channel()
+        total_pending = 0
+        for job in ("ingest", "delivery", "prepare", "forensics"):
+            try:
+                res = ch.queue_declare(queue=f"cst.{job}", passive=True)
+                cnt = res.method.message_count
+                queue_stats[job] = cnt
+                total_pending += cnt
+            except Exception:
+                queue_stats[job] = 0
+        queue_stats["total_pending"] = total_pending
+        queue_latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+        queue_ok = True
+        conn.close()
+    except Exception:
+        queue_ok = False
+
+    overall_status = "healthy" if (storage_ok and queue_ok) else "degraded"
+
     return {
-        "status": "healthy" if storage_ok else "degraded",
+        "status": overall_status,
         "database": {"status": "connected", "latency_ms": db_latency_ms},
         "storage": {"status": "connected" if storage_ok else "unreachable", "latency_ms": storage_latency_ms},
+        "queue": {
+            "status": "connected" if queue_ok else "unreachable",
+            "latency_ms": queue_latency_ms,
+            "pending_jobs": queue_stats["total_pending"],
+            "queues": queue_stats,
+        },
         "timestamp": datetime.now(UTC).isoformat(),
     }
+

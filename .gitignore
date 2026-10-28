@@ -10,7 +10,10 @@ Thesis-draft/
 coverage/
 node_modules/
 out/
-.env*
+.env
+.env.prod
+.env.dev
+.env.staged
 .venv/
 venv/
 __pycache__/

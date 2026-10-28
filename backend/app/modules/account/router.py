@@ -34,8 +34,9 @@ DELETE_PHRASE = "DELETE"
 
 def _account(db: Session, user_id) -> dict:
     return dict(db.execute(
-        text("SELECT user_id, email, display_name, created_at, deactivated_at, password_hash, mfa_secret, "
-             "kdf_salt, wrapped_private_key FROM users WHERE user_id = :u"),
+        text("SELECT user_id, email, display_name, created_at, deactivated_at, "
+             "COALESCE(suspended_by_admin, FALSE) AS suspended_by_admin, "
+             "password_hash, mfa_secret, kdf_salt, wrapped_private_key FROM users WHERE user_id = :u"),
         {"u": user_id},
     ).mappings().first())
 
@@ -153,6 +154,12 @@ def deactivate(body: PasswordOnly, user: dict = Depends(current_user), db: Sessi
 
 @router.post("/reactivate", response_model=AccountOut)
 def reactivate(user: dict = Depends(current_user), db: Session = Depends(get_db)):
+    acct = _account(db, user["user_id"])
+    if acct.get("suspended_by_admin"):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "This account was suspended by an administrator and cannot be self-reactivated. Please contact an administrator.",
+        )
     db.execute(text("UPDATE users SET deactivated_at = NULL WHERE user_id = :u"), {"u": user["user_id"]})
     db.commit()
     return _account(db, user["user_id"])

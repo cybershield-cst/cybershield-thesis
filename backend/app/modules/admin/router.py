@@ -226,19 +226,23 @@ def update_user_status(
         )
 
     if not payload.is_active:
-        # 1. Suspending: update and commit database first
-        res = db.execute(
+        user_row = db.execute(
+            text("SELECT user_id, deactivated_at, suspended_by_admin FROM users WHERE user_id = :user_id;"),
+            {"user_id": user_id},
+        ).fetchone()
+        if not user_row:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
+
+        # 1. Suspending: update and commit database first, preserving existing deactivated_at
+        db.execute(
             text("""
                 UPDATE users
-                SET deactivated_at = :deactivated_at,
+                SET deactivated_at = COALESCE(deactivated_at, :deactivated_at),
                     suspended_by_admin = TRUE
-                WHERE user_id = :user_id
-                RETURNING user_id;
+                WHERE user_id = :user_id;
             """),
             {"deactivated_at": datetime.now(UTC), "user_id": user_id},
-        ).fetchone()
-        if not res:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
+        )
         db.commit()
 
         # 2. Revoke active sessions; do not undo committed suspension if revocation fails

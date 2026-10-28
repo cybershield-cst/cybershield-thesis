@@ -41,9 +41,9 @@ jobs:
         run: |
           curl -sSL https://github.com/gitleaks/gitleaks/releases/download/v8.24.3/gitleaks_8.24.3_linux_x64.tar.gz | tar -xz -C /tmp gitleaks
           if [ "${{ github.event_name }}" = "pull_request" ]; then
-            /tmp/gitleaks detect --source . --config .gitleaks.toml --verbose --redact --log-opts="--no-merges --first-parent ${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
+            /tmp/gitleaks detect --source . --config .gitleaks.toml --verbose --redact --log-opts="${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
           elif [ "${{ github.event_name }}" = "push" ] && [ -n "${{ github.event.before }}" ] && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]; then
-            /tmp/gitleaks detect --source . --config .gitleaks.toml --verbose --redact --log-opts="--no-merges --first-parent ${{ github.event.before }}..${{ github.sha }}"
+            /tmp/gitleaks detect --source . --config .gitleaks.toml --verbose --redact --log-opts="${{ github.event.before }}..${{ github.sha }}"
           else
             /tmp/gitleaks detect --source . --config .gitleaks.toml --verbose --redact
           fi

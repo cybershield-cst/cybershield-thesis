@@ -6,7 +6,9 @@ RUN npm ci
 COPY . .
 # Same origin as the page: nginx proxies /api to the backend, so no CORS is needed
 ARG NEXT_PUBLIC_API_URL=/api
+ARG NEXT_PUBLIC_TURNSTILE_SITE_KEY
 ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL \
+    NEXT_PUBLIC_TURNSTILE_SITE_KEY=$NEXT_PUBLIC_TURNSTILE_SITE_KEY \
     NEXT_TELEMETRY_DISABLED=1
 RUN npm run build
 

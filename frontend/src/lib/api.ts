@@ -45,8 +45,8 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return res.status === 204 ? (undefined as T) : res.json();
 }
 
-export const post = <T,>(path: string, body?: unknown) =>
-  api<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
+export const post = <T,>(path: string, body?: unknown, init?: RequestInit) =>
+  api<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body), ...init });
 
 export function saveBlob(blob: Blob, fileName: string) {
   const url = URL.createObjectURL(blob);

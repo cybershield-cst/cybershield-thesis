@@ -58,6 +58,10 @@ class Settings(BaseSettings):
     # OpenTelemetry tracing. If set (e.g. "http://jaeger:4318"), traces are exported via OTLP.
     otel_exporter_otlp_endpoint: str | None = None
 
+    # Cloudflare Turnstile Bot Protection
+    turnstile_secret_key: SecretStr | None = None
+    turnstile_verify_url: str = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
+
 
     @property
     def redis_url(self) -> str:

@@ -9,7 +9,7 @@ import pyotp
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerifyMismatchError
 from cryptography.exceptions import InvalidTag
-from fastapi import APIRouter, Cookie, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
@@ -35,6 +35,7 @@ from app.security.kdf import (
     password_secret_b,
     server_secret_a,
 )
+from app.security.turnstile import verify_turnstile
 
 router = APIRouter()
 hasher = PasswordHasher()  # Argon2id
@@ -53,11 +54,13 @@ def _user_kek(password: str, salt: bytes) -> bytes:
 class Credentials(BaseModel):
     email: EmailStr
     password: str = Field(min_length=12, max_length=256)
+    turnstile_token: str | None = None
 
 
 class LoginBody(BaseModel):
     email: EmailStr
     password: str = Field(max_length=256)
+    turnstile_token: str | None = None
 
 
 class MfaVerify(BaseModel):
@@ -146,7 +149,9 @@ def _accept_totp(db: Session, user_id, secret: str | None, code: str) -> None:
 
 
 @router.post("/register", status_code=status.HTTP_201_CREATED)
-def register(body: Credentials, db: Session = Depends(get_db)):
+def register(body: Credentials, request: Request, db: Session = Depends(get_db)):
+    client_ip = request.client.host if request.client else None
+    verify_turnstile(body.turnstile_token, client_ip=client_ip, request_obj=request)
     email = body.email.lower()
     mfa_secret = pyotp.random_base32()
     salt = new_salt()
@@ -201,7 +206,7 @@ def _check_mfa_lockout(user_id: str | int) -> None:
 
 
 @router.post("/login")
-def login(body: LoginBody, db: Session = Depends(get_db)):
+def login(body: LoginBody, request: Request, db: Session = Depends(get_db)):
     """Verify the password and return a five-minute mfa_token for factor verification.
 
     Cache the private key for the pending challenge without creating a session or
@@ -209,6 +214,8 @@ def login(body: LoginBody, db: Session = Depends(get_db)):
     credentials, or 429 with Retry-After in seconds for MFA backoff or lockout.
     Database and Redis errors, and InvalidTag when unwrapping the key, propagate.
     """
+    client_ip = request.client.host if request.client else None
+    verify_turnstile(body.turnstile_token, client_ip=client_ip, request_obj=request)
     email = body.email.lower()
     row = db.execute(
         text(
@@ -352,6 +359,7 @@ class PasswordReset(BaseModel):
     code: str | None = Field(default=None, pattern=r"^\d{6}$")
     recovery_code: str | None = Field(default=None, max_length=32)
     new_password: str = Field(min_length=12, max_length=256)
+    turnstile_token: str | None = None
 
     @model_validator(mode="after")
     def _one_factor(self):
@@ -361,7 +369,7 @@ class PasswordReset(BaseModel):
 
 
 @router.post("/password-reset")
-def reset_password(body: PasswordReset, db: Session = Depends(get_db)):
+def reset_password(body: PasswordReset, request: Request, db: Session = Depends(get_db)):
     """Forgotten password: the recovery key unwraps the private key, which is re-wrapped
     under the new password, so every file stays readable. Needs a second factor too, so
     a stolen recovery key alone can't take over the account. Ends all sessions.
@@ -373,6 +381,8 @@ def reset_password(body: PasswordReset, db: Session = Depends(get_db)):
     Rejected factors share the login MFA budget; backoff or lockout raises 429 with
     Retry-After in seconds. Database and Redis errors propagate.
     """
+    client_ip = request.client.host if request.client else None
+    verify_turnstile(body.turnstile_token, client_ip=client_ip, request_obj=request)
     email = body.email.lower()
     invalid = HTTPException(status.HTTP_401_UNAUTHORIZED, "Email or recovery key is incorrect")
     row = db.execute(

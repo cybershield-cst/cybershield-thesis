@@ -28,7 +28,7 @@ from urllib.parse import quote
 from uuid import UUID
 
 import resend
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, EmailStr, Field, model_validator
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -51,6 +51,7 @@ from app.security.kdf import (
     server_secret_a,
     share_item_aad,
 )
+from app.security.turnstile import verify_turnstile
 from app.storage import (
     cache_key_for,
     invalidate_share_cache,
@@ -360,6 +361,7 @@ def update_share(
 
 class ClaimBody(BaseModel):
     token: str = Field(min_length=20, max_length=128)
+    turnstile_token: str | None = None
 
 
 class VerifyBody(ClaimBody):
@@ -502,7 +504,10 @@ def _email_link(to: str, link: str, sender_email: str, what: str, expires_at: da
 
 
 @router.post("/claim")
-def claim(body: ClaimBody, db: Session = Depends(get_db)):
+def claim(body: ClaimBody, request: Request, db: Session = Depends(get_db)):
+    client_ip = request.client.host if request.client else None
+    verify_turnstile(body.turnstile_token, client_ip=client_ip, request_obj=request)
+
     share = _active_share(db, body.token)
     sid = str(share["share_id"])
 

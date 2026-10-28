@@ -107,6 +107,7 @@ services:
       C2PA_CERT_BASE64: ${C2PA_CERT_BASE64}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT}
       OTEL_METRICS_EXPORTER: ${OTEL_METRICS_EXPORTER}
+      TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY}
     depends_on: &service-deps
       postgres:
         condition: service_healthy

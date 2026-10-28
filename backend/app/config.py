@@ -49,6 +49,12 @@ class Settings(BaseSettings):
     # at the 60 MP cap, watermark.MAX_PIXELS), so size this to the worker's RAM.
     worker_concurrency: int = 2
 
+    # Database connection pool settings (sized for 100+ concurrent requests)
+    db_pool_size: int = 25
+    db_max_overflow: int = 50
+    db_pool_timeout: int = 30
+    db_pool_recycle: int = 1800
+
     # OpenTelemetry tracing. If set (e.g. "http://jaeger:4318"), traces are exported via OTLP.
     otel_exporter_otlp_endpoint: str | None = None
 

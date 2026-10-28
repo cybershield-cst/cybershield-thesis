@@ -8,7 +8,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import settings
 from app.db import engine
 from app.maintenance import cleanup_loop
+from app.migrations import run_migrations
 from app.modules.account.router import router as account_router
+from app.modules.admin.router import router as admin_router
 from app.modules.auth.router import router as auth_router
 from app.modules.folders.router import router as folders_router
 from app.modules.forensics.router import router as forensics_router
@@ -20,6 +22,7 @@ from app.telemetry import init_telemetry
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    await asyncio.to_thread(run_migrations)
     await asyncio.to_thread(ensure_buckets)
     cleanup = asyncio.create_task(cleanup_loop())
     yield
@@ -55,6 +58,7 @@ app.include_router(sharing_router, prefix="/shares", tags=["sharing"])
 app.include_router(forensics_router, prefix="/forensics", tags=["forensics"])
 app.include_router(folders_router, prefix="/folders", tags=["folders"])
 app.include_router(account_router, prefix="/account", tags=["account"])
+app.include_router(admin_router, prefix="/admin", tags=["admin"])
 
 @app.get("/health")
 def health():

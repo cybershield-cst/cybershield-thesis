@@ -78,7 +78,12 @@ def test_current_user_from_cookie_needs_the_key_in_ram():
     assert e.value.detail == "Session ended, sign in again"
 
     keystore.put(jti, b"private", 60)
-    assert tokens.current_user(token, None, db) == {"user_id": uid, "email": "a@b.c", "session_jti": jti}
+    assert tokens.current_user(token, None, db) == {
+        "user_id": uid,
+        "email": "a@b.c",
+        "is_admin": False,
+        "session_jti": jti,
+    }
 
 
 def test_current_user_accepts_a_bearer_header():

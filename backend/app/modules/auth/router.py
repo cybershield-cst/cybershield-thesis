@@ -408,7 +408,11 @@ def logout(response: Response, cst_session: str | None = Cookie(default=None)):
 
 @router.get("/me")
 def me(user: dict = Depends(current_user)):
-    return {"user_id": user["user_id"], "email": user["email"]}
+    return {
+        "user_id": user["user_id"],
+        "email": user["email"],
+        "is_admin": user.get("is_admin", False),
+    }
 
 
 AiUse = Literal["allowed", "notAllowed"]

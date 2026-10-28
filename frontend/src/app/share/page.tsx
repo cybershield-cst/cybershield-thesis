@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Turnstile from "@/components/Turnstile";
 import { apiRaw, fileNameFrom, formatBytes, post, saveBlob } from "@/lib/api";
 
 type Claim = { title: string; gallery: boolean; items: number; proof: boolean; code_sent_to: string; downloads_per_file: number };
@@ -16,6 +17,7 @@ export default function SharePage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<string | null>(null);
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
 
   const tokenRead = useRef(false);
   useEffect(() => {
@@ -52,7 +54,16 @@ export default function SharePage() {
     }
   }
 
-  const requestCode = () => run(async () => setClaim(await post<Claim>("/shares/claim", { token })));
+  const requestCode = () =>
+    run(async () =>
+      setClaim(
+        await post<Claim>(
+          "/shares/claim",
+          { token },
+          turnstileToken ? { headers: { "cf-turnstile-response": turnstileToken } } : undefined
+        )
+      )
+    );
 
   function verify(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -98,6 +109,7 @@ export default function SharePage() {
           Someone has sent you protected files. To confirm it&apos;s you, we&apos;ll email a one-time code
           to the address they were sent to.
         </p>
+        <Turnstile onVerify={(t) => setTurnstileToken(t)} onExpire={() => setTurnstileToken(null)} />
         <button onClick={requestCode} disabled={busy}>{busy ? "Checking link…" : "Email me a code"}</button>
       </div>
     );

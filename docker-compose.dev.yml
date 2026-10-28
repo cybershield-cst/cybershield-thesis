@@ -159,6 +159,7 @@ services:
       context: ./frontend
       args:
         NEXT_PUBLIC_API_URL: /api
+        NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${NEXT_PUBLIC_TURNSTILE_SITE_KEY}
     ports:
       - "8080:8080"
     depends_on:

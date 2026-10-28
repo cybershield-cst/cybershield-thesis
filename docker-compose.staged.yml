@@ -142,6 +142,8 @@ services:
   web:
     build:
       context: ./frontend
+      args:
+        NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${NEXT_PUBLIC_TURNSTILE_SITE_KEY}
     env_file: .env
     expose:
       - "8080"

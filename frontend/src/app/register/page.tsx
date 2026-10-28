@@ -4,6 +4,7 @@ import Link from "next/link";
 import QRCode from "qrcode";
 import { useState } from "react";
 import RecoveryCodes from "@/components/RecoveryCodes";
+import Turnstile from "@/components/Turnstile";
 import { post } from "@/lib/api";
 
 export default function RegisterPage() {
@@ -15,6 +16,7 @@ export default function RegisterPage() {
   const [recoveryKey, setRecoveryKey] = useState("");
   const [email, setEmail] = useState("");
   const [saved, setSaved] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
 
   async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -23,10 +25,14 @@ export default function RegisterPage() {
     setBusy(true);
     setError(null);
     try {
-      const r = await post<{ otpauth_uri: string; recovery_codes: string[]; recovery_key: string }>("/auth/register", {
-        email: form.get("email"),
-        password: form.get("password"),
-      });
+      const r = await post<{ otpauth_uri: string; recovery_codes: string[]; recovery_key: string }>(
+        "/auth/register",
+        {
+          email: form.get("email"),
+          password: form.get("password"),
+        },
+        turnstileToken ? { headers: { "cf-turnstile-response": turnstileToken } } : undefined
+      );
       setEmail(String(form.get("email")));
       setCodes(r.recovery_codes ?? []);
       setRecoveryKey(r.recovery_key ?? "");
@@ -107,6 +113,7 @@ export default function RegisterPage() {
         </label>
         <label>Confirm password<input name="confirm" type="password" required autoComplete="new-password" /></label>
         {error && <p className="error">{error}</p>}
+        <Turnstile onVerify={(t) => setTurnstileToken(t)} onExpire={() => setTurnstileToken(null)} />
         <button disabled={busy}>{busy ? "Creating…" : "Create account"}</button>
       </form>
       <p className="muted">Already registered? <Link href="/login">Sign in</Link></p>

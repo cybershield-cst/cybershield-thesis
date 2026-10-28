@@ -79,6 +79,9 @@ jobs:
             echo "Nuclei scan passed: Zero Critical or High vulnerabilities detected on staging."
           fi
 
+  # GH_PAT is required only if the commit modifies .github/workflows/* itself,
+  # otherwise GITHUB_TOKEN is sufficient.
+  # Storing a token in secret GH_PAT handles that edge case seamlessly.
   promote_to_production:
     name: Promote Verified Build to Production
     needs: [dast_audit]
@@ -88,7 +91,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          token: ${{ secrets.GH_PAT || secrets.GITHUB_TOKEN }}
+          token: ${{ secrets.GH_PAT }}
 
       - name: Promote to Production Branch
         run: |

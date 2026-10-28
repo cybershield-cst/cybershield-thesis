@@ -62,7 +62,7 @@ jobs:
 
       # 2. ProjectDiscovery Nuclei Vulnerability Scan
       - name: Nuclei DAST Security Audit
-        uses: projectdiscovery/nuclei-action@main
+        uses: projectdiscovery/nuclei-action@v3
         with:
           target: ${{ env.AUDIT_URL }}
           flags: "-severity critical,high ${{ env.NUCLEI_AUTH_FLAG }} -silent"

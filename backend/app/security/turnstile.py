@@ -47,6 +47,9 @@ def verify_turnstile(
     if client_ip:
         form_data["remoteip"] = client_ip
 
+    if not settings.turnstile_verify_url.lower().startswith("https://"):
+        raise ValueError("Turnstile verify URL must use HTTPS")
+
     data = parse.urlencode(form_data).encode("utf-8")
     req = request.Request(
         settings.turnstile_verify_url,
@@ -56,7 +59,7 @@ def verify_turnstile(
     )
 
     try:
-        with request.urlopen(req, timeout=5) as resp:
+        with request.urlopen(req, timeout=5) as resp:  # nosec B310
             body = json.loads(resp.read().decode("utf-8"))
     except (error.URLError, TimeoutError, json.JSONDecodeError) as exc:
         log.error("Turnstile verification endpoint error: %s", exc)

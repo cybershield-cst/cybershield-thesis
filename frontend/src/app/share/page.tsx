@@ -18,6 +18,7 @@ export default function SharePage() {
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<string | null>(null);
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const [turnstileKey, setTurnstileKey] = useState(0);
 
   const tokenRead = useRef(false);
   useEffect(() => {
@@ -55,15 +56,20 @@ export default function SharePage() {
   }
 
   const requestCode = () =>
-    run(async () =>
-      setClaim(
-        await post<Claim>(
-          "/shares/claim",
-          { token },
-          turnstileToken ? { headers: { "cf-turnstile-response": turnstileToken } } : undefined
-        )
-      )
-    );
+    run(async () => {
+      try {
+        setClaim(
+          await post<Claim>(
+            "/shares/claim",
+            { token },
+            turnstileToken ? { headers: { "cf-turnstile-response": turnstileToken } } : undefined
+          )
+        );
+      } finally {
+        setTurnstileToken(null);
+        setTurnstileKey((k) => k + 1);
+      }
+    });
 
   function verify(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -109,7 +115,7 @@ export default function SharePage() {
           Someone has sent you protected files. To confirm it&apos;s you, we&apos;ll email a one-time code
           to the address they were sent to.
         </p>
-        <Turnstile onVerify={(t) => setTurnstileToken(t)} onExpire={() => setTurnstileToken(null)} />
+        <Turnstile resetKey={turnstileKey} onVerify={(t) => setTurnstileToken(t)} onExpire={() => setTurnstileToken(null)} />
         <button onClick={requestCode} disabled={busy}>{busy ? "Checking link…" : "Email me a code"}</button>
       </div>
     );
@@ -128,7 +134,19 @@ export default function SharePage() {
           />
         </label>
         <button disabled={busy}>{busy ? "Verifying…" : "Verify"}</button>
-        <button type="button" className="secondary" onClick={requestCode} disabled={busy}>Send a new code</button>
+        <Turnstile
+          resetKey={turnstileKey}
+          onVerify={(t) => setTurnstileToken(t)}
+          onExpire={() => setTurnstileToken(null)}
+        />
+        <button
+          type="button"
+          className="secondary"
+          onClick={requestCode}
+          disabled={busy || !turnstileToken}
+        >
+          Send a new code
+        </button>
       </form>
     );
   else

@@ -51,6 +51,7 @@ interface TurnstileProps {
   onError?: () => void;
   onExpire?: () => void;
   className?: string;
+  resetKey?: string | number;
 }
 
 export default function Turnstile({
@@ -58,14 +59,37 @@ export default function Turnstile({
   onError,
   onExpire,
   className = "turnstile-widget",
+  resetKey,
 }: TurnstileProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const widgetIdRef = useRef<string | null>(null);
   const cbRef = useRef({ onVerify, onError, onExpire });
+  const prevResetKeyRef = useRef<string | number | undefined>(resetKey);
 
   useEffect(() => {
     cbRef.current = { onVerify, onError, onExpire };
   });
+
+  useEffect(() => {
+    if (prevResetKeyRef.current === resetKey) {
+      return;
+    }
+    prevResetKeyRef.current = resetKey;
+    if (resetKey === undefined) return;
+
+    if (process.env.NODE_ENV === "test") {
+      cbRef.current.onVerify("test-mock-turnstile-token");
+      return;
+    }
+
+    if (widgetIdRef.current && window.turnstile) {
+      try {
+        window.turnstile.reset(widgetIdRef.current);
+      } catch (err) {
+        console.warn("[Turnstile] Reset error:", err);
+      }
+    }
+  }, [resetKey]);
 
   useEffect(() => {
     // If running in jsdom or SSR without DOM, skip gracefully

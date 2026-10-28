@@ -59,7 +59,7 @@ jobs:
           issue_title: "OWASP ZAP Staging Security Alert"
           fail_action: false
           allow_issue_writing: false
-          cmd_options: "-j -m 3 -I -z '-config spider.excludedUrls=.*logout.*|.*password-reset.*|.*reset-password.*|.*delete-account.*'"
+          cmd_options: "-j -m 3 -I"
 
       # 2. ProjectDiscovery Nuclei Vulnerability Scan
       - name: Nuclei DAST Security Audit

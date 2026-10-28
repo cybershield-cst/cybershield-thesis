@@ -40,7 +40,6 @@ from app.modules.folders.router import owned_folder
 from app.modules.transfers.router import no_preview, stored_thumbnail
 from app.queue import JobError, prepare_copies, run_delivery
 from app.security import delivery, keystore, watermark
-from app.security.turnstile import verify_turnstile
 from app.security.kdf import (
     SHARE_KEY_CONTEXT,
     decrypt,
@@ -52,6 +51,7 @@ from app.security.kdf import (
     server_secret_a,
     share_item_aad,
 )
+from app.security.turnstile import verify_turnstile
 from app.storage import (
     cache_key_for,
     invalidate_share_cache,

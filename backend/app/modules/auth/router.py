@@ -17,7 +17,6 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.db import get_db
-from app.security.turnstile import verify_turnstile
 from app.modules.auth.tokens import (
     MFA_PENDING_TTL,
     SESSION_COOKIE,
@@ -36,6 +35,7 @@ from app.security.kdf import (
     password_secret_b,
     server_secret_a,
 )
+from app.security.turnstile import verify_turnstile
 
 router = APIRouter()
 hasher = PasswordHasher()  # Argon2id

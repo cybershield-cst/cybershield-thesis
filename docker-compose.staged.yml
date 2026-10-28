@@ -68,7 +68,6 @@ services:
       - "5432"
     volumes:
       - pg-data:/var/lib/postgresql/data
-      - ./database/migrations:/docker-entrypoint-initdb.d:ro
     networks:
       - backend
     healthcheck:

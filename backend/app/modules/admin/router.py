@@ -137,6 +137,22 @@ def get_metrics(db: Session = Depends(get_db)):
 def get_admin_users(db: Session = Depends(get_db)):
     """Returns a directory of all registered users with their storage and transfer stats."""
     rows = db.execute(text("""
+        WITH pkg_agg AS (
+            SELECT
+                sender_id,
+                COUNT(package_id) AS files_count,
+                COALESCE(SUM(file_size_bytes), 0) AS total_bytes
+            FROM transfer_packages
+            GROUP BY sender_id
+        ),
+        share_agg AS (
+            SELECT
+                p.sender_id,
+                COUNT(s.share_id) AS shares_count
+            FROM transfer_packages p
+            JOIN transfer_shares s ON s.transfer_package_id = p.package_id
+            GROUP BY p.sender_id
+        )
         SELECT
             u.user_id,
             u.email,
@@ -145,13 +161,12 @@ def get_admin_users(db: Session = Depends(get_db)):
             u.deactivated_at,
             COALESCE(u.suspended_by_admin, FALSE) AS suspended_by_admin,
             u.created_at,
-            COUNT(DISTINCT p.package_id) AS files_count,
-            COALESCE(SUM(p.file_size_bytes), 0) AS total_bytes,
-            COUNT(DISTINCT s.share_id) AS shares_count
+            COALESCE(pa.files_count, 0) AS files_count,
+            COALESCE(pa.total_bytes, 0) AS total_bytes,
+            COALESCE(sa.shares_count, 0) AS shares_count
         FROM users u
-        LEFT JOIN transfer_packages p ON p.sender_id = u.user_id
-        LEFT JOIN transfer_shares s ON s.transfer_package_id = p.package_id
-        GROUP BY u.user_id, u.email, u.display_name, u.is_admin, u.deactivated_at, u.suspended_by_admin, u.created_at
+        LEFT JOIN pkg_agg pa ON pa.sender_id = u.user_id
+        LEFT JOIN share_agg sa ON sa.sender_id = u.user_id
         ORDER BY u.created_at DESC;
     """)).mappings().fetchall()
 
@@ -264,25 +279,32 @@ def get_system_health(db: Session = Depends(get_db)):
     queue_ok = False
     queue_latency_ms = 0.0
     queue_stats = {"ingest": 0, "delivery": 0, "prepare": 0, "forensics": 0, "total_pending": 0}
+    conn = None
     try:
         t0 = time.perf_counter()
         conn = queue_connect()
-        ch = conn.channel()
         total_pending = 0
         for job in ("ingest", "delivery", "prepare", "forensics"):
             try:
+                ch = conn.channel()
                 res = ch.queue_declare(queue=f"cst.{job}", passive=True)
                 cnt = res.method.message_count
                 queue_stats[job] = cnt
                 total_pending += cnt
+                ch.close()
             except Exception:
                 queue_stats[job] = 0
         queue_stats["total_pending"] = total_pending
         queue_latency_ms = round((time.perf_counter() - t0) * 1000, 2)
         queue_ok = True
-        conn.close()
     except Exception:
         queue_ok = False
+    finally:
+        if conn:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
     overall_status = "healthy" if (storage_ok and queue_ok) else "degraded"
 

@@ -201,17 +201,28 @@ export default function AdminDashboardPage() {
   async function loadData() {
     setRefreshing(true);
     setActionError(null);
-    try {
-      const me = await api<{ user_id: string; email: string; is_admin: boolean }>("/auth/me");
-      if (!me?.is_admin) {
-        setIsAdmin(false);
-        setLoading(false);
-        setRefreshing(false);
-        return;
-      }
-      setIsAdmin(true);
-      setCurrentUserId(me.user_id);
 
+    let me: { user_id: string; email: string; is_admin: boolean } | null = null;
+    try {
+      me = await api<{ user_id: string; email: string; is_admin: boolean }>("/auth/me");
+    } catch {
+      setIsAdmin(false);
+      setLoading(false);
+      setRefreshing(false);
+      return;
+    }
+
+    if (!me?.is_admin) {
+      setIsAdmin(false);
+      setLoading(false);
+      setRefreshing(false);
+      return;
+    }
+
+    setIsAdmin(true);
+    setCurrentUserId(me.user_id);
+
+    try {
       const [m, u, h] = await Promise.all([
         api<MetricsData>("/admin/metrics"),
         api<AdminUser[]>("/admin/users"),
@@ -221,8 +232,8 @@ export default function AdminDashboardPage() {
       setMetrics(m);
       setUsers(u);
       setHealth(h);
-    } catch {
-      setIsAdmin(false);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Failed to load admin dashboard data.");
     } finally {
       setLoading(false);
       setRefreshing(false);

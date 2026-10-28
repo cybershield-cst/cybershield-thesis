@@ -210,23 +210,14 @@ def login(body: LoginBody, db: Session = Depends(get_db)):
     Database and Redis errors, and InvalidTag when unwrapping the key, propagate.
     """
     email = body.email.lower()
-    try:
-        row = db.execute(
-            text(
-                "SELECT user_id, password_hash, kdf_salt, wrapped_private_key, "
-                "COALESCE(suspended_by_admin, FALSE) AS suspended_by_admin "
-                "FROM users WHERE email = :email"
-            ),
-            {"email": email},
-        ).mappings().first()
-    except Exception:
-        row = db.execute(
-            text(
-                "SELECT user_id, password_hash, kdf_salt, wrapped_private_key "
-                "FROM users WHERE email = :email"
-            ),
-            {"email": email},
-        ).mappings().first()
+    row = db.execute(
+        text(
+            "SELECT user_id, password_hash, kdf_salt, wrapped_private_key, "
+            "COALESCE(suspended_by_admin, FALSE) AS suspended_by_admin "
+            "FROM users WHERE email = :email"
+        ),
+        {"email": email},
+    ).mappings().first()
 
     try:
         hasher.verify(row["password_hash"] if row else _DUMMY_HASH, body.password)

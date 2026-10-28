@@ -65,25 +65,19 @@ def current_user(
     # revoke sessions server-side, not just by deleting the cookie.
     if keystore.get(claims["jti"]) is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Session ended, sign in again")
-    try:
-        row = db.execute(
-            text("SELECT user_id, email, COALESCE(is_admin, FALSE) AS is_admin, COALESCE(suspended_by_admin, FALSE) AS suspended_by_admin FROM users WHERE user_id = :id"),
-            {"id": claims["sub"]},
-        ).mappings().first()
-    except Exception:
-        row = db.execute(
-            text("SELECT user_id, email FROM users WHERE user_id = :id"),
-            {"id": claims["sub"]},
-        ).mappings().first()
+    row = db.execute(
+        text("SELECT user_id, email, is_admin, suspended_by_admin FROM users WHERE user_id = :id"),
+        {"id": claims["sub"]},
+    ).mappings().first()
 
     if not row:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "User no longer exists")
-    if row.get("suspended_by_admin"):
+    if row["suspended_by_admin"]:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Account suspended by administrator")
     return {
         "user_id": row["user_id"],
         "email": row["email"],
-        "is_admin": bool(row.get("is_admin", False)),
+        "is_admin": bool(row["is_admin"]),
         "session_jti": claims["jti"],
     }
 

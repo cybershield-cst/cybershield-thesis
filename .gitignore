@@ -11,9 +11,8 @@ coverage/
 node_modules/
 out/
 .env
-.env.prod
-.env.dev
-.env.staged
+.env.*
+!.env.example
 .venv/
 venv/
 __pycache__/

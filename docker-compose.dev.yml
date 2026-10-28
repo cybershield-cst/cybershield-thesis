@@ -127,6 +127,8 @@ services:
         condition: service_started
       jaeger:
         condition: service_started
+    volumes:
+      - ./database/migrations:/app/database/migrations:ro
     networks:
       - backend
       - frontend

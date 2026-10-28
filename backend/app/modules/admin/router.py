@@ -225,63 +225,64 @@ def update_user_status(
             detail="Cannot suspend your own account.",
         )
 
-    if not payload.is_active:
-        user_row = db.execute(
-            text("SELECT user_id, deactivated_at, suspended_by_admin FROM users WHERE user_id = :user_id;"),
-            {"user_id": user_id},
-        ).fetchone()
-        if not user_row:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
+    with keystore.mfa_guard(str(user_id)):
+        if not payload.is_active:
+            user_row = db.execute(
+                text("SELECT user_id, deactivated_at, suspended_by_admin FROM users WHERE user_id = :user_id;"),
+                {"user_id": user_id},
+            ).fetchone()
+            if not user_row:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
 
-        # 1. Suspending: update and commit database first, preserving existing deactivated_at
-        db.execute(
-            text("""
-                UPDATE users
-                SET deactivated_at = COALESCE(deactivated_at, :deactivated_at),
-                    suspended_by_admin = TRUE
-                WHERE user_id = :user_id;
-            """),
-            {"deactivated_at": datetime.now(UTC), "user_id": user_id},
-        )
-        db.commit()
+            # 1. Suspending: update and commit database first, preserving existing deactivated_at
+            db.execute(
+                text("""
+                    UPDATE users
+                    SET deactivated_at = COALESCE(deactivated_at, :deactivated_at),
+                        suspended_by_admin = TRUE
+                    WHERE user_id = :user_id;
+                """),
+                {"deactivated_at": datetime.now(UTC), "user_id": user_id},
+            )
+            db.commit()
 
-        # 2. Revoke active sessions; do not undo committed suspension if revocation fails
-        try:
-            keystore.end_sessions(str(user_id))
-        except Exception as exc:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"User suspended, but session revocation failed: {exc}",
-            ) from exc
-    else:
-        # 1. Reactivating: check user exists
-        user_row = db.execute(
-            text("SELECT user_id, suspended_by_admin FROM users WHERE user_id = :user_id;"),
-            {"user_id": user_id},
-        ).fetchone()
-        if not user_row:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
+            # 2. Revoke active sessions; do not undo committed suspension if revocation fails
+            try:
+                keystore.end_sessions(str(user_id))
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail=f"User suspended, but session revocation failed: {exc}",
+                ) from exc
+        else:
+            # 1. Reactivating: check user exists
+            user_row = db.execute(
+                text("SELECT user_id, suspended_by_admin FROM users WHERE user_id = :user_id;"),
+                {"user_id": user_id},
+            ).fetchone()
+            if not user_row:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
 
-        # 2. Revoke old sessions before clearing suspension flag; leave suspended if revocation fails
-        try:
-            keystore.end_sessions(str(user_id))
-        except Exception as exc:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Failed to invalidate existing sessions before reactivation: {exc}",
-            ) from exc
+            # 2. Revoke old sessions before clearing suspension flag; leave suspended if revocation fails
+            try:
+                keystore.end_sessions(str(user_id))
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail=f"Failed to invalidate existing sessions before reactivation: {exc}",
+                ) from exc
 
-        # 3. Clear suspension flag and commit
-        db.execute(
-            text("""
-                UPDATE users
-                SET deactivated_at = NULL,
-                    suspended_by_admin = FALSE
-                WHERE user_id = :user_id;
-            """),
-            {"user_id": user_id},
-        )
-        db.commit()
+            # 3. Clear suspension flag and commit
+            db.execute(
+                text("""
+                    UPDATE users
+                    SET deactivated_at = NULL,
+                        suspended_by_admin = FALSE
+                    WHERE user_id = :user_id;
+                """),
+                {"user_id": user_id},
+            )
+            db.commit()
 
     return {"status": "ok", "user_id": user_id, "is_active": payload.is_active}
 

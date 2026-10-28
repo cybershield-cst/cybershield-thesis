@@ -18,8 +18,12 @@ def clean_keystore():
 
 
 def db_returning(row):
+    if isinstance(row, dict):
+        full_row = {"is_admin": False, "suspended_by_admin": False, **row}
+    else:
+        full_row = row
     db = MagicMock()
-    db.execute.return_value.mappings.return_value.first.return_value = row
+    db.execute.return_value.mappings.return_value.first.return_value = full_row
     return db
 
 
@@ -78,7 +82,12 @@ def test_current_user_from_cookie_needs_the_key_in_ram():
     assert e.value.detail == "Session ended, sign in again"
 
     keystore.put(jti, b"private", 60)
-    assert tokens.current_user(token, None, db) == {"user_id": uid, "email": "a@b.c", "session_jti": jti}
+    assert tokens.current_user(token, None, db) == {
+        "user_id": uid,
+        "email": "a@b.c",
+        "is_admin": False,
+        "session_jti": jti,
+    }
 
 
 def test_current_user_accepts_a_bearer_header():
@@ -108,3 +117,34 @@ def test_current_private_key():
     assert tokens.current_private_key({"session_jti": "j"}) == b"private"
     with pytest.raises(HTTPException):
         tokens.current_private_key({"session_jti": "gone"})
+
+
+def test_current_user_for_an_admin():
+    uid = uuid.uuid4()
+    token, jti = tokens.issue(uid, "session", timedelta(minutes=5))
+    keystore.put(jti, b"private", 60)
+    db = db_returning({"user_id": uid, "email": "admin@b.c", "is_admin": True})
+    user = tokens.current_user(token, None, db)
+    assert user["is_admin"] is True
+
+
+def test_current_user_for_a_suspended_account():
+    uid = uuid.uuid4()
+    token, jti = tokens.issue(uid, "session", timedelta(minutes=5))
+    keystore.put(jti, b"private", 60)
+    db = db_returning({"user_id": uid, "email": "suspended@b.c", "suspended_by_admin": True})
+    with pytest.raises(HTTPException) as e:
+        tokens.current_user(token, None, db)
+    assert e.value.detail == "Account suspended by administrator"
+    assert e.value.status_code == 401
+
+
+def test_require_admin():
+    from app.modules.admin.dependencies import require_admin
+    with pytest.raises(HTTPException) as e:
+        require_admin({"user_id": "u-1", "is_admin": False})
+    assert e.value.status_code == 403
+    assert e.value.detail == "Admin privileges required to access this resource"
+
+    admin_user = {"user_id": "u-admin", "is_admin": True}
+    assert require_admin(admin_user) == admin_user

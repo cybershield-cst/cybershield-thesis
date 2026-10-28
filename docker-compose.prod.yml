@@ -68,7 +68,6 @@ services:
       - "5432"
     volumes:
       - pg-data:/var/lib/postgresql/data
-      - ./database/migrations:/docker-entrypoint-initdb.d:ro
     networks:
       - backend
     healthcheck:
@@ -117,6 +116,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_started
+    volumes:
+      - ./database/migrations:/app/database/migrations:ro
     networks:
       - backend
       - frontend

@@ -66,12 +66,20 @@ def current_user(
     if keystore.get(claims["jti"]) is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Session ended, sign in again")
     row = db.execute(
-        text("SELECT user_id, email FROM users WHERE user_id = :id"),
+        text("SELECT user_id, email, is_admin, suspended_by_admin FROM users WHERE user_id = :id"),
         {"id": claims["sub"]},
     ).mappings().first()
+
     if not row:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "User no longer exists")
-    return {"user_id": row["user_id"], "email": row["email"], "session_jti": claims["jti"]}
+    if row["suspended_by_admin"]:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Account suspended by administrator")
+    return {
+        "user_id": row["user_id"],
+        "email": row["email"],
+        "is_admin": bool(row["is_admin"]),
+        "session_jti": claims["jti"],
+    }
 
 
 def current_private_key(user: dict = Depends(current_user)) -> bytes:

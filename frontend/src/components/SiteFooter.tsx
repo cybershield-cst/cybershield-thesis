@@ -24,7 +24,6 @@ export default function SiteFooter() {
             className="footer-wordmark-svg"
             viewBox="0 0 1060 175"
             width="100%"
-            height="auto"
             preserveAspectRatio="xMinYMid meet"
           >
             <text

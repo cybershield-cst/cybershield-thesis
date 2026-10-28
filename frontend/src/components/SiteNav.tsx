@@ -63,6 +63,14 @@ function ProfileIcon() {
   );
 }
 
+function AdminIcon() {
+  return (
+    <svg className="mobile-nav-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+    </svg>
+  );
+}
+
 function AccountIcon() {
   return (
     <svg className="mobile-nav-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -109,13 +117,24 @@ export default function SiteNav() {
   const pathname = usePathname();
   const router = useRouter();
   const [signedIn, setSignedIn] = useState<boolean | null>(null);
+  const [isAdmin, setIsAdmin] = useState<boolean>(false);
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
-    api("/auth/me")
-      .then(() => !cancelled && setSignedIn(true))
-      .catch(() => !cancelled && setSignedIn(false));
+    api<{ id: string; email: string; is_admin?: boolean }>("/auth/me")
+      .then((data) => {
+        if (!cancelled) {
+          setSignedIn(true);
+          setIsAdmin(Boolean(data?.is_admin));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setSignedIn(false);
+          setIsAdmin(false);
+        }
+      });
     return () => { cancelled = true; };
   }, [pathname]);
 
@@ -138,6 +157,7 @@ export default function SiteNav() {
     setOpen(false);
     await post("/auth/logout").catch(() => {});
     setSignedIn(false);
+    setIsAdmin(false);
     router.push("/login");
   }
 
@@ -157,6 +177,11 @@ export default function SiteNav() {
             <Link href="/reports" className={pathname === "/reports" ? "active-link" : ""}>Reports</Link>
             <Link href="/settings" className={pathname === "/settings" ? "active-link" : ""}>Profile</Link>
             <Link href="/account" className={pathname === "/account" ? "active-link" : ""}>Account</Link>
+            {isAdmin && (
+              <Link href="/admin" className={pathname.startsWith("/admin") ? "active-link" : ""}>
+                Admin
+              </Link>
+            )}
             <button className="nav-link" onClick={signOut}>Sign out</button>
           </>
         ) : (
@@ -234,6 +259,16 @@ export default function SiteNav() {
                     <AccountIcon />
                     <span>Account</span>
                   </Link>
+                  {isAdmin && (
+                    <Link
+                      href="/admin"
+                      className={`mobile-nav-item ${pathname.startsWith("/admin") ? "active" : ""}`}
+                      onClick={() => setOpen(false)}
+                    >
+                      <AdminIcon />
+                      <span>Admin</span>
+                    </Link>
+                  )}
                   <div className="mobile-nav-divider" />
                   <button type="button" className="mobile-nav-signout" onClick={signOut}>
                     <SignOutIcon />

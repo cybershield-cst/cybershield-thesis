@@ -212,7 +212,8 @@ def login(body: LoginBody, db: Session = Depends(get_db)):
     email = body.email.lower()
     row = db.execute(
         text(
-            "SELECT user_id, password_hash, kdf_salt, wrapped_private_key "
+            "SELECT user_id, password_hash, kdf_salt, wrapped_private_key, "
+            "COALESCE(suspended_by_admin, FALSE) AS suspended_by_admin "
             "FROM users WHERE email = :email"
         ),
         {"email": email},
@@ -225,20 +226,32 @@ def login(body: LoginBody, db: Session = Depends(get_db)):
     if not row:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid email or password")
 
-    _check_mfa_lockout(str(row["user_id"]))
+    user_id = str(row["user_id"])
+    with keystore.mfa_guard(user_id):
+        user_check = db.execute(
+            text("SELECT COALESCE(suspended_by_admin, FALSE) AS suspended_by_admin FROM users WHERE user_id = :id"),
+            {"id": row["user_id"]},
+        ).mappings().first()
+        if user_check and user_check["suspended_by_admin"]:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "This account has been suspended by an administrator. Please contact an administrator.",
+            )
 
-    # The password is only in hand now, so unwrap the private key here and park it
-    # under the MFA token until the code is verified
-    private_key = decrypt(
-        _user_kek(body.password, bytes(row["kdf_salt"])),
-        bytes(row["wrapped_private_key"]),
-        aad=email.encode(),
-    )
+        _check_mfa_lockout(user_id)
 
-    # Password alone never grants a session: only this short-lived, MFA-only token
-    mfa_token, mfa_jti = issue(row["user_id"], "mfa_pending", MFA_PENDING_TTL)
-    keystore.put(mfa_jti, private_key, MFA_PENDING_TTL.total_seconds(), owner=str(row["user_id"]))
-    return {"mfa_token": mfa_token}
+        # The password is only in hand now, so unwrap the private key here and park it
+        # under the MFA token until the code is verified
+        private_key = decrypt(
+            _user_kek(body.password, bytes(row["kdf_salt"])),
+            bytes(row["wrapped_private_key"]),
+            aad=email.encode(),
+        )
+
+        # Password alone never grants a session: only this short-lived, MFA-only token
+        mfa_token, mfa_jti = issue(row["user_id"], "mfa_pending", MFA_PENDING_TTL)
+        keystore.put(mfa_jti, private_key, MFA_PENDING_TTL.total_seconds(), owner=user_id)
+        return {"mfa_token": mfa_token}
 
 
 def _matching_totp_step(secret: str, code: str) -> int | None:
@@ -307,6 +320,17 @@ def verify_mfa(body: MfaVerify, response: Response, db: Session = Depends(get_db
         private_key = keystore.pop(jti)
         if private_key is None:
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Login expired, sign in again")
+
+        # Recheck suspended_by_admin under the lock immediately before issuing the session
+        user_check = db.execute(
+            text("SELECT COALESCE(suspended_by_admin, FALSE) AS suspended_by_admin FROM users WHERE user_id = :id"),
+            {"id": claims["sub"]},
+        ).mappings().first()
+        if user_check and user_check["suspended_by_admin"]:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "This account has been suspended by an administrator. Please contact an administrator.",
+            )
 
         session, session_jti = issue(row["user_id"], "session", SESSION_TTL)
         keystore.put(session_jti, private_key, SESSION_TTL.total_seconds(), owner=str(row["user_id"]))
@@ -408,7 +432,11 @@ def logout(response: Response, cst_session: str | None = Cookie(default=None)):
 
 @router.get("/me")
 def me(user: dict = Depends(current_user)):
-    return {"user_id": user["user_id"], "email": user["email"]}
+    return {
+        "user_id": user["user_id"],
+        "email": user["email"],
+        "is_admin": user.get("is_admin", False),
+    }
 
 
 AiUse = Literal["allowed", "notAllowed"]

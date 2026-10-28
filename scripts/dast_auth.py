@@ -77,12 +77,16 @@ def authenticate() -> None:
     print("::notice::DAST test user successfully authenticated via 2FA! Session token injected for ZAP & Nuclei.")
 
     # Export to GitHub Environment
+    from urllib.parse import urlparse
+    domain = urlparse(audit_url).netloc or audit_url.replace("https://", "").replace("http://", "").split("/")[0]
+
     github_env = os.environ.get("GITHUB_ENV")
     if github_env and os.path.exists(github_env):
         with open(github_env, "a", encoding="utf-8") as f:
-            f.write("AUTH_HEADER_NAME=Cookie\n")
-            f.write(f"AUTH_HEADER_VAL=cst_session={cst_session}\n")
-            f.write(f"NUCLEI_AUTH_FLAG=-H \"Cookie: cst_session={cst_session}\"\n")
+            f.write("AUTH_HEADER_NAME=Authorization\n")
+            f.write(f"AUTH_HEADER_VAL=Bearer {cst_session}\n")
+            f.write(f"AUTH_DOMAIN={domain}\n")
+            f.write(f"NUCLEI_AUTH_FLAG=-H \"Authorization: Bearer {cst_session}\"\n")
 
 
 if __name__ == "__main__":

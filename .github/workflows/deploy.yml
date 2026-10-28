@@ -52,7 +52,7 @@ jobs:
         env:
           ZAP_AUTH_HEADER: ${{ env.AUTH_HEADER_NAME }}
           ZAP_AUTH_HEADER_VALUE: ${{ env.AUTH_HEADER_VAL }}
-          ZAP_AUTH_HEADER_SITE: ${{ env.AUDIT_URL }}
+          ZAP_AUTH_HEADER_SITE: ${{ env.AUTH_DOMAIN }}
         with:
           target: ${{ env.AUDIT_URL }}
           rules_file_name: ".zap/rules.tsv"

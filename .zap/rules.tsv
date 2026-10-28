@@ -1,0 +1,16 @@
+# OWASP ZAP Rules Configuration File
+# Format: <rule-id> <IGNORE|WARN|FAIL|OUTOFSCOPE> <regex-pattern-if-applicable>
+
+# -----------------------------------------------------------------------------
+# Exclude destructive and session-terminating endpoints from testing:
+# -----------------------------------------------------------------------------
+# 1. Logout endpoints (prevents ZAP from invalidating the test session mid-scan)
+*	OUTOFSCOPE	.*logout.*
+
+# 2. Password reset endpoints (prevents triggering lockouts or changing test credentials)
+*	OUTOFSCOPE	.*password-reset.*
+*	OUTOFSCOPE	.*reset-password.*
+
+# 3. Account deletion endpoints (prevents wiping test accounts during active scan)
+*	OUTOFSCOPE	.*delete-account.*
+*	OUTOFSCOPE	.*/api/auth/delete.*

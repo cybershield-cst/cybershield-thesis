@@ -14,3 +14,9 @@
 # 3. Account deletion endpoints (prevents wiping test accounts during active scan)
 *	OUTOFSCOPE	.*delete-account.*
 *	OUTOFSCOPE	.*/api/auth/delete.*
+
+# -----------------------------------------------------------------------------
+# Accepted framework operational baselines:
+# -----------------------------------------------------------------------------
+# Rule 10055: Next.js static export requires unsafe-inline for React theme hydration & CSS variables
+10055	IGNORE	(CSP unsafe-inline required by Next.js static export)

@@ -6,7 +6,9 @@ staging and production environments with zero downtime.
 
 import logging
 from pathlib import Path
+
 from sqlalchemy import text
+
 from app.db import engine
 
 logger = logging.getLogger("cybershield.migrations")

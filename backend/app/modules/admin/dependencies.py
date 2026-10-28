@@ -1,6 +1,7 @@
 """Admin authentication and authorization dependencies."""
 
 from fastapi import Depends, HTTPException, status
+
 from app.modules.auth.tokens import current_user
 
 

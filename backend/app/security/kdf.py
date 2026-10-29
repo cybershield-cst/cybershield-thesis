@@ -18,16 +18,28 @@ A breached server at rest holds Secret A, public keys and wrapped blobs, but no
 passwords or share tokens, so it cannot derive any KEK.
 """
 import hashlib
+import hmac
 import os
 
 from argon2.low_level import Type, hash_secret_raw
+from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 NONCE_LEN = 12
+TAG_LEN = 16
 X25519_LEN = 32
+MIN_CIPHERTEXT_LEN = NONCE_LEN + TAG_LEN
+MIN_SEALED_LEN = X25519_LEN + MIN_CIPHERTEXT_LEN
+
+# Argon2id parameters (RFC 9106 recommended profile)
+ARGON2_TIME_COST = 3
+ARGON2_MEMORY_COST = 64 * 1024  # 64 MiB
+ARGON2_PARALLELISM = 4
+ARGON2_HASH_LEN = 32
+
 
 
 def server_secret_a() -> bytes:
@@ -48,19 +60,23 @@ def password_secret_b(password: str, salt: bytes) -> bytes:
     """Slow on purpose: stretches a guessable password into 32 key bytes."""
     return hash_secret_raw(
         password.encode(), salt,
-        time_cost=3, memory_cost=64 * 1024, parallelism=4, hash_len=32, type=Type.ID,
+        time_cost=ARGON2_TIME_COST,
+        memory_cost=ARGON2_MEMORY_COST,
+        parallelism=ARGON2_PARALLELISM,
+        hash_len=ARGON2_HASH_LEN,
+        type=Type.ID,
     )
 
 
 SHARE_KEY_CONTEXT = b"share-dek"
 
 
-def package_aad(package_id) -> bytes:
+def package_aad(package_id: str | int) -> bytes:
     """AAD for the vault file and its sealed DEK. The upload worker must use the same."""
     return f"package:{package_id}".encode()
 
 
-def thumb_aad(package_id) -> bytes:
+def thumb_aad(package_id: str | int) -> bytes:
     """AAD for a file's stored thumbnail. Encrypted with the file's own DEK, so it is
     crypto-shredded with the file; the distinct AAD stops it being swapped for the file."""
     return f"package-thumb:{package_id}".encode()
@@ -71,7 +87,7 @@ def thumb_key_for(storage_path: str) -> str:
     return f"{storage_path}.thumb"
 
 
-def base_aad(package_id) -> bytes:
+def base_aad(package_id: str | int) -> bytes:
     """AAD for a file's stored working copy (an image's 1600 px version, made at upload),
     encrypted with the file's own DEK like the thumbnail."""
     return f"package-base:{package_id}".encode()
@@ -82,12 +98,12 @@ def base_key_for(storage_path: str) -> str:
     return f"{storage_path}.base"
 
 
-def report_aad(report_id) -> bytes:
+def report_aad(report_id: str | int) -> bytes:
     """Binds a saved trace report's ciphertext and sealed DEK to that report."""
     return f"report:{report_id}".encode()
 
 
-def share_item_aad(share_id, package_id) -> bytes:
+def share_item_aad(share_id: str | int, package_id: str | int) -> bytes:
     """Binds a wrapped DEK, and the recipient copy prepared from that file (encrypted with
     the file's DEK), to one file within one share, so items can't be swapped."""
     return f"share:{share_id}|package:{package_id}".encode()
@@ -96,6 +112,12 @@ def share_item_aad(share_id, package_id) -> bytes:
 def hash_share_token(token: str) -> str:
     """What the DB stores for lookups. The token has 256 bits of entropy, so plain SHA-256 is enough."""
     return hashlib.sha256(token.encode()).hexdigest()
+
+
+def verify_share_token(token: str, stored_hash: str) -> bool:
+    """Constant-time token hash verification to prevent timing side-channel leaks."""
+    computed = hash_share_token(token)
+    return hmac.compare_digest(computed, stored_hash)
 
 
 # --- Key derivation and symmetric encryption --------------------------------
@@ -118,7 +140,9 @@ def encrypt(key: bytes, plaintext: bytes, aad: bytes = b"") -> bytes:
 
 
 def decrypt(key: bytes, blob: bytes, aad: bytes = b"") -> bytes:
-    """Raises cryptography.exceptions.InvalidTag on a wrong key, tampering or a mismatched aad."""
+    """Raises cryptography.exceptions.InvalidTag on wrong key, tampering, mismatched aad, or truncated input."""
+    if len(blob) < MIN_CIPHERTEXT_LEN:
+        raise InvalidTag("Ciphertext blob is truncated")
     return AESGCM(key).decrypt(blob[:NONCE_LEN], blob[NONCE_LEN:], aad)
 
 
@@ -151,8 +175,12 @@ def seal(public_raw: bytes, plaintext: bytes, aad: bytes = b"") -> bytes:
 
 
 def open_sealed(private_raw: bytes, blob: bytes, aad: bytes = b"") -> bytes:
+    """Raises cryptography.exceptions.InvalidTag on wrong key, tampering, mismatched aad, or truncated input."""
+    if len(blob) < MIN_SEALED_LEN:
+        raise InvalidTag("Sealed ciphertext blob is truncated")
     priv = X25519PrivateKey.from_private_bytes(private_raw)
     pub = priv.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
     eph_pub = blob[:X25519_LEN]
     shared = priv.exchange(X25519PublicKey.from_public_bytes(eph_pub))
     return decrypt(_seal_key(shared, eph_pub, pub), blob[X25519_LEN:], aad)
+

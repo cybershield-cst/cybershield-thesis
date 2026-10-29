@@ -97,3 +97,28 @@ def test_server_secret_a_falls_back_to_settings(monkeypatch):
     from app.config import settings
     assert kdf.server_secret_a() == settings.server_secret_a.get_secret_value().encode()
     os.environ["SERVER_SECRET_A"] = settings.server_secret_a.get_secret_value()
+
+
+def test_verify_share_token_constant_time():
+    token = "secret-token-123"
+    token_hash = kdf.hash_share_token(token)
+    assert kdf.verify_share_token(token, token_hash) is True
+    assert kdf.verify_share_token("wrong-token", token_hash) is False
+    assert kdf.verify_share_token(token, "0" * 64) is False
+
+
+def test_decrypt_rejects_truncated_blob():
+    key = kdf.new_dek()
+    # Shorter than MIN_CIPHERTEXT_LEN (12 nonce + 16 tag = 28 bytes)
+    for length in (0, 1, 11, 12, 27):
+        with pytest.raises(InvalidTag):
+            kdf.decrypt(key, b"x" * length)
+
+
+def test_open_sealed_rejects_truncated_blob():
+    priv, pub = kdf.generate_keypair()
+    # Shorter than MIN_SEALED_LEN (32 eph_pub + 12 nonce + 16 tag = 60 bytes)
+    for length in (0, 1, 31, 32, 59):
+        with pytest.raises(InvalidTag):
+            kdf.open_sealed(priv, b"x" * length)
+

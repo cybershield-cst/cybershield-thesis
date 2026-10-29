@@ -72,3 +72,19 @@ def test_upstream_index():
     assert custody.upstream_index(rows, "C") == 0   # their own delivery leaked
     assert custody.upstream_index(rows, "A") == 2
     assert custody.upstream_index(rows, "Z") is None
+
+
+def test_forensics_lookup_rejects_invalid_hex_prefixes():
+    from unittest.mock import MagicMock
+
+    from app.jobs.forensics import _lookup
+
+    mock_db = MagicMock()
+    # 5-character non-hex strings including SQL LIKE wildcards (%, _)
+    assert _lookup(mock_db, "%1234", "user-uuid") is None
+    assert _lookup(mock_db, "1234%", "user-uuid") is None
+    assert _lookup(mock_db, "____1", "user-uuid") is None
+    assert _lookup(mock_db, "1234g", "user-uuid") is None
+    # DB execute should not even be called when prefix is not valid hex
+    mock_db.execute.assert_not_called()
+

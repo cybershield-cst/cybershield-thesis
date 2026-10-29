@@ -105,7 +105,7 @@ export default function RegisterPage() {
         </ul>
       </div>
       <div className="auth-panel">
-      <form className="card stack" onSubmit={submit}>
+      <form className="card stack" method="post" action="#" onSubmit={submit}>
         <label>Email<input name="email" type="email" required autoComplete="email" /></label>
         <label>
           Password (12+ characters)

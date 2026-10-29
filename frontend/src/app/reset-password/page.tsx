@@ -62,7 +62,7 @@ export default function ResetPasswordPage() {
             <Link href="/login" className="button" style={{ alignSelf: "flex-start" }}>Sign in →</Link>
           </div>
         ) : (
-          <form className="card stack" onSubmit={submit}>
+          <form className="card stack" method="post" action="#" onSubmit={submit}>
             <label>Email<input name="email" type="email" required autoComplete="username" /></label>
             <label>
               Recovery key

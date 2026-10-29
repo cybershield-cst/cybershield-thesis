@@ -121,7 +121,7 @@ export default function SharePage() {
     );
   else if (!items)
     body = (
-      <form className="stack" onSubmit={verify}>
+      <form className="stack" method="post" action="#" onSubmit={verify}>
         <p style={{ margin: 0 }}>
           <b>{claim.title}</b>
           {claim.gallery && <span className="muted"> · {claim.items} files</span>}

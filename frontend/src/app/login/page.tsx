@@ -74,7 +74,7 @@ export default function LoginPage() {
       {mfaToken === null ? (
         // Distinct keys: without them React reuses the email <input> as the code
         // <input>, carrying the typed email over into the code field
-        <form key="password" className="card stack" onSubmit={submitPassword}>
+        <form key="password" className="card stack" method="post" action="#" onSubmit={submitPassword}>
           <label>Email<input name="email" type="email" required autoComplete="username" /></label>
           <label>Password<input name="password" type="password" required autoComplete="current-password" /></label>
           {error && <p className="error">{error}</p>}
@@ -83,7 +83,7 @@ export default function LoginPage() {
           <Link href="/reset-password" className="small-print" style={{ alignSelf: "flex-start" }}>Forgot password?</Link>
         </form>
       ) : (
-        <form key="code" className="card stack" onSubmit={submitCode}>
+        <form key="code" className="card stack" method="post" action="#" onSubmit={submitCode}>
           {/* For password managers: on a multi-step sign-in they autofill the saved
               username into the first text box they find. Give them this one, so they
               leave the code box alone. */}

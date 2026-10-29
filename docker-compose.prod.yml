@@ -30,6 +30,7 @@ services:
       - "traefik.http.routers.rustfs.rule=Host(`${RUSTFS_HOST}`)"
       - "traefik.http.routers.rustfs.entrypoints=websecure"
       - "traefik.http.routers.rustfs.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.rustfs.service=rustfs"
       - "traefik.http.services.rustfs.loadbalancer.server.port=9000"
     restart: unless-stopped
 
@@ -158,6 +159,7 @@ services:
       - "traefik.http.routers.web.rule=Host(`${WEB_HOST}`)"
       - "traefik.http.routers.web.entrypoints=websecure"
       - "traefik.http.routers.web.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.web.service=web"
       - "traefik.http.services.web.loadbalancer.server.port=8080"
     restart: unless-stopped
 

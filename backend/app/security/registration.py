@@ -41,6 +41,7 @@ TOP_CANDIDATES = 3
 _sift_small = cv2.SIFT_create(nfeatures=800)
 _sift = cv2.SIFT_create(nfeatures=4000)
 _matcher = cv2.BFMatcher(cv2.NORM_L2)
+_clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
 
 
 @dataclass
@@ -71,16 +72,15 @@ def _shrink(gray: np.ndarray, long_edge: int) -> tuple[np.ndarray, float]:
     return (cv2.resize(gray, None, fx=s, fy=s, interpolation=cv2.INTER_AREA) if s < 1 else gray), s
 
 
-# Detect features in the grayscale image using SIFT
+# Detect features in the grayscale image using SIFT with CLAHE normalization and RootSIFT
 def _features(gray: np.ndarray, long_edge: int, sift) -> tuple[list, np.ndarray | None, float]:
     small, s = _shrink(gray, long_edge)
-    # kp - keypoints, desc - descriptors
-    # kp is a list of keypoints (x, y coordinates of the feature, its scale, and orientation)
-    # desc is a numpy array of descriptors
-    # sift.detectAndCompute detects keypoints and computes descriptors
-    # None means no mask is used
-    # for every feature, scale, and orientation a 128-dimensional descriptor is computed (numerical fingerprint)
-    kp, desc = sift.detectAndCompute(small, None)
+    # CLAHE normalizes local dynamic range across 8x8 tiles (critical for dim screenshots / photos of screens)
+    enhanced = _clahe.apply(small)
+    kp, desc = sift.detectAndCompute(enhanced, None)
+    if desc is not None and len(desc) > 0:
+        # RootSIFT: L1 normalization followed by square root transforms Euclidean distance into Hellinger divergence
+        desc = np.sqrt(desc / (np.sum(desc, axis=1, keepdims=True) + 1e-7))
     return kp, desc, s
 
 

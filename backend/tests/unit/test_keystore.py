@@ -60,6 +60,9 @@ def test_end_sessions_forgets_all_of_one_owner_except_kept():
     assert keystore.get("a1") is None and keystore.get("a2") is None
     assert keystore.get("a3") == b"k"
     assert keystore.get("b1") == b"k"
+    # A subsequent end_sessions(owner) should successfully revoke the preserved session
+    assert keystore.end_sessions("alice") == 1
+    assert keystore.get("a3") is None
 
 
 def test_end_sessions_matches_owner_as_string():

@@ -181,6 +181,9 @@ def open_sealed(private_raw: bytes, blob: bytes, aad: bytes = b"") -> bytes:
     priv = X25519PrivateKey.from_private_bytes(private_raw)
     pub = priv.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
     eph_pub = blob[:X25519_LEN]
-    shared = priv.exchange(X25519PublicKey.from_public_bytes(eph_pub))
+    try:
+        shared = priv.exchange(X25519PublicKey.from_public_bytes(eph_pub))
+    except ValueError as e:
+        raise InvalidTag("Invalid ephemeral public key") from e
     return decrypt(_seal_key(shared, eph_pub, pub), blob[X25519_LEN:], aad)
 

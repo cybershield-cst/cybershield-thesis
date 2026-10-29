@@ -58,8 +58,8 @@ def touch(jti: str, ttl_seconds: float, owner: str | None = None) -> bool:
     pipe.expire(f"session:{jti}", int(ttl_seconds))
     if owner:
         pipe.expire(f"user_sessions:{owner}", int(ttl_seconds))
-    pipe.execute()
-    return True
+    results = pipe.execute()
+    return bool(results and results[0])
 
 
 def get(jti: str) -> bytes | None:
@@ -82,9 +82,10 @@ def pop(jti: str) -> bytes | None:
     try:
         blob = _redis.getdel(f"session:{jti}")
     except Exception:
-        blob = _redis.get(f"session:{jti}")
-        if blob:
-            _redis.delete(f"session:{jti}")
+        pipe = _redis.pipeline()
+        pipe.get(f"session:{jti}")
+        pipe.delete(f"session:{jti}")
+        blob, _ = pipe.execute()
 
     if not blob:
         return None
@@ -113,6 +114,13 @@ def end_sessions(owner: str, keep: str | None = None) -> int:
     if to_delete:
         revoked = _redis.delete(*to_delete)
     _redis.delete(f"user_sessions:{owner}")
+    if keep and any((j.decode() if isinstance(j, bytes) else j) == keep for j in jtis):
+        remaining_ttl = _redis.ttl(f"session:{keep}")
+        if remaining_ttl and remaining_ttl > 0:
+            pipe = _redis.pipeline()
+            pipe.sadd(f"user_sessions:{owner}", keep)
+            pipe.expire(f"user_sessions:{owner}", remaining_ttl)
+            pipe.execute()
     return revoked
 
 

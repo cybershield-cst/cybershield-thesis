@@ -86,35 +86,14 @@ def _lookup(db, mark: bytes | str, user_id: UUID) -> dict | None:
             return None
         mark_hex = mark_hex.lower()
         # Prefix lookup in watermark_log for 5-char BCH_SUPER TrustMark text mode:
-        # Check every candidate and select the one whose custody chain contains the tracing user
+        # Fetch at most two matches scoped to the current sender; return None unless exactly one match is found.
         sender_ids = db.execute(
-            text("SELECT mark_id FROM watermark_log WHERE mark_id LIKE :p || '%' AND sender_id = :uid ORDER BY created_at DESC"),
+            text("SELECT mark_id FROM watermark_log WHERE mark_id LIKE :p || '%' AND sender_id = :uid ORDER BY created_at DESC LIMIT 2"),
             {"p": mark_hex, "uid": user_id},
         ).scalars().all()
-        qualifying = []
-        for cand_id in sender_ids:
-            cand_rows = custody.chain(lambda m: _mark_row(db, m), cand_id)
-            if custody.upstream_index(cand_rows, user_id) is not None:
-                qualifying.append(cand_id)
-        if len(qualifying) == 1:
-            mark_hex = qualifying[0]
-        elif len(qualifying) > 1:
-            # Multiple deliveries match this shared tag; ambiguous result
+        if len(sender_ids) != 1:
             return None
-        else:
-            global_ids = db.execute(
-                text("SELECT mark_id FROM watermark_log WHERE mark_id LIKE :p || '%' ORDER BY created_at DESC"),
-                {"p": mark_hex},
-            ).scalars().all()
-            qualifying = []
-            for cand_id in global_ids:
-                cand_rows = custody.chain(lambda m: _mark_row(db, m), cand_id)
-                if custody.upstream_index(cand_rows, user_id) is not None:
-                    qualifying.append(cand_id)
-            if len(qualifying) == 1:
-                mark_hex = qualifying[0]
-            else:
-                return None
+        mark_hex = sender_ids[0]
     rows = custody.chain(lambda m: _mark_row(db, m), mark_hex)
 
     k = custody.upstream_index(rows, user_id)

@@ -116,12 +116,9 @@ def test_forensics_lookup_rejects_ambiguous_multiple_candidates(monkeypatch):
 
     assert _lookup(mock_db, "12345", "u1") is None
 
-    # When only one candidate has the user in custody chain -> unambiguous -> succeeds
-    monkeypatch.setattr(
-        forensics.custody,
-        "upstream_index",
-        lambda rows, uid: 0 if rows and rows[0].get("mark_id") == "1234500000000001" else None,
-    )
+    # When exactly one candidate matches for the sender -> unambiguous -> succeeds
+    mock_db.execute.return_value.scalars.return_value.all.return_value = ["1234500000000001"]
+    monkeypatch.setattr(forensics.custody, "upstream_index", lambda rows, uid: 0)
     monkeypatch.setattr(forensics, "_jsonable", lambda v: v)
     monkeypatch.setattr(forensics, "_account_email", lambda db, uid: "u1@example.com")
     res = _lookup(mock_db, "12345", "u1")

@@ -122,3 +122,19 @@ def test_open_sealed_rejects_truncated_blob():
         with pytest.raises(InvalidTag):
             kdf.open_sealed(priv, b"x" * length)
 
+
+def test_open_sealed_rejects_invalid_public_key(monkeypatch):
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+
+    priv, pub = kdf.generate_keypair()
+    sealed = kdf.seal(pub, b"secret message")
+
+    # Monkeypatch from_public_bytes to raise ValueError (simulating corrupted public key)
+    def raise_value_error(b):
+        raise ValueError("Invalid public key bytes")
+
+    monkeypatch.setattr(X25519PublicKey, "from_public_bytes", raise_value_error)
+    with pytest.raises(InvalidTag, match="Invalid ephemeral public key") as excinfo:
+        kdf.open_sealed(priv, sealed)
+    assert isinstance(excinfo.value.__cause__, ValueError)
+

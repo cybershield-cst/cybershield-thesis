@@ -45,7 +45,15 @@ def authenticate() -> None:
     login_url = f"{audit_url}/api/auth/login"
     print(f"Submitting credentials to: {login_url}")
     try:
-        login_res = session.post(login_url, json={"email": email, "password": password}, timeout=15)
+        login_res = session.post(
+            login_url,
+            json={"email": email, "password": password},
+            timeout=15,
+            allow_redirects=False,
+        )
+        if 300 <= login_res.status_code < 400:
+            print(f"::error::Unexpected redirect from login endpoint ({login_res.status_code})")
+            sys.exit(1)
         login_res.raise_for_status()
         login_data = login_res.json()
         mfa_token = login_data.get("mfa_token")
@@ -64,7 +72,15 @@ def authenticate() -> None:
     # Step 3: Complete 2FA verification
     mfa_url = f"{audit_url}/api/auth/mfa/verify"
     try:
-        mfa_res = session.post(mfa_url, json={"mfa_token": mfa_token, "code": current_code}, timeout=15)
+        mfa_res = session.post(
+            mfa_url,
+            json={"mfa_token": mfa_token, "code": current_code},
+            timeout=15,
+            allow_redirects=False,
+        )
+        if 300 <= mfa_res.status_code < 400:
+            print(f"::error::Unexpected redirect from MFA verification endpoint ({mfa_res.status_code})")
+            sys.exit(1)
         mfa_res.raise_for_status()
     except Exception as e:
         print(f"::error::DAST MFA verification request failed: {e}")

@@ -2,9 +2,9 @@
 
 Replaces ~2GB PyTorch and TorchVision runtimes with a high-throughput, low-latency
 ONNX runtime pipeline:
-  - Encoder: FP16/FP32 float inference session (~136ms CPU, zero quantization noise)
-  - Decoder: High-throughput session (~40ms CPU, 45MB vs 2.5GB container footprint)
-  - Error Correction: Pure-Python BCH_4 (68 payload bits, 28 ECC bits, up to 4 bit-flip corrections)
+  - Encoder: FP16/FP32 float inference session (zero quantization noise)
+  - Decoder: INT8 quantized session (22.8MB, high-efficiency CPU inference)
+  - Error Correction: Pure-Python BCH_SUPER (40 payload bits, 56 ECC bits, up to 8 bit-flip corrections)
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ log = logging.getLogger("cst.trustmark_onnx")
 
 MODEL_DIR = Path(__file__).parent / "models"
 ENCODER_MODEL_NAME = "encoder_Q.onnx"
-DECODER_MODEL_NAME = "decoder_Q.onnx"
+DECODER_MODEL_NAME = "decoder_Q_int8.onnx"
 
 CONCENTRATE_WM_REGION = 1.0
 ASPECT_RATIO_LIM = 2.0

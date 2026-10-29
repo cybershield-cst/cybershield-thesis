@@ -13,22 +13,33 @@ MARK = bytes.fromhex("0123456789abcdef")
 
 # --- payload --------------------------------------------------------------------
 
-def test_payload_is_mark_plus_crc_and_decodes_back():
+def test_payload_is_mark_plus_rs_and_decodes_back():
     bits = wm._payload_bits(MARK)
-    assert len(bits) == wm.N_BITS == 80
+    assert len(bits) == wm.N_BITS == 112
     assert wm._decode_bits(bits) == MARK
 
 
-def test_payload_with_a_flipped_bit_fails_the_crc():
+def test_payload_reed_solomon_self_heals_corrupted_bits():
     bits = wm._payload_bits(MARK).copy()
+    # Flip bits across 2 corrupted bytes (within Reed-Solomon 4-parity / 2-byte correction capacity)
     bits[3] ^= 1
+    bits[42] ^= 1
+    assert wm._decode_bits(bits) == MARK
+
+
+def test_payload_fails_when_corruption_exceeds_rs_capacity():
+    bits = wm._payload_bits(MARK).copy()
+    # Flip bits across 3 distinct bytes (exceeds 2-byte error correction capacity)
+    bits[2] ^= 1
+    bits[18] ^= 1
+    bits[34] ^= 1
     assert wm._decode_bits(bits) is None
 
 
 def test_block_map_is_keyed_and_balanced():
-    a = wm._block_bit_map(800, KEY)
-    assert np.array_equal(a, wm._block_bit_map(800, KEY))
-    assert not np.array_equal(a, wm._block_bit_map(800, b"other"))
+    a = wm._block_bit_map(1120, KEY)
+    assert np.array_equal(a, wm._block_bit_map(1120, KEY))
+    assert not np.array_equal(a, wm._block_bit_map(1120, b"other"))
     assert np.bincount(a, minlength=wm.N_BITS).min() == 10  # every bit repeated equally
 
 

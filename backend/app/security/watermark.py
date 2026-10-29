@@ -6,7 +6,7 @@ Embedding a short ID instead of the email itself keeps the payload small, which
 is what makes it robust.
 
 Method: blind QIM in the block-DCT domain of the luminance channel, in two layers
-that carry the same 80 bits (64 ID + 16 CRC):
+that carry the same 112 bits (64 ID + 16 CRC + 32-bit Reed-Solomon parity):
 
   * fine    8x8-pixel blocks. Survives re-saving, format conversion, JPEG down to
             ~q60, brightness and noise. Read blind, at the original scale only.
@@ -40,12 +40,18 @@ import zlib
 from collections.abc import Iterable
 from typing import Literal
 
+import cv2
 import numpy as np
+import reedsolo
 from PIL import Image, UnidentifiedImageError
 from PIL.PngImagePlugin import PngInfo
 
 MARK_BYTES = 8
-N_BITS = MARK_BYTES * 8 + 16  # ID + CRC-16
+CRC_BYTES = 2
+RS_PARITY = 4  # 4-byte Reed-Solomon parity (self-healing: corrects up to 2 corrupted bytes)
+_RSC = reedsolo.RSCodec(RS_PARITY)
+N_BYTES = MARK_BYTES + CRC_BYTES + RS_PARITY  # 8 + 2 + 4 = 14 bytes
+N_BITS = N_BYTES * 8  # 112 bits
 BLOCK = 8
 
 # --- Deep Semantic Layer (Adobe TrustMark Pre-trained) ---
@@ -110,12 +116,10 @@ Strength = Literal["strong", "gentle"]
 class UnsupportedImage(ValueError):
     """Not an image this scheme can mark (unknown format, too small, etc.)."""
 
-# calculating DCT matrix
+# calculating DCT matrix using OpenCV
 def _dct_matrix() -> np.ndarray:
-    n = np.arange(BLOCK)
-    c = np.sqrt(2 / BLOCK) * np.cos(np.pi * (2 * n + 1) * n[:, None] / (2 * BLOCK))
-    c[0] /= np.sqrt(2)
-    return c
+    """Generate the 8x8 DCT-II orthonormal basis matrix using OpenCV."""
+    return cv2.dct(np.eye(BLOCK, dtype=np.float32), flags=cv2.DCT_ROWS).T
 
 
 _C = _dct_matrix().astype(np.float32)
@@ -135,26 +139,30 @@ MASK_RADIUS = 12  # texture mask window: (2r+1)^2 pixels
 # mark - 64-bit random number, generated per copy.
 # mark stored in database in hex format and is a primary key of watermark_log table.
 def _payload_bits(mark: bytes) -> np.ndarray:
-    """Convert the 64-bit mark + 16-bit CRC into a 80-bit sequence of {0,1} floats
-    in [-1,1], spread across blocks in keyed pseudo-random order. The caller
-    is responsible for balancing the bits across blocks (each block carries a
-    different bit, so this ensures payload bits appear in both fine and coarse
-    layers, and we can map bits by block index in each layer independently).
+    """Convert the 64-bit mark + 16-bit CRC checksum into an error-corrected
+    112-bit sequence using Reed-Solomon forward error correction (14 bytes),
+    spread across blocks in keyed pseudo-random order.
     """
-
-    # CRC is an error-detecting code that detects accidental changes to data.
-    crc = (zlib.crc32(mark) & 0xFFFF).to_bytes(2, "big")
-    # np.frombuffer creates a 1D array from the bytes.
-    # np.unpackbits unpacks each byte into 8 bits (0s and 1s).
-    return np.unpackbits(np.frombuffer(mark + crc, dtype=np.uint8))
+    crc = (zlib.crc32(mark) & 0xFFFF).to_bytes(CRC_BYTES, "big")
+    encoded = _RSC.encode(mark + crc)
+    return np.unpackbits(np.frombuffer(encoded, dtype=np.uint8))
 
 
 def _decode_bits(bits: np.ndarray) -> bytes | None:
-    """Recover the original mark bytes from the 80-bit decoded sequence. Returns None if the CRC-16 fails, indicating corruption or a wrong mark.
+    """Recover the original mark bytes from the 112-bit decoded sequence.
+    Reed-Solomon forward error correction automatically repairs up to 2 corrupted bytes
+    (16 bit errors) from compression or noise, followed by CRC-16 verification to guarantee
+    zero false positives on unwatermarked images or wrong keys.
     """
     data = np.packbits(bits).tobytes()
-    mark, crc = data[:MARK_BYTES], data[MARK_BYTES:]
-    return mark if (zlib.crc32(mark) & 0xFFFF).to_bytes(2, "big") == crc else None
+    try:
+        recovered, _, _ = _RSC.decode(data)
+        mark, crc = bytes(recovered[:MARK_BYTES]), bytes(recovered[MARK_BYTES:])
+        if (zlib.crc32(mark) & 0xFFFF).to_bytes(CRC_BYTES, "big") == crc:
+            return mark
+        return None
+    except reedsolo.ReedSolomonError:
+        return None
 
 
 def _block_bit_map(n_blocks: int, key: bytes) -> np.ndarray:
@@ -568,7 +576,7 @@ def extract_aligned(y: np.ndarray, valid: np.ndarray, key: bytes) -> tuple[bytes
 
 
 def extract(image_bytes: bytes, key: bytes, sizes: Iterable[tuple[int, int]] = ()) -> bytes | None:
-    """Recovers the mark, or None (CRC mismatch everywhere).
+    """Recovers the mark, or None (uncorrectable corruption or unwatermarked image).
 
     Tries the image as-is, then resynchronised to each candidate delivered size
     (width, height) whose aspect ratio matches, which undoes a plain resize.

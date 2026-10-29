@@ -80,6 +80,11 @@ def _lookup(db, mark: bytes | str, user_id: UUID) -> dict | None:
     recipients (other accounts' clients' personal data)."""
     mark_hex = mark if isinstance(mark, str) else mark.hex()
     if len(mark_hex) == 5:
+        # Validate that the 5-character prefix is strictly hexadecimal
+        # Reject invalid prefixes to prevent SQL LIKE wildcard characters (%, _) from broadening results
+        if not all(c in "0123456789abcdefABCDEF" for c in mark_hex):
+            return None
+        mark_hex = mark_hex.lower()
         # Prefix lookup in watermark_log for 5-char BCH_SUPER TrustMark text mode:
         # Check every candidate and select the one whose custody chain contains the tracing user
         sender_ids = db.execute(
@@ -101,6 +106,8 @@ def _lookup(db, mark: bytes | str, user_id: UUID) -> dict | None:
                 if custody.upstream_index(cand_rows, user_id) is not None:
                     mark_hex = cand_id
                     break
+            else:
+                return None
     rows = custody.chain(lambda m: _mark_row(db, m), mark_hex)
 
     k = custody.upstream_index(rows, user_id)

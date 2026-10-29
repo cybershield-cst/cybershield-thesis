@@ -33,3 +33,4 @@ data/
 *.dll
 *.msi
 *.bat
+*.onnx

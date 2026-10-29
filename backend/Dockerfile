@@ -5,19 +5,12 @@
 FROM python:3.12-slim AS build
 WORKDIR /build
 ENV PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    TORCH_HOME=/opt/venv/torch_cache
+    PIP_DISABLE_PIP_VERSION_CHECK=1
 RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 COPY requirements.txt .
-# Install lightweight CPU-only PyTorch and application requirements
-# Pre-bake Adobe TrustMark model weights inside the virtual environment
-RUN mkdir -p /opt/venv/torch_cache \
-    && pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu \
-    && pip install -r requirements.txt \
-    && pip install trustmark "pillow>=13.0.0" "filelock>=4.2.1" \
-    && python -c "import trustmark; trustmark.TrustMark(device='cpu', loadRemover=False)" \
-    && chmod -R a+rwx /opt/venv/torch_cache \
+# Install application requirements including onnxruntime
+RUN pip install -r requirements.txt \
     && pip uninstall -y pip setuptools wheel  
 # Drop what's never used at runtime: bytecode caches (regenerated on demand, and
 # PYTHONDONTWRITEBYTECODE is set anyway), packages' own test suites, and type stubs
@@ -28,7 +21,6 @@ RUN find /opt/venv \( -name '__pycache__' -o -name 'tests' -o -name 'test' \) -t
 FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    TORCH_HOME=/opt/venv/torch_cache \
     PATH="/opt/venv/bin:$PATH"
 
 # Upgrade base packages to patch OS vulnerabilities

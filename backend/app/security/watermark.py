@@ -46,6 +46,8 @@ import reedsolo
 from PIL import Image, UnidentifiedImageError
 from PIL.PngImagePlugin import PngInfo
 
+from app.security.trustmark_onnx import get_deep_model
+
 MARK_BYTES = 8
 CRC_BYTES = 2
 RS_PARITY = 4  # 4-byte Reed-Solomon parity (self-healing: corrects up to 2 corrupted bytes)
@@ -54,31 +56,6 @@ N_BYTES = MARK_BYTES + CRC_BYTES + RS_PARITY  # 8 + 2 + 4 = 14 bytes
 N_BITS = N_BYTES * 8  # 112 bits
 BLOCK = 8
 
-# --- Deep Semantic Layer (Adobe TrustMark Pre-trained) ---
-_DEEP_MODEL = None
-_DEEP_MODEL_TRIED = False
-
-
-def get_deep_model():
-    """Lazy-initializes Adobe TrustMark pre-trained deep model with BCH_4 68-bit capacity."""
-    global _DEEP_MODEL, _DEEP_MODEL_TRIED
-    if _DEEP_MODEL is not None:
-        return _DEEP_MODEL
-    if _DEEP_MODEL_TRIED:
-        return None
-    _DEEP_MODEL_TRIED = True
-    try:
-        # pyrefly: ignore [missing-import]
-        import trustmark
-        _DEEP_MODEL = trustmark.TrustMark(
-            encoding_type=trustmark.TrustMark.Encoding.BCH_4,
-            verbose=False,
-            device="cpu",
-            loadRemover=False
-        )
-    except Exception:
-        _DEEP_MODEL = None
-    return _DEEP_MODEL
 # QIM step: larger = more robust, more visible. Tuned to 30.0 for smooth, clean visuals
 # without visible grain, while preserving 100% extraction down to JPEG q60 and 50% downscale.
 DELTA = 30.0
@@ -431,9 +408,19 @@ def embed_image(img: Image.Image, mark: bytes, key: bytes, strength: Strength = 
         tm = get_deep_model()
         if tm is not None:
             try:
+                orig_mode = img.mode
+                alpha = img.getchannel("A") if "A" in img.getbands() else None
                 # 7-char ASCII prefix provides maximum BCH_4 error-correction redundancy
                 mark_tag = mark.hex()[:7]
-                img = tm.encode(img.convert("RGB"), mark_tag, MODE="text")
+                encoded = tm.encode(img.convert("RGB"), mark_tag, MODE="text")
+                if orig_mode in ("L", "LA"):
+                    img = encoded.convert("L")
+                elif orig_mode == "RGBA":
+                    img = encoded.convert("RGBA")
+                else:
+                    img = encoded
+                if alpha is not None:
+                    img.putalpha(alpha)
             except Exception:
                 pass
 

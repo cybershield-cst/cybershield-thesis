@@ -133,7 +133,7 @@ services:
     env_file: .env
     environment:
       <<: *service-env
-      WORKER_CONCURRENCY: 4
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY}
     depends_on: *service-deps
     stop_grace_period: 130s
     networks:

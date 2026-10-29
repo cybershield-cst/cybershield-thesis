@@ -28,7 +28,7 @@ def test_every_queue_is_declared_durable_and_bounded():
     queue.declare(ch)
     declared = {c.kwargs["queue"]: c.kwargs.get("arguments") for c in ch.queue_declare.call_args_list}
     assert declared["cst.ingest"] == {"x-max-length": 10_000, "x-overflow": "reject-publish"}
-    assert declared["cst.forensics"]["x-max-length"] == 20
+    assert declared["cst.forensics"]["x-max-length"] == 50
     assert declared["cst.ingest.retry"] == {"x-dead-letter-exchange": "", "x-dead-letter-routing-key": "cst.ingest"}
     assert "cst.dead" in declared
     assert all(c.kwargs["durable"] for c in ch.queue_declare.call_args_list)

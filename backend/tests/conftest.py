@@ -63,7 +63,10 @@ _redis_container = None
 _redis_url = os.environ.get("CACHE_URL") or os.environ.get("TEST_REDIS_URL")
 if not _redis_url:
     try:
-        from testcontainers.redis import RedisContainer
+        try:
+            from testcontainers.community.redis import RedisContainer
+        except ImportError:
+            from testcontainers.redis import RedisContainer
         _redis_container = RedisContainer("redis:7-alpine")
         _redis_container.start()
         _host = _redis_container.get_container_host_ip()

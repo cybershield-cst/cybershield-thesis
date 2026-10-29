@@ -37,7 +37,7 @@ from app.config import settings
 log = logging.getLogger("cst.queue")
 
 # Backlog limits; publishing beyond them is refused (QueueFull -> 503)
-MAX_QUEUED = {"ingest": 10_000, "delivery": 200, "prepare": 5_000, "forensics": 20}
+MAX_QUEUED = {"ingest": 10_000, "delivery": 200, "prepare": 5_000, "forensics": 50}
 RETRYABLE = ("ingest",)
 DEAD_LETTER = "cst.dead"
 REPLY_TO = "amq.rabbitmq.reply-to"

@@ -61,6 +61,7 @@ class Settings(BaseSettings):
     # Cloudflare Turnstile Bot Protection
     turnstile_secret_key: SecretStr | None = None
     turnstile_verify_url: str = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
+    dast_bypass_token: SecretStr | None = None
 
 
     @property

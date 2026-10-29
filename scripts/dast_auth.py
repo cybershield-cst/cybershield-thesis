@@ -6,6 +6,7 @@ and exports the resulting session cookie to GitHub Actions environment.
 
 import os
 import sys
+from urllib.parse import urlparse
 
 try:
     import pyotp
@@ -17,6 +18,8 @@ except ImportError:
 
 def authenticate() -> None:
     audit_url = os.environ.get("AUDIT_URL", "").rstrip("/")
+    if audit_url.endswith("/api"):
+        audit_url = audit_url[:-4]
     email = os.environ.get("DAST_EMAIL")
     password = os.environ.get("DAST_PASSWORD")
     totp_secret = os.environ.get("DAST_TOTP_SECRET")
@@ -26,13 +29,31 @@ def authenticate() -> None:
         print("::notice::DAST 2FA credentials (DAST_EMAIL, DAST_PASSWORD, DAST_TOTP_SECRET) not set. Running unauthenticated scan.")
         return
 
+    # Validate that audit URL uses HTTPS before transmitting credentials or bypass tokens
+    parsed = urlparse(audit_url)
+    if parsed.scheme.lower() != "https":
+        print(f"::error::Audit URL must use HTTPS to safeguard credentials and bypass tokens: {audit_url}")
+        sys.exit(1)
+
     session = requests.Session()
+    bypass_token = os.environ.get("DAST_BYPASS_TOKEN")
+    if bypass_token:
+        session.headers["x-dast-bypass"] = bypass_token
+        session.headers["cf-turnstile-response"] = bypass_token
 
     # Step 1: Submit email & password to login endpoint
     login_url = f"{audit_url}/api/auth/login"
     print(f"Submitting credentials to: {login_url}")
     try:
-        login_res = session.post(login_url, json={"email": email, "password": password}, timeout=15)
+        login_res = session.post(
+            login_url,
+            json={"email": email, "password": password},
+            timeout=15,
+            allow_redirects=False,
+        )
+        if 300 <= login_res.status_code < 400:
+            print(f"::error::Unexpected redirect from login endpoint ({login_res.status_code})")
+            sys.exit(1)
         login_res.raise_for_status()
         login_data = login_res.json()
         mfa_token = login_data.get("mfa_token")
@@ -51,7 +72,15 @@ def authenticate() -> None:
     # Step 3: Complete 2FA verification
     mfa_url = f"{audit_url}/api/auth/mfa/verify"
     try:
-        mfa_res = session.post(mfa_url, json={"mfa_token": mfa_token, "code": current_code}, timeout=15)
+        mfa_res = session.post(
+            mfa_url,
+            json={"mfa_token": mfa_token, "code": current_code},
+            timeout=15,
+            allow_redirects=False,
+        )
+        if 300 <= mfa_res.status_code < 400:
+            print(f"::error::Unexpected redirect from MFA verification endpoint ({mfa_res.status_code})")
+            sys.exit(1)
         mfa_res.raise_for_status()
     except Exception as e:
         print(f"::error::DAST MFA verification request failed: {e}")
@@ -77,8 +106,7 @@ def authenticate() -> None:
     print("::notice::DAST test user successfully authenticated via 2FA! Session token injected for ZAP & Nuclei.")
 
     # Export to GitHub Environment
-    from urllib.parse import urlparse
-    domain = urlparse(audit_url).netloc or audit_url.replace("https://", "").replace("http://", "").split("/")[0]
+    domain = parsed.netloc or audit_url.replace("https://", "").replace("http://", "").split("/")[0]
 
     github_env = os.environ.get("GITHUB_ENV")
     if github_env and os.path.exists(github_env):

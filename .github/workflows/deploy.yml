@@ -29,8 +29,9 @@ jobs:
           if [[ ! "$URL" =~ ^https?:// ]]; then
             URL="https://$URL"
           fi
-          # Strip trailing slashes
+          # Strip trailing slashes and /api prefix if provided
           URL="${URL%/}"
+          URL="${URL%/api}"
           echo "AUDIT_URL=$URL" >> $GITHUB_ENV
           echo "Auditing staging server at: $URL"
 
@@ -45,6 +46,7 @@ jobs:
           DAST_EMAIL: ${{ secrets.DAST_EMAIL }}
           DAST_PASSWORD: ${{ secrets.DAST_PASSWORD }}
           DAST_TOTP_SECRET: ${{ secrets.DAST_TOTP_SECRET }}
+          DAST_BYPASS_TOKEN: ${{ secrets.DAST_BYPASS_TOKEN }}
 
       # 1. OWASP ZAP DAST Scan
       - name: OWASP ZAP Baseline DAST Scan

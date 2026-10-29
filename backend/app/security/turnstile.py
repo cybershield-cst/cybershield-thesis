@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 from urllib import error, parse, request
@@ -33,6 +34,18 @@ def verify_turnstile(
             request_obj.headers.get("cf-turnstile-response")
             or request_obj.headers.get("x-turnstile-token")
         )
+
+    # Optional internal bypass for automated security scanning (DAST) in CI/CD
+    dast_bypass = settings.dast_bypass_token
+    if dast_bypass and dast_bypass.get_secret_value():
+        expected = dast_bypass.get_secret_value()
+        provided = token or (
+            request_obj.headers.get("x-dast-bypass") if request_obj else None
+        )
+        if provided and hmac.compare_digest(
+            provided.strip().encode("utf-8"), expected.encode("utf-8")
+        ):
+            return True
 
     if not token or not token.strip():
         raise HTTPException(

@@ -303,13 +303,6 @@ def _coarse_factors(width: int, height: int) -> list[int]:
     return [f for f in COARSE_FACTORS if _enough_blocks(width // f, height // f)]
 
 
-def _as_float_image(a: np.ndarray) -> Image.Image:
-    """Convert a numpy array to a float image.
-    we are not using RGB or L format  because it will round the values to the nearest integer and we will lose decimial values of dct coefficients
-    which are important for the watermark embedding and extraction.
-    """
-    return Image.fromarray(np.ascontiguousarray(a, dtype=np.float32), "F")
-
 
 def _n_blocks(y: np.ndarray) -> int:
     """Calculate the number of blocks in the Y plane."""
@@ -361,12 +354,12 @@ def _qim_blocks(y: np.ndarray, bits: np.ndarray, delta: float, mask: np.ndarray 
 
 
 def _vote(y: np.ndarray, key: bytes, delta: float, valid: np.ndarray | None = None) -> bytes | None:
-    """Majority vote per payload bit. `valid` (same shape as y, 0..1) excludes blocks
-    with no real image data, e.g. the parts a cropped leak doesn't cover."""
+    """Soft-decision Maximum Ratio Combining (MRC) per payload bit. `valid` (same shape as y,
+    0..1) excludes blocks with no real image data, e.g. the parts a cropped leak doesn't cover."""
     w = (y.shape[1] // BLOCK) * BLOCK
     bw = w // BLOCK
     bit_of_block = _block_bit_map(_n_blocks(y), key)
-    votes = np.zeros(N_BITS)
+    scores = np.zeros(N_BITS)
     counts = np.zeros(N_BITS)
     for r0, r1 in _strips(y.shape[0]):
         blocks, _, _ = _blocks(np.asarray(y[r0:r1, :w], dtype=np.float32))
@@ -380,15 +373,17 @@ def _vote(y: np.ndarray, key: bytes, delta: float, valid: np.ndarray | None = No
         for u, v in COEFS:
             c = d[:, u, v]
             step = delta * COEF_WEIGHTS.get((u, v), 1.0)
-            is_one = np.abs(c - _lattice(c, np.ones_like(c), step)) < np.abs(c - _lattice(c, np.zeros_like(c), step))
-            votes += np.bincount(bb, weights=is_one * weight, minlength=N_BITS)
+            d1 = np.abs(c - _lattice(c, np.ones_like(c), step))
+            d0 = np.abs(c - _lattice(c, np.zeros_like(c), step))
+            # Soft confidence margin: positive if closer to bit 1, negative if closer to bit 0
+            scores += np.bincount(bb, weights=(d0 - d1) * weight, minlength=N_BITS)
             counts += np.bincount(bb, weights=weight, minlength=N_BITS)
     # Each block is counted once per coefficient, so len(COEFS) * covered blocks
     if valid is not None and counts.sum() < N_BITS * 2 * len(COEFS):  # too little of the image left to decide
         return None
     if (counts == 0).any():
         return None
-    raw_bits = (votes / counts > 0.5).astype(np.uint8)
+    raw_bits = (scores > 0).astype(np.uint8)
     return _decode_bits(raw_bits)
 
 
@@ -532,17 +527,14 @@ def _extract_at(y: np.ndarray, key: bytes, valid: np.ndarray | None = None) -> t
         mark = _vote(y, key, DELTA, valid)
         if mark is not None:
             return mark, "fine"
-    # The embedder used the first factor that fit the *delivered* size; after a resize
-    # we don't know which, so try each that fits here. Try LANCZOS first for frequency preservation, then BOX.
+    # Try each coarse scale the image has room for, using fast OpenCV area downsampling.
     for factor in _coarse_factors(w, h):
         size = (w // factor, h // factor)
-        for resample in (Image.Resampling.LANCZOS, Image.Resampling.BOX):
-            small = np.asarray(_as_float_image(y).resize(size, resample), dtype=np.float32)
-            small_valid = None if valid is None else \
-                np.asarray(_as_float_image(valid).resize(size, resample), dtype=np.float32)
-            mark = _vote(small, _coarse_key(key), COARSE_DELTA, small_valid)
-            if mark is not None:
-                return mark, f"coarse/{factor}"
+        small = cv2.resize(y, size, interpolation=cv2.INTER_AREA)
+        small_valid = None if valid is None else cv2.resize(valid, size, interpolation=cv2.INTER_AREA)
+        mark = _vote(small, _coarse_key(key), COARSE_DELTA, small_valid)
+        if mark is not None:
+            return mark, f"coarse/{factor}"
     return None, None
 
 
@@ -571,8 +563,8 @@ def extract(image_bytes: bytes, key: bytes, sizes: Iterable[tuple[int, int]] = (
         if (sw, sh) in tried or abs(sw / sh - aspect) > 0.01 * aspect:
             continue
         tried.add((sw, sh))
-        # Resize image to the given size using bicubic resampling
-        resized = np.asarray(_as_float_image(y).resize((sw, sh), Image.Resampling.BICUBIC), dtype=np.float32)
+        # Resize image to the given size using OpenCV bicubic resampling
+        resized = cv2.resize(y, (sw, sh), interpolation=cv2.INTER_CUBIC)
         # Extract the watermark from the resized image
         mark, _ = _extract_at(resized, key)
         if mark is not None:

@@ -91,21 +91,28 @@ def _lookup(db, mark: bytes | str, user_id: UUID) -> dict | None:
             text("SELECT mark_id FROM watermark_log WHERE mark_id LIKE :p || '%' AND sender_id = :uid ORDER BY created_at DESC"),
             {"p": mark_hex, "uid": user_id},
         ).scalars().all()
+        qualifying = []
         for cand_id in sender_ids:
             cand_rows = custody.chain(lambda m: _mark_row(db, m), cand_id)
             if custody.upstream_index(cand_rows, user_id) is not None:
-                mark_hex = cand_id
-                break
+                qualifying.append(cand_id)
+        if len(qualifying) == 1:
+            mark_hex = qualifying[0]
+        elif len(qualifying) > 1:
+            # Multiple deliveries match this shared tag; ambiguous result
+            return None
         else:
             global_ids = db.execute(
                 text("SELECT mark_id FROM watermark_log WHERE mark_id LIKE :p || '%' ORDER BY created_at DESC"),
                 {"p": mark_hex},
             ).scalars().all()
+            qualifying = []
             for cand_id in global_ids:
                 cand_rows = custody.chain(lambda m: _mark_row(db, m), cand_id)
                 if custody.upstream_index(cand_rows, user_id) is not None:
-                    mark_hex = cand_id
-                    break
+                    qualifying.append(cand_id)
+            if len(qualifying) == 1:
+                mark_hex = qualifying[0]
             else:
                 return None
     rows = custody.chain(lambda m: _mark_row(db, m), mark_hex)

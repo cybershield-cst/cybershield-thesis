@@ -258,9 +258,12 @@ class BCH:
              for j in range(1,(elp.deg+1)):
                  d = d ^ self.g_mul(elp.c[j],syn[2*i+2-j])
       self.ECCstate.elp=elp
-
+      if self.ECCstate.elp.deg > self.ECCstate.t:
+          return -1
 
       nroots = self.getroots(len(data),self.ECCstate.elp)
+      if nroots < 0 or nroots != self.ECCstate.elp.deg:
+          return -1
       datalen=len(data)
       nbits=(datalen*8)+self.ECCstate.ecc_bits
 

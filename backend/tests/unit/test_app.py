@@ -13,10 +13,11 @@ def test_health():
     assert r.status_code == 200 and r.json() == {"status": "ok"}
 
 
-def test_readiness_probe_healthy():
+def test_readiness_probe_healthy(monkeypatch):
     from unittest.mock import MagicMock
     from app.db import get_db
 
+    monkeypatch.setattr("app.main.keystore.is_healthy", lambda: True)
     mock_db = MagicMock()
     mock_db.execute.return_value.scalar.return_value = 1
     app.dependency_overrides[get_db] = lambda: mock_db
@@ -28,6 +29,7 @@ def test_readiness_probe_healthy():
         assert data["database"] is True
     finally:
         app.dependency_overrides.pop(get_db, None)
+
 
 
 def test_readiness_probe_degraded_when_db_down():

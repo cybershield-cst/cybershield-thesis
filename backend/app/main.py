@@ -2,11 +2,14 @@ import asyncio
 import contextlib
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from sqlalchemy import text
+from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.db import engine
+from app.db import engine, get_db
 from app.maintenance import cleanup_loop
 from app.migrations import run_migrations
 from app.modules.account.router import router as account_router
@@ -16,8 +19,10 @@ from app.modules.folders.router import router as folders_router
 from app.modules.forensics.router import router as forensics_router
 from app.modules.sharing.router import router as sharing_router
 from app.modules.transfers.router import router as transfers_router
+from app.security import keystore
 from app.storage import ensure_buckets
 from app.telemetry import init_telemetry
+
 
 
 @asynccontextmanager
@@ -62,4 +67,26 @@ app.include_router(admin_router, prefix="/admin", tags=["admin"])
 
 @app.get("/health")
 def health():
+    """Liveness probe: verifies that the web service process is up and accepting HTTP traffic."""
     return {"status": "ok"}
+
+
+@app.get("/health/ready")
+def readiness(db: Session = Depends(get_db)):
+    """Readiness probe: verifies downstream dependencies (PostgreSQL and Redis) are available."""
+    redis_ok = keystore.is_healthy()
+    try:
+        db_ok = bool(db.execute(text("SELECT 1")).scalar())
+    except Exception:
+        db_ok = False
+
+    is_ready = redis_ok and db_ok
+    status_code = status.HTTP_200_OK if is_ready else status.HTTP_503_SERVICE_UNAVAILABLE
+    return JSONResponse(
+        content={
+            "status": "ready" if is_ready else "degraded",
+            "redis": redis_ok,
+            "database": db_ok,
+        },
+        status_code=status_code,
+    )

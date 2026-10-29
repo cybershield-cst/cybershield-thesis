@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import logging
 import os
-import urllib.request
 from pathlib import Path
 
 import cv2
@@ -26,29 +25,13 @@ MODEL_DIR = Path(__file__).parent / "models"
 ENCODER_MODEL_NAME = "encoder_Q.onnx"
 DECODER_MODEL_NAME = "decoder_Q.onnx"
 
-HF_BASE_URL = "https://huggingface.co/jean-is/trustmark-onnx/resolve/main"
-
 CONCENTRATE_WM_REGION = 1.0
 ASPECT_RATIO_LIM = 2.0
 FEATHERING_RESIDUAL = 0.01
 
 
-def _ensure_model(filename: str, target_dir: Path) -> Path:
-    """Download the ONNX model from Hugging Face if not already present."""
-    target_dir.mkdir(parents=True, exist_ok=True)
-    target_path = target_dir / filename
-    if not target_path.exists() or target_path.stat().st_size == 0:
-        url = f"{HF_BASE_URL}/{filename}"
-        log.info("Downloading TrustMark ONNX model %s from %s...", filename, url)
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 CyberShield/1.0"})
-        with urllib.request.urlopen(req) as resp, open(target_path, "wb") as f:
-            f.write(resp.read())
-        log.info("Saved %s (%.1f MB)", target_path, target_path.stat().st_size / (1024 * 1024))
-    return target_path
-
-
 class TrustMarkONNX:
-    """Adobe TrustMark watermarking engine backed by ONNX Runtime on CPU."""
+    """Adobe TrustMark watermarking engine backed by pre-baked ONNX Runtime models on CPU."""
 
     class Encoding:
         Undefined = -1
@@ -64,9 +47,13 @@ class TrustMarkONNX:
         self.enctyp = encoding_type
         self.ecc = DataLayer(secret_len, verbose=False, encoding_mode=encoding_type)
 
-        # Ensure model weights exist
-        enc_path = _ensure_model(ENCODER_MODEL_NAME, self.model_dir)
-        dec_path = _ensure_model(DECODER_MODEL_NAME, self.model_dir)
+        enc_path = self.model_dir / ENCODER_MODEL_NAME
+        dec_path = self.model_dir / DECODER_MODEL_NAME
+
+        if not enc_path.exists():
+            raise FileNotFoundError(f"TrustMark encoder model not found at {enc_path}. Model must be pre-baked in container.")
+        if not dec_path.exists():
+            raise FileNotFoundError(f"TrustMark decoder model not found at {dec_path}. Model must be pre-baked in container.")
 
         # Configure optimized CPU execution provider
         opts = ort.SessionOptions()

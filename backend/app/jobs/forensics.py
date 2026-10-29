@@ -79,8 +79,8 @@ def _lookup(db, mark: bytes | str, user_id: UUID) -> dict | None:
     delivery, and `redistribution` names the accounts that re-shared it, but not their
     recipients (other accounts' clients' personal data)."""
     mark_hex = mark if isinstance(mark, str) else mark.hex()
-    if len(mark_hex) == 7:
-        # Prefix lookup in watermark_log for 7-char TrustMark text mode
+    if len(mark_hex) == 5:
+        # Prefix lookup in watermark_log for 5-char BCH_SUPER TrustMark text mode
         full_id = db.execute(
             text("SELECT mark_id FROM watermark_log WHERE mark_id LIKE :p || '%' AND sender_id = :uid ORDER BY created_at DESC LIMIT 1"),
             {"p": mark_hex, "uid": user_id},

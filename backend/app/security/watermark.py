@@ -403,15 +403,15 @@ def embed_image(img: Image.Image, mark: bytes, key: bytes, strength: Strength = 
     if not capacity_ok(*img.size):
         raise UnsupportedImage("image too small to carry the mark reliably")
 
-    # Stage 1: Optional Deep Semantic Layer (Adobe TrustMark, AI Inpainting resilient, 7-char text mode)
+    # Stage 1: Optional Deep Semantic Layer (Adobe TrustMark, AI Inpainting resilient, 5-char text mode)
     if deep_cascade:
         tm = get_deep_model()
         if tm is not None:
             try:
                 orig_mode = img.mode
                 alpha = img.getchannel("A") if "A" in img.getbands() else None
-                # 7-char ASCII prefix provides maximum BCH_4 error-correction redundancy
-                mark_tag = mark.hex()[:7]
+                # 5-char ASCII prefix provides maximum BCH_SUPER error-correction redundancy (8 bit flips)
+                mark_tag = mark.hex()[:5]
                 encoded = tm.encode(img.convert("RGB"), mark_tag, MODE="text")
                 if orig_mode in ("L", "LA"):
                     img = encoded.convert("L")
@@ -560,10 +560,11 @@ def extract(image_bytes: bytes, key: bytes, sizes: Iterable[tuple[int, int]] = (
 
 
 def extract_deep(img: Image.Image) -> tuple[str | None, bool]:
-    """Forensic Deep Decoder: Recovers 7-character text watermark from AI-inpainted images.
+    """Forensic Deep Decoder: Recovers 5-character text watermark from AI-inpainted images
+    using BCH_SUPER (up to 8 bit flips corrected).
 
     Returns (tag_str, is_valid_ecc).
-    - If 7-char text tag decoded with valid ECC: returns (tag_str, True).
+    - If 5-char text tag decoded with valid ECC: returns (tag_str, True).
     - Otherwise returns (None, False).
     """
     tm = get_deep_model()
@@ -571,7 +572,7 @@ def extract_deep(img: Image.Image) -> tuple[str | None, bool]:
         return None, False
     try:
         rec_text, is_valid_ecc, _ = tm.decode(img.convert("RGB"), MODE="text")
-        if is_valid_ecc and rec_text and len(rec_text.strip()) == 7:
+        if is_valid_ecc and rec_text and len(rec_text.strip()) == 5:
             return rec_text.strip().lower(), True
     except Exception:
         pass

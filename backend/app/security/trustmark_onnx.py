@@ -57,7 +57,7 @@ class TrustMarkONNX:
         BCH_4 = 2
         BCH_3 = 3
 
-    def __init__(self, model_dir: Path | str | None = None, encoding_type: int = Encoding.BCH_4,
+    def __init__(self, model_dir: Path | str | None = None, encoding_type: int = Encoding.BCH_SUPER,
                  secret_len: int = 100):
         self.model_dir = Path(model_dir) if model_dir else MODEL_DIR
         self.secret_len = secret_len
@@ -230,7 +230,7 @@ def get_deep_model() -> TrustMarkONNX | None:
         return None
     _GLOBAL_DEEP_MODEL_TRIED = True
     try:
-        _GLOBAL_DEEP_MODEL = TrustMarkONNX(encoding_type=TrustMarkONNX.Encoding.BCH_4)
+        _GLOBAL_DEEP_MODEL = TrustMarkONNX(encoding_type=TrustMarkONNX.Encoding.BCH_SUPER)
     except Exception as e:
         log.warning("Could not initialize TrustMark ONNX engine: %s", e)
         _GLOBAL_DEEP_MODEL = None

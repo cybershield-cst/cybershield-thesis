@@ -34,6 +34,16 @@ def verify_turnstile(
             or request_obj.headers.get("x-turnstile-token")
         )
 
+    # Optional internal bypass for automated security scanning (DAST) in CI/CD
+    dast_bypass = settings.dast_bypass_token
+    if dast_bypass and dast_bypass.get_secret_value():
+        expected = dast_bypass.get_secret_value()
+        provided = token or (
+            request_obj.headers.get("x-dast-bypass") if request_obj else None
+        )
+        if provided and provided.strip() == expected:
+            return True
+
     if not token or not token.strip():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

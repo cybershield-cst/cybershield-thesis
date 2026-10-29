@@ -577,8 +577,10 @@ def extract_deep(img: Image.Image) -> tuple[str | None, bool]:
         return None, False
     try:
         rec_text, is_valid_ecc, _ = tm.decode(img.convert("RGB"), MODE="text")
-        if is_valid_ecc and rec_text and len(rec_text.strip()) == 5:
-            return rec_text.strip().lower(), True
+        if is_valid_ecc and rec_text:
+            tag = rec_text.strip().lower()
+            if len(tag) == 5 and all(c in "0123456789abcdef" for c in tag):
+                return tag, True
     except Exception:
         pass
     return None, False

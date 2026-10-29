@@ -80,19 +80,29 @@ def _lookup(db, mark: bytes | str, user_id: UUID) -> dict | None:
     recipients (other accounts' clients' personal data)."""
     mark_hex = mark if isinstance(mark, str) else mark.hex()
     if len(mark_hex) == 5:
-        # Prefix lookup in watermark_log for 5-char BCH_SUPER TrustMark text mode
-        full_id = db.execute(
-            text("SELECT mark_id FROM watermark_log WHERE mark_id LIKE :p || '%' AND sender_id = :uid ORDER BY created_at DESC LIMIT 1"),
+        # Prefix lookup in watermark_log for 5-char BCH_SUPER TrustMark text mode:
+        # Check every candidate and select the one whose custody chain contains the tracing user
+        sender_ids = db.execute(
+            text("SELECT mark_id FROM watermark_log WHERE mark_id LIKE :p || '%' AND sender_id = :uid ORDER BY created_at DESC"),
             {"p": mark_hex, "uid": user_id},
-        ).scalar()
-        if not full_id:
-            full_id = db.execute(
-                text("SELECT mark_id FROM watermark_log WHERE mark_id LIKE :p || '%' ORDER BY created_at DESC LIMIT 1"),
+        ).scalars().all()
+        for cand_id in sender_ids:
+            cand_rows = custody.chain(lambda m: _mark_row(db, m), cand_id)
+            if custody.upstream_index(cand_rows, user_id) is not None:
+                mark_hex = cand_id
+                break
+        else:
+            global_ids = db.execute(
+                text("SELECT mark_id FROM watermark_log WHERE mark_id LIKE :p || '%' ORDER BY created_at DESC"),
                 {"p": mark_hex},
-            ).scalar()
-        if full_id:
-            mark_hex = full_id
+            ).scalars().all()
+            for cand_id in global_ids:
+                cand_rows = custody.chain(lambda m: _mark_row(db, m), cand_id)
+                if custody.upstream_index(cand_rows, user_id) is not None:
+                    mark_hex = cand_id
+                    break
     rows = custody.chain(lambda m: _mark_row(db, m), mark_hex)
+
     k = custody.upstream_index(rows, user_id)
     if k is None:
         return None

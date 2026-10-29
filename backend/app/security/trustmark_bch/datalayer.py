@@ -144,28 +144,30 @@ class DataLayer:
         packet_v = ''.join(format(version, '04b'))
         packet = packet_d + packet_e + packet_v
         packet = [int(x) for x in packet]
-        assert self.payload_len == len(packet),'Error! Could not form complete packet'
+        if self.payload_len != len(packet):
+            raise ValueError('Error! Could not form complete packet')
         packet = np.array(packet, dtype=np.float32)
         return packet
     
-    def decode_bitstream(self, data: np.array, MODE='text'):
-        assert len(data.shape)==2
+    def decode_bitstream(self, data: np.ndarray, MODE='text'):
+        if len(data.shape) != 2:
+            raise ValueError(f"Expected 2D array, got shape {data.shape}")
         return [self._decode_text(d, MODE) for d in data]
 
+    def decode_text(self, data: np.ndarray):
+        if len(data.shape) != 2:
+            raise ValueError(f"Expected 2D array, got shape {data.shape}")
+        return [self._decode_text(d, 'text') for d in data]
 
-
-    def decode_text(self, data: np.array):
-        assert len(data.shape)==2
-        return [self._decode_text(d) for d in data]
-
-
-    def decode_binary(self, data: np.array):
-        assert len(data.shape)==2
-        return [self._decode_text(d) for d in data]
-
+    def decode_binary(self, data: np.ndarray):
+        if len(data.shape) != 2:
+            raise ValueError(f"Expected 2D array, got shape {data.shape}")
+        return [self._decode_text(d, 'binary') for d in data]
     
-    def _decode_text(self, packet: np.array, MODE):
-        assert len(packet.shape)==1
+    def _decode_text(self, packet: np.ndarray, MODE='text'):
+        if len(packet.shape) != 1:
+            raise ValueError(f"Expected 1D array, got shape {packet.shape}")
+
         bitflips, packet_d, packet_e, bch_decoder, version = self.raw_payload_split(packet)
         if (bitflips==-1): # unsupported or corrupt wm
             return '', False, version

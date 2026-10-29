@@ -17,19 +17,54 @@ KEYSTORE_KEK = bytes.fromhex(settings.keystore_kek.get_secret_value())
 _redis = redis.from_url(settings.redis_url) if settings.redis_url else None
 
 
+def is_healthy() -> bool:
+    """Quick healthcheck ping to verify Redis connectivity."""
+    if not _redis:
+        return False
+    try:
+        return bool(_redis.ping())
+    except Exception:
+        return False
+
+
 def put(jti: str, key: bytes, ttl_seconds: float, owner: str | None = None) -> None:
+    if not _redis:
+        return
     # 1. Encrypt the private key with KEYSTORE_KEK before it leaves process memory
     encrypted_blob = encrypt(KEYSTORE_KEK, key, aad=f"jti:{jti}".encode())
-    
-    # 2. Store in Redis with TTL
-    _redis.set(f"session:{jti}", encrypted_blob, ex=int(ttl_seconds))
+
+    # 2. Store in Redis with TTL via pipeline (1 network round-trip instead of 3)
+    pipe = _redis.pipeline()
+    pipe.set(f"session:{jti}", encrypted_blob, ex=int(ttl_seconds))
     if owner:
         # Track active user sessions so end_sessions() works
-        _redis.sadd(f"user_sessions:{owner}", jti)
-        _redis.expire(f"user_sessions:{owner}", int(ttl_seconds))
+        pipe.sadd(f"user_sessions:{owner}", jti)
+        pipe.expire(f"user_sessions:{owner}", int(ttl_seconds))
+    pipe.execute()
+
+
+def touch(jti: str, ttl_seconds: float, owner: str | None = None) -> bool:
+    """Extend the TTL of an active session in Redis (sliding session expiry).
+
+    Returns True if the session was active and renewed, False if expired or missing.
+    """
+    if not _redis:
+        return False
+    current_ttl = _redis.ttl(f"session:{jti}")
+    if current_ttl is None or current_ttl <= 0:
+        return False
+
+    pipe = _redis.pipeline()
+    pipe.expire(f"session:{jti}", int(ttl_seconds))
+    if owner:
+        pipe.expire(f"user_sessions:{owner}", int(ttl_seconds))
+    pipe.execute()
+    return True
 
 
 def get(jti: str) -> bytes | None:
+    if not _redis:
+        return None
     blob = _redis.get(f"session:{jti}")
     if not blob:
         return None
@@ -41,22 +76,42 @@ def get(jti: str) -> bytes | None:
 
 
 def pop(jti: str) -> bytes | None:
-    key = get(jti)
-    if key:
-        _redis.delete(f"session:{jti}")
-    return key
+    """Atomically retrieve and delete a one-time key using Redis GETDEL (or fallback)."""
+    if not _redis:
+        return None
+    try:
+        blob = _redis.getdel(f"session:{jti}")
+    except Exception:
+        blob = _redis.get(f"session:{jti}")
+        if blob:
+            _redis.delete(f"session:{jti}")
+
+    if not blob:
+        return None
+    try:
+        return decrypt(KEYSTORE_KEK, blob, aad=f"jti:{jti}".encode())
+    except Exception:
+        return None
 
 
 def end_sessions(owner: str, keep: str | None = None) -> int:
-    """Revoke all sessions for a user (password change / global logout)."""
+    """Revoke all sessions for a user in a batch operation (password change / global logout)."""
+    if not _redis:
+        return 0
     owner = str(owner)
     jtis = _redis.smembers(f"user_sessions:{owner}")
-    revoked = 0
+    if not jtis:
+        return 0
+
+    to_delete = []
     for jti in jtis:
         jti_str = jti.decode() if isinstance(jti, bytes) else jti
         if jti_str != keep:
-            if _redis.delete(f"session:{jti_str}"):
-                revoked += 1
+            to_delete.append(f"session:{jti_str}")
+
+    revoked = 0
+    if to_delete:
+        revoked = _redis.delete(*to_delete)
     _redis.delete(f"user_sessions:{owner}")
     return revoked
 
@@ -65,6 +120,7 @@ def reset() -> None:
     """Flush all session keys from Redis (for tests / maintenance)."""
     if _redis:
         _redis.flushdb()
+
 
 
 # --- MFA attempt budget and lockout -------------------------------------------

@@ -22,10 +22,11 @@ def _secret() -> str:
     return settings.jwt_secret.get_secret_value()
 
 
-def issue(user_id: UUID, kind: str, ttl: timedelta) -> tuple[str, str]:
+def issue(user_id: UUID, kind: str, ttl: timedelta, jti: str | None = None) -> tuple[str, str]:
     """Returns (token, jti). The jti keys this token's entry in security.keystore."""
     now = datetime.now(UTC)
-    jti = secrets.token_urlsafe(16)
+    if jti is None:
+        jti = secrets.token_urlsafe(16)
     claims = {
         "sub": str(user_id),
         "typ": kind,
@@ -34,6 +35,7 @@ def issue(user_id: UUID, kind: str, ttl: timedelta) -> tuple[str, str]:
         "jti": jti,
     }
     return jwt.encode(claims, _secret(), algorithm=ALGORITHM), jti
+
 
 
 def decode(token: str, kind: str) -> dict:

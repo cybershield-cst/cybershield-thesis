@@ -148,3 +148,14 @@ def test_require_admin():
 
     admin_user = {"user_id": "u-admin", "is_admin": True}
     assert require_admin(admin_user) == admin_user
+
+
+def test_issue_with_preserved_jti():
+    uid = uuid.uuid4()
+    custom_jti = "preserved-session-jti"
+    token, jti = tokens.issue(uid, "session", timedelta(minutes=10), jti=custom_jti)
+    assert jti == custom_jti
+    claims = tokens.decode(token, "session")
+    assert claims["jti"] == custom_jti
+    assert claims["sub"] == str(uid)
+

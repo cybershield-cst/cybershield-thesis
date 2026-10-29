@@ -34,6 +34,23 @@ def test_keystore_unknown_jti():
     assert keystore.get("nope") is None
 
 
+def test_keystore_is_healthy():
+    assert keystore.is_healthy() is True
+
+
+def test_keystore_touch_extends_ttl():
+    keystore.put("j_touch", b"key", 30, owner="touch_user")
+    assert keystore.touch("j_touch", 120, owner="touch_user") is True
+    ttl = keystore._redis.ttl("session:j_touch")
+    assert ttl > 30
+    assert keystore.get("j_touch") == b"key"
+
+
+def test_keystore_touch_returns_false_for_missing():
+    assert keystore.touch("nonexistent_jti", 60) is False
+
+
+
 def test_end_sessions_forgets_all_of_one_owner_except_kept():
     keystore.put("a1", b"k", 60, owner="alice")
     keystore.put("a2", b"k", 60, owner="alice")

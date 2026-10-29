@@ -440,6 +440,29 @@ def logout(response: Response, cst_session: str | None = Cookie(default=None)):
     return {"ok": True}
 
 
+@router.post("/session/refresh")
+def refresh_session(response: Response, user: dict = Depends(current_user)):
+    """Sliding session refresh: extends the active session and private key lifetime
+    in keystore while the user is actively working, renewing the session cookie.
+    """
+    jti = user["session_jti"]
+    extended = keystore.touch(jti, SESSION_TTL.total_seconds(), owner=str(user["user_id"]))
+    if not extended:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Session expired, sign in again")
+
+    new_token, _ = issue(user["user_id"], "session", SESSION_TTL, jti=jti)
+    response.set_cookie(
+        SESSION_COOKIE,
+        new_token,
+        max_age=int(SESSION_TTL.total_seconds()),
+        httponly=True,
+        secure=settings.cookie_secure,
+        samesite="lax",
+    )
+    return {"ok": True, "expires_in": int(SESSION_TTL.total_seconds())}
+
+
+
 @router.get("/me")
 def me(user: dict = Depends(current_user)):
     return {

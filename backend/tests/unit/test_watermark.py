@@ -202,3 +202,31 @@ def test_webp_lossless_detection_and_embed_keeps_it():
     assert not wm.webp_is_lossless(b"RIFF\x00\x00\x00\x00WEBP")
     assert wm.webp_is_lossless(wm.embed(lossless, MARK, KEY))
     assert wm.extract(wm.embed(lossless, MARK, KEY), KEY) == MARK
+
+
+def test_datalayer_rejects_unsupported_packet_lengths():
+    from app.security.trustmark_bch import DataLayer
+
+    dl_invalid = DataLayer(96, verbose=False, encoding_mode=0)
+    with pytest.raises(ValueError, match="raw_payload_split requires 100-bit packets"):
+        dl_invalid.encode_text(["12345"])
+
+    dl_valid = DataLayer(100, verbose=False, encoding_mode=0)
+    packet = dl_valid.encode_text(["12345"])
+    assert packet.shape == (1, 100)
+    assert dl_valid.raw_payload_split(np.zeros(96))[0] == -1
+
+
+def test_get_deep_model_thread_safe(monkeypatch):
+    import concurrent.futures
+
+    from app.security import trustmark_onnx
+
+    monkeypatch.setattr(trustmark_onnx, "_GLOBAL_DEEP_MODEL", None)
+    monkeypatch.setattr(trustmark_onnx, "_GLOBAL_DEEP_MODEL_TRIED", False)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
+        futures = [executor.submit(trustmark_onnx.get_deep_model) for _ in range(4)]
+        results = [f.result() for f in futures]
+
+    assert len(set(id(r) for r in results)) == 1

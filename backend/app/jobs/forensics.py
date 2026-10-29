@@ -79,20 +79,23 @@ def _lookup(db, mark: bytes | str, user_id: UUID) -> dict | None:
     delivery, and `redistribution` names the accounts that re-shared it, but not their
     recipients (other accounts' clients' personal data)."""
     mark_hex = mark if isinstance(mark, str) else mark.hex()
-    if len(mark_hex) == 7:
-        # Prefix lookup in watermark_log for 7-char TrustMark text mode
-        full_id = db.execute(
-            text("SELECT mark_id FROM watermark_log WHERE mark_id LIKE :p || '%' AND sender_id = :uid ORDER BY created_at DESC LIMIT 1"),
+    if len(mark_hex) == 5:
+        # Validate that the 5-character prefix is strictly hexadecimal
+        # Reject invalid prefixes to prevent SQL LIKE wildcard characters (%, _) from broadening results
+        if not all(c in "0123456789abcdefABCDEF" for c in mark_hex):
+            return None
+        mark_hex = mark_hex.lower()
+        # Prefix lookup in watermark_log for 5-char BCH_SUPER TrustMark text mode:
+        # Fetch at most two matches scoped to the current sender; return None unless exactly one match is found.
+        sender_ids = db.execute(
+            text("SELECT mark_id FROM watermark_log WHERE mark_id LIKE :p || '%' AND sender_id = :uid ORDER BY created_at DESC LIMIT 2"),
             {"p": mark_hex, "uid": user_id},
-        ).scalar()
-        if not full_id:
-            full_id = db.execute(
-                text("SELECT mark_id FROM watermark_log WHERE mark_id LIKE :p || '%' ORDER BY created_at DESC LIMIT 1"),
-                {"p": mark_hex},
-            ).scalar()
-        if full_id:
-            mark_hex = full_id
+        ).scalars().all()
+        if len(sender_ids) != 1:
+            return None
+        mark_hex = sender_ids[0]
     rows = custody.chain(lambda m: _mark_row(db, m), mark_hex)
+
     k = custody.upstream_index(rows, user_id)
     if k is None:
         return None

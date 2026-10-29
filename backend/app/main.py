@@ -24,7 +24,6 @@ from app.storage import ensure_buckets
 from app.telemetry import init_telemetry
 
 
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await asyncio.to_thread(run_migrations)

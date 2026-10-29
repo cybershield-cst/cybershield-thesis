@@ -15,6 +15,7 @@ def test_health():
 
 def test_readiness_probe_healthy(monkeypatch):
     from unittest.mock import MagicMock
+
     from app.db import get_db
 
     monkeypatch.setattr("app.main.keystore.is_healthy", lambda: True)
@@ -34,6 +35,7 @@ def test_readiness_probe_healthy(monkeypatch):
 
 def test_readiness_probe_degraded_when_db_down():
     from unittest.mock import MagicMock
+
     from app.db import get_db
 
     mock_db = MagicMock()

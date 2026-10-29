@@ -23,11 +23,9 @@ from PIL import Image, ImageDraw, ImageFont
 
 from app.security import metadata, provenance, watermark
 from app.security.provenance import Creator
-from app.security.watermark import UnsupportedImage  # noqa: F401  (re-exported for callers)
 
 log = logging.getLogger("cst.delivery")
 
-PROOF_SIZES = (800, 1200, 1600, 2500, 5000)
 DEFAULT_PROOF_PX = 1200
 PREVIEW_PX = 480
 BASE_PX = 5000  # long edge of the working copy made at upload (enterprise delivery standard)

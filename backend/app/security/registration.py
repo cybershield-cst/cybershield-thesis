@@ -25,7 +25,6 @@ watermark_log, so a wrong registration can't produce a false accusation.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
 
 import cv2
 import numpy as np
@@ -42,14 +41,6 @@ _sift_small = cv2.SIFT_create(nfeatures=800)
 _sift = cv2.SIFT_create(nfeatures=4000)
 _matcher = cv2.BFMatcher(cv2.NORM_L2)
 _clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
-
-
-@dataclass
-class Registered:
-    mark: bytes
-    layer: str
-    inliers: int
-    transform: dict
 
 # Convert RGB image to grayscale
 # opencv uses BGR color space by default, but here we are using RGB color space, used to ensure the weights are applied to the correct channels

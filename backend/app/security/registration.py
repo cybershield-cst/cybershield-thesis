@@ -40,7 +40,6 @@ TOP_CANDIDATES = 3
 _sift_small = cv2.SIFT_create(nfeatures=800)
 _sift = cv2.SIFT_create(nfeatures=4000)
 _matcher = cv2.BFMatcher(cv2.NORM_L2)
-_clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
 
 # Convert RGB image to grayscale
 # opencv uses BGR color space by default, but here we are using RGB color space, used to ensure the weights are applied to the correct channels
@@ -63,11 +62,12 @@ def _shrink(gray: np.ndarray, long_edge: int) -> tuple[np.ndarray, float]:
     return (cv2.resize(gray, None, fx=s, fy=s, interpolation=cv2.INTER_AREA) if s < 1 else gray), s
 
 
-# Detect features in the grayscale image using SIFT with CLAHE normalization and RootSIFT
 def _features(gray: np.ndarray, long_edge: int, sift) -> tuple[list, np.ndarray | None, float]:
     small, s = _shrink(gray, long_edge)
     # CLAHE normalizes local dynamic range across 8x8 tiles (critical for dim screenshots / photos of screens)
-    enhanced = _clahe.apply(small)
+    # Instantiate per-call so concurrent worker threads do not share mutable OpenCV CLAHE state
+    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+    enhanced = clahe.apply(small)
     kp, desc = sift.detectAndCompute(enhanced, None)
     if desc is not None and len(desc) > 0:
         # RootSIFT: L1 normalization followed by square root transforms Euclidean distance into Hellinger divergence

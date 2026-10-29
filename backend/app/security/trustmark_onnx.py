@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 from pathlib import Path
 
 import cv2
@@ -204,6 +205,7 @@ class TrustMarkONNX:
         return "", False, -1
 
 
+_GLOBAL_LOCK = threading.Lock()
 _GLOBAL_DEEP_MODEL: TrustMarkONNX | None = None
 _GLOBAL_DEEP_MODEL_TRIED: bool = False
 
@@ -215,10 +217,16 @@ def get_deep_model() -> TrustMarkONNX | None:
         return _GLOBAL_DEEP_MODEL
     if _GLOBAL_DEEP_MODEL_TRIED:
         return None
-    _GLOBAL_DEEP_MODEL_TRIED = True
-    try:
-        _GLOBAL_DEEP_MODEL = TrustMarkONNX(encoding_type=TrustMarkONNX.Encoding.BCH_SUPER)
-    except Exception as e:
-        log.warning("Could not initialize TrustMark ONNX engine: %s", e)
-        _GLOBAL_DEEP_MODEL = None
+    with _GLOBAL_LOCK:
+        if _GLOBAL_DEEP_MODEL is not None:
+            return _GLOBAL_DEEP_MODEL
+        if _GLOBAL_DEEP_MODEL_TRIED:
+            return None
+        try:
+            _GLOBAL_DEEP_MODEL = TrustMarkONNX(encoding_type=TrustMarkONNX.Encoding.BCH_SUPER)
+        except Exception as e:
+            log.warning("Could not initialize TrustMark ONNX engine: %s", e)
+            _GLOBAL_DEEP_MODEL = None
+        finally:
+            _GLOBAL_DEEP_MODEL_TRIED = True
     return _GLOBAL_DEEP_MODEL

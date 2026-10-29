@@ -59,7 +59,8 @@ class DataLayer:
 
 
     def raw_payload_split(self, packet):
-
+        if len(packet) != 100:
+            return (-1, '', '', None, -1)
         packet = ''.join([str(int(bit)) for bit in packet])  # bit string
 
         wm_version = int(packet[-(self.versionbits-2):],2) # from last 2 bits of the 4 version bits
@@ -144,6 +145,8 @@ class DataLayer:
         packet_v = ''.join(format(version, '04b'))
         packet = packet_d + packet_e + packet_v
         packet = [int(x) for x in packet]
+        if self.payload_len != 100:
+            raise ValueError(f"Unsupported payload length {self.payload_len}; raw_payload_split requires 100-bit packets")
         if self.payload_len != len(packet):
             raise ValueError('Error! Could not form complete packet')
         packet = np.array(packet, dtype=np.float32)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 from urllib import error, parse, request
@@ -41,7 +42,9 @@ def verify_turnstile(
         provided = token or (
             request_obj.headers.get("x-dast-bypass") if request_obj else None
         )
-        if provided and provided.strip() == expected:
+        if provided and hmac.compare_digest(
+            provided.strip().encode("utf-8"), expected.encode("utf-8")
+        ):
             return True
 
     if not token or not token.strip():

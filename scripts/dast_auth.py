@@ -17,12 +17,12 @@ except ImportError:
 
 
 def authenticate() -> None:
-    audit_url = os.environ.get("AUDIT_URL", "").rstrip("/")
+    audit_url = os.environ.get("AUDIT_URL", "").strip().rstrip("/")
     if audit_url.endswith("/api"):
         audit_url = audit_url[:-4]
-    email = os.environ.get("DAST_EMAIL")
-    password = os.environ.get("DAST_PASSWORD")
-    totp_secret = os.environ.get("DAST_TOTP_SECRET")
+    email = os.environ.get("DAST_EMAIL", "").strip() or None
+    password = os.environ.get("DAST_PASSWORD", "").strip() or None
+    totp_secret = os.environ.get("DAST_TOTP_SECRET", "").strip() or None
 
     # If credentials are not configured, exit gracefully and let DAST run unauthenticated
     if not email or not password or not totp_secret:
@@ -36,7 +36,8 @@ def authenticate() -> None:
         sys.exit(1)
 
     session = requests.Session()
-    bypass_token = os.environ.get("DAST_BYPASS_TOKEN")
+    raw_bypass = os.environ.get("DAST_BYPASS_TOKEN")
+    bypass_token = raw_bypass.strip() if raw_bypass else None
     if bypass_token:
         session.headers["x-dast-bypass"] = bypass_token
         session.headers["cf-turnstile-response"] = bypass_token

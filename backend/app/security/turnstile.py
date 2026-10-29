@@ -38,7 +38,7 @@ def verify_turnstile(
     # Optional internal bypass for automated security scanning (DAST) in CI/CD
     dast_bypass = settings.dast_bypass_token
     if dast_bypass and dast_bypass.get_secret_value():
-        expected = dast_bypass.get_secret_value()
+        expected = dast_bypass.get_secret_value().strip()
         provided = token or (
             request_obj.headers.get("x-dast-bypass") if request_obj else None
         )

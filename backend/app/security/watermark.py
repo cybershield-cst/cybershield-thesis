@@ -35,6 +35,7 @@ warped back, then read here with extract_aligned().
 """
 import hashlib
 import io
+import logging
 import math
 import zlib
 from collections.abc import Iterable
@@ -48,12 +49,18 @@ from PIL.PngImagePlugin import PngInfo
 
 from app.security.trustmark_onnx import get_deep_model
 
+log = logging.getLogger("cst.watermark")
+
+# Intentional format break: The 112-bit layout (8-byte mark + 2-byte CRC-16 + 4-byte Reed-Solomon parity)
+# replaces legacy 80-bit payloads (which lacked RS forward error correction).
+# All modern deliveries require 560 blocks (N_BITS * 5 votes per bit) with Soft MRC.
 MARK_BYTES = 8
 CRC_BYTES = 2
 RS_PARITY = 4  # 4-byte Reed-Solomon parity (self-healing: corrects up to 2 corrupted bytes)
 _RSC = reedsolo.RSCodec(RS_PARITY)
 N_BYTES = MARK_BYTES + CRC_BYTES + RS_PARITY  # 8 + 2 + 4 = 14 bytes
 N_BITS = N_BYTES * 8  # 112 bits
+
 BLOCK = 8
 
 # QIM step: larger = more robust, more visible. Tuned to 30.0 for smooth, clean visuals
@@ -418,8 +425,9 @@ def embed_image(img: Image.Image, mark: bytes, key: bytes, strength: Strength = 
                 img = encoded
             if alpha is not None:
                 img.putalpha(alpha)
-        except Exception:
-            pass
+        except Exception as e:
+            log.warning("TrustMark deep-layer embedding failed, continuing with spatial cascade: %s", e, exc_info=True)
+
 
     y, rebuild = _split_luma(img)  # float32, modified in place below
     payload = _payload_bits(mark)

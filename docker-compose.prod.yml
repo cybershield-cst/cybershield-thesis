@@ -108,7 +108,6 @@ services:
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT}
       OTEL_METRICS_EXPORTER: ${OTEL_METRICS_EXPORTER}
       TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY}
-      DAST_BYPASS_TOKEN: ${DAST_BYPASS_TOKEN}
     depends_on: &service-deps
       postgres:
         condition: service_healthy

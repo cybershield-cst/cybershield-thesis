@@ -25,7 +25,6 @@ watermark_log, so a wrong registration can't produce a false accusation.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
 
 import cv2
 import numpy as np
@@ -40,14 +39,8 @@ TOP_CANDIDATES = 3
 
 _sift_small = cv2.SIFT_create(nfeatures=800)
 _sift = cv2.SIFT_create(nfeatures=4000)
-
-
-@dataclass
-class Registered:
-    mark: bytes
-    layer: str
-    inliers: int
-    transform: dict
+_matcher = cv2.BFMatcher(cv2.NORM_L2)
+_clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
 
 # Convert RGB image to grayscale
 # opencv uses BGR color space by default, but here we are using RGB color space, used to ensure the weights are applied to the correct channels
@@ -70,16 +63,15 @@ def _shrink(gray: np.ndarray, long_edge: int) -> tuple[np.ndarray, float]:
     return (cv2.resize(gray, None, fx=s, fy=s, interpolation=cv2.INTER_AREA) if s < 1 else gray), s
 
 
-# Detect features in the grayscale image using SIFT
+# Detect features in the grayscale image using SIFT with CLAHE normalization and RootSIFT
 def _features(gray: np.ndarray, long_edge: int, sift) -> tuple[list, np.ndarray | None, float]:
     small, s = _shrink(gray, long_edge)
-    # kp - keypoints, desc - descriptors
-    # kp is a list of keypoints (x, y coordinates of the feature, its scale, and orientation)
-    # desc is a numpy array of descriptors
-    # sift.detectAndCompute detects keypoints and computes descriptors
-    # None means no mask is used
-    # for every feature, scale, and orientation a 128-dimensional descriptor is computed (numerical fingerprint)
-    kp, desc = sift.detectAndCompute(small, None)
+    # CLAHE normalizes local dynamic range across 8x8 tiles (critical for dim screenshots / photos of screens)
+    enhanced = _clahe.apply(small)
+    kp, desc = sift.detectAndCompute(enhanced, None)
+    if desc is not None and len(desc) > 0:
+        # RootSIFT: L1 normalization followed by square root transforms Euclidean distance into Hellinger divergence
+        desc = np.sqrt(desc / (np.sum(desc, axis=1, keepdims=True) + 1e-7))
     return kp, desc, s
 
 
@@ -94,9 +86,7 @@ def _match(leak_f, orig_f, ransac_px: float) -> tuple[np.ndarray | None, int]:
     # at least 4 keypoints are needed to compute a homography matrix
     if dl is None or do is None or len(kl) < 4 or len(ko) < 4:
         return None, 0
-    # Match features using BFMatcher with L2 norm
-    # it calculates the euclidean distance between descriptors to find the 2 best matches
-    pairs = cv2.BFMatcher(cv2.NORM_L2).knnMatch(dl, do, k=2)
+    pairs = _matcher.knnMatch(dl, do, k=2)
     # if the distance between the best match and the second best match is less than 0.75, the match is considered good
     # this is a heuristic to filter out bad matches
     # m - best match, n - second best match
@@ -105,26 +95,12 @@ def _match(leak_f, orig_f, ransac_px: float) -> tuple[np.ndarray | None, int]:
         return None, 0
     # src - source points on full resolution image (leak image keypoints)
     # dst - destination points on full resolution image (original image keypoints)
-    # ransac_px - RANSAC parameter (in pixels)
-    # H - homography matrix (transform from leak image to original image)
-    # inl - inlier count
-    # m.queryIdx - index of the best match in the leak image descriptors
-    # m.trainIdx - index of the best match in the original image descriptors
-    # divide by sl - scale factor of the leak image
-    # divide by so - scale factor of the original image
     src = np.float32([kl[m.queryIdx].pt for m in good]) / sl
     dst = np.float32([ko[m.trainIdx].pt for m in good]) / so
-    # findHomography computes the homography matrix H
-    # cv2.RANSAC - RANSAC algorithm (Random Sample Consensus)
-    # it is used to find the best matching keypoints
-    # ransac_px - maximum allowed errors in pixels
-    # ransac_px / so - RANSAC parameter (in pixels)
-    # it is used to filter out bad matches (the ones that are too far from the estimated homography)
-    H, inl = cv2.findHomography(src, dst, cv2.RANSAC, ransac_px / so)
-    # if H is None, return None, 0
+    # USAC_MAGSAC uses modern progressive NAPSAC sampling and graph-cut local optimization in C++
+    H, inl = cv2.findHomography(src, dst, cv2.USAC_MAGSAC, ransac_px / so)
     if H is None:
         return None, 0
-    # return H and inlier count
     return H, int(inl.sum())
 
 # SIFT cannot detect horizontally flipped images, so we create a mirror of the image to match features
@@ -139,7 +115,7 @@ class Leak:
     def __init__(self, rgb: np.ndarray):
         self.rgb = rgb
         self.luma = _luma(rgb)
-        gray = _gray(rgb)
+        gray = self.luma.astype(np.uint8)
         flipped = np.ascontiguousarray(gray[:, ::-1])
         self.width = rgb.shape[1]
         self.small = [_features(g, SCREEN_PX, _sift_small) for g in (gray, flipped)]
@@ -183,45 +159,23 @@ class Leak:
 
     # Stage 3 - ECC Refinement
     def _refine(self, H: np.ndarray, original_rgb: np.ndarray) -> np.ndarray:
-        # ho, wo - ho - height of the original image, wo - width of the original image
         ho, wo = original_rgb.shape[:2]
-        # warpPerspective - warps the leak image to the original image using the homography matrix
-        # flags=cv2.INTER_CUBIC - uses cubic interpolation for better accuracy
         in_orig = cv2.warpPerspective(self.luma, H, (wo, ho), flags=cv2.INTER_CUBIC)
-        # valid - creates a mask of the warped image
         valid = cv2.warpPerspective(np.ones_like(self.luma), H, (wo, ho))
-        # s - scale factor (1.0) - no scaling because we are working with full resolution images
-        s = 1.0
-        # resize - resizes the original image and the warped image
-        # fx=s, fy=s - scale factor
-        # interpolation=cv2.INTER_AREA - uses area interpolation for better accuracy
-        # a - resized original image (1600px)
-        # The true reference luminance of the original photo.
-        a = cv2.resize(_luma(original_rgb), None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
-        # The warped leak luminance (in_orig).
-        b = cv2.resize(in_orig, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
-        # The mask marks the pixels where the leak is visible ( value > 0.99).
-        # Near the edges, the leak is not visible, so we ignore them.
-        mask = (cv2.resize(valid, None, fx=s, fy=s) > 0.99).astype(np.uint8)
-        # identity 3x3 matrix (for homography)
+        # Scale to max 800px working dimension to avoid multi-second full-resolution gradient descent
+        s = min(1.0, 800.0 / max(ho, wo))
+        a = cv2.resize(_luma(original_rgb), None, fx=s, fy=s, interpolation=cv2.INTER_AREA) if s < 1.0 else _luma(original_rgb)
+        b = cv2.resize(in_orig, None, fx=s, fy=s, interpolation=cv2.INTER_AREA) if s < 1.0 else in_orig
+        mask = (cv2.resize(valid, None, fx=s, fy=s) > 0.99).astype(np.uint8) if s < 1.0 else (valid > 0.99).astype(np.uint8)
         warp = np.eye(3, dtype=np.float32)
-        # This is the starting point for ECC (representing zero adjustment). ECC will tweak these numbers by tiny fractions to find the best alignment.
-        # ECC - Enhanced Correlation Coefficient
-        # cv2.findTransformECC - finds the homography matrix between two images
-        # cv2.MOTION_HOMOGRAPHY - uses homography for motion compensation
-        # cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 60, 1e-6 - termination criteria
-        # mask - mask for the warped image
-        # 5 - applies a 5x5 gaussian filter to the images to reduce noise
         try:
             _, warp = cv2.findTransformECC(
                 a, b, warp, cv2.MOTION_HOMOGRAPHY,
-                (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 60, 1e-6), mask, 5,
+                (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 30, 1e-5), mask, 5,
             )
         except cv2.error:
             return H  # ECC didn't converge; the feature homography may still be good enough
-        # S - A diagonal scaling matrix (identity matrix when s = 1.0).
         S = np.diag([s, s, 1.0])
-        # Returns the final homography matrix, accurate down to under 0.1 of a pixel
         return np.linalg.inv(np.linalg.inv(S) @ warp @ S) @ H
 
     # Stage 4 - Deliver and extract watermark

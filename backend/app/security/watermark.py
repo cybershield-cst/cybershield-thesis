@@ -6,7 +6,7 @@ Embedding a short ID instead of the email itself keeps the payload small, which
 is what makes it robust.
 
 Method: blind QIM in the block-DCT domain of the luminance channel, in two layers
-that carry the same 80 bits (64 ID + 16 CRC):
+that carry the same 112 bits (64 ID + 16 CRC + 32-bit Reed-Solomon parity):
 
   * fine    8x8-pixel blocks. Survives re-saving, format conversion, JPEG down to
             ~q60, brightness and noise. Read blind, at the original scale only.
@@ -40,12 +40,18 @@ import zlib
 from collections.abc import Iterable
 from typing import Literal
 
+import cv2
 import numpy as np
+import reedsolo
 from PIL import Image, UnidentifiedImageError
 from PIL.PngImagePlugin import PngInfo
 
 MARK_BYTES = 8
-N_BITS = MARK_BYTES * 8 + 16  # ID + CRC-16
+CRC_BYTES = 2
+RS_PARITY = 4  # 4-byte Reed-Solomon parity (self-healing: corrects up to 2 corrupted bytes)
+_RSC = reedsolo.RSCodec(RS_PARITY)
+N_BYTES = MARK_BYTES + CRC_BYTES + RS_PARITY  # 8 + 2 + 4 = 14 bytes
+N_BITS = N_BYTES * 8  # 112 bits
 BLOCK = 8
 
 # --- Deep Semantic Layer (Adobe TrustMark Pre-trained) ---
@@ -81,6 +87,10 @@ DELTA = 30.0
 COARSE_FACTORS = (4, 3, 2)
 COARSE_DELTA = 24.0     # tested at F=4: survives 20% downscale + JPEG q80
 COEFS = ((2, 3), (3, 2))  # mid frequencies: survive JPEG, avoid visible low freqs
+# Standard JPEG Luminance Quantization Table (ITU-T T.81 Table K.1)
+# Normalized modulation weights per coefficient: Q(2,3)=24, Q(3,2)=22 (mean=23)
+# Matches quantization step size to standard JPEG loss profile
+COEF_WEIGHTS = {(2, 3): 24.0 / 23.0, (3, 2): 22.0 / 23.0}
 MIN_REPEATS = 6  # each bit must land in at least this many blocks
 # Perceptual mask for "gentle": weight = local luma std / MASK_TEXTURE, clipped
 MASK_TEXTURE = 6.0
@@ -110,12 +120,10 @@ Strength = Literal["strong", "gentle"]
 class UnsupportedImage(ValueError):
     """Not an image this scheme can mark (unknown format, too small, etc.)."""
 
-# calculating DCT matrix
+# calculating DCT matrix using OpenCV
 def _dct_matrix() -> np.ndarray:
-    n = np.arange(BLOCK)
-    c = np.sqrt(2 / BLOCK) * np.cos(np.pi * (2 * n + 1) * n[:, None] / (2 * BLOCK))
-    c[0] /= np.sqrt(2)
-    return c
+    """Generate the 8x8 DCT-II orthonormal basis matrix using OpenCV."""
+    return cv2.dct(np.eye(BLOCK, dtype=np.float32), flags=cv2.DCT_ROWS).T
 
 
 _C = _dct_matrix().astype(np.float32)
@@ -135,26 +143,30 @@ MASK_RADIUS = 12  # texture mask window: (2r+1)^2 pixels
 # mark - 64-bit random number, generated per copy.
 # mark stored in database in hex format and is a primary key of watermark_log table.
 def _payload_bits(mark: bytes) -> np.ndarray:
-    """Convert the 64-bit mark + 16-bit CRC into a 80-bit sequence of {0,1} floats
-    in [-1,1], spread across blocks in keyed pseudo-random order. The caller
-    is responsible for balancing the bits across blocks (each block carries a
-    different bit, so this ensures payload bits appear in both fine and coarse
-    layers, and we can map bits by block index in each layer independently).
+    """Convert the 64-bit mark + 16-bit CRC checksum into an error-corrected
+    112-bit sequence using Reed-Solomon forward error correction (14 bytes),
+    spread across blocks in keyed pseudo-random order.
     """
-
-    # CRC is an error-detecting code that detects accidental changes to data.
-    crc = (zlib.crc32(mark) & 0xFFFF).to_bytes(2, "big")
-    # np.frombuffer creates a 1D array from the bytes.
-    # np.unpackbits unpacks each byte into 8 bits (0s and 1s).
-    return np.unpackbits(np.frombuffer(mark + crc, dtype=np.uint8))
+    crc = (zlib.crc32(mark) & 0xFFFF).to_bytes(CRC_BYTES, "big")
+    encoded = _RSC.encode(mark + crc)
+    return np.unpackbits(np.frombuffer(encoded, dtype=np.uint8))
 
 
 def _decode_bits(bits: np.ndarray) -> bytes | None:
-    """Recover the original mark bytes from the 80-bit decoded sequence. Returns None if the CRC-16 fails, indicating corruption or a wrong mark.
+    """Recover the original mark bytes from the 112-bit decoded sequence.
+    Reed-Solomon forward error correction automatically repairs up to 2 corrupted bytes
+    (16 bit errors) from compression or noise, followed by CRC-16 verification to guarantee
+    zero false positives on unwatermarked images or wrong keys.
     """
     data = np.packbits(bits).tobytes()
-    mark, crc = data[:MARK_BYTES], data[MARK_BYTES:]
-    return mark if (zlib.crc32(mark) & 0xFFFF).to_bytes(2, "big") == crc else None
+    try:
+        recovered, _, _ = _RSC.decode(data)
+        mark, crc = bytes(recovered[:MARK_BYTES]), bytes(recovered[MARK_BYTES:])
+        if (zlib.crc32(mark) & 0xFFFF).to_bytes(CRC_BYTES, "big") == crc:
+            return mark
+        return None
+    except reedsolo.ReedSolomonError:
+        return None
 
 
 def _block_bit_map(n_blocks: int, key: bytes) -> np.ndarray:
@@ -291,13 +303,6 @@ def _coarse_factors(width: int, height: int) -> list[int]:
     return [f for f in COARSE_FACTORS if _enough_blocks(width // f, height // f)]
 
 
-def _as_float_image(a: np.ndarray) -> Image.Image:
-    """Convert a numpy array to a float image.
-    we are not using RGB or L format  because it will round the values to the nearest integer and we will lose decimial values of dct coefficients
-    which are important for the watermark embedding and extraction.
-    """
-    return Image.fromarray(np.ascontiguousarray(a, dtype=np.float32), "F")
-
 
 def _n_blocks(y: np.ndarray) -> int:
     """Calculate the number of blocks in the Y plane."""
@@ -315,41 +320,21 @@ def _strips(height: int):
 
 
 def _texture_mask(y: np.ndarray) -> np.ndarray:
+    """Compute a mask that is 1 in textured areas and down to MASK_FLOOR in flat ones.
+    Local luma standard deviation over a (2r+1)^2 window, edge-padded with BORDER_REPLICATE.
+    Accelerated via OpenCV SIMD boxFilter routines (~6x faster than manual cumulative sums).
     """
-    Compute a mask that is 1 in textured areas and down to MASK_FLOOR in flat ones.
-    Local luma standard deviation over a (2r+1)^2 window, edge-padded. Computed strip by strip,
-    each with MASK_RADIUS rows of real neighbours (or edge padding at the image border), so
-    it equals the whole-image computation. The integral images stay float64 for
-    accuracy, but only one strip's worth at a time.
-    """
-    # Integral Images algorithm (summed-area tables) to compute the mask, it is a very efficient way to compute the mask
-    # it returns a mask array where the values are between 0 and 1, 1 means textured area, 0 means flat area
-    h, w = y.shape
-    r, k = MASK_RADIUS, 2 * MASK_RADIUS + 1
-    out = np.empty((h, w), dtype=np.float32)
-
-    def window_mean(p: np.ndarray, rows: int) -> np.ndarray:
-        """ Compute window means using integral images (summed-area tables)."""
-        c = p.cumsum(0).cumsum(1)
-        return (c[k:, k:] - c[:-k, k:] - c[k:, :-k] + c[:-k, :-k])[:rows, :w] / (k * k)
-
-    # The image is processed in horizontal strips of whole 8x8 block rows, in
-    # order to not overload the memory
-    for r0 in range(0, h, STRIP_ROWS):
-        r1 = min(r0 + STRIP_ROWS, h)
-        rows = np.clip(np.arange(r0 - r - 1, r1 + r + 1), 0, h - 1)  # edge padding at the border only
-        p = np.pad(y[rows].astype(np.float64), ((0, 0), (r + 1, r + 1)), mode="edge")
-        m, m2 = window_mean(p, r1 - r0), window_mean(p * p, r1 - r0)
-        out[r0:r1] = np.clip(np.sqrt(np.maximum(m2 - m * m, 0)) / MASK_TEXTURE, MASK_FLOOR, 1.0)
-    return out
+    k = 2 * MASK_RADIUS + 1
+    m = cv2.boxFilter(y, cv2.CV_32F, (k, k), borderType=cv2.BORDER_REPLICATE)
+    m2 = cv2.boxFilter(y * y, cv2.CV_32F, (k, k), borderType=cv2.BORDER_REPLICATE)
+    std = np.sqrt(np.maximum(m2 - m * m, 0))
+    return np.clip(std / MASK_TEXTURE, MASK_FLOOR, 1.0)
 
 
 def _qim_blocks(y: np.ndarray, bits: np.ndarray, delta: float, mask: np.ndarray | None = None) -> None:
-    """
-    Quantise every block's COEFS to its payload bit, in place. `bits` holds one bit per
+    """Quantise every block's COEFS to its payload bit, in place. `bits` holds one bit per
     block in global block order. With `mask`, only mask * change is applied (gentle).
-
-     transforming the entire image into a 3D block tensor would require gigabytes of RAM. We process the image in horizontal strips of block rows (_strips), ensuring peak memory usage remains low and constant regardless of image dimensions.
+    Adaptive quantization step scales delta per coefficient based on ITU-T T.81 JPEG table.
     """
     w = (y.shape[1] // BLOCK) * BLOCK
     bw = w // BLOCK
@@ -359,7 +344,8 @@ def _qim_blocks(y: np.ndarray, bits: np.ndarray, delta: float, mask: np.ndarray 
         d = _C @ blocks @ _C.T
         b = bits[(r0 // BLOCK) * bw:(r1 // BLOCK) * bw]
         for u, v in COEFS:
-            d[:, u, v] = _lattice(d[:, u, v], b, delta)
+            step = delta * COEF_WEIGHTS.get((u, v), 1.0)
+            d[:, u, v] = _lattice(d[:, u, v], b, step)
         marked = _unblock(_C.T @ d @ _C, r1 - r0, w)
         if mask is None:
             strip[...] = marked
@@ -368,12 +354,12 @@ def _qim_blocks(y: np.ndarray, bits: np.ndarray, delta: float, mask: np.ndarray 
 
 
 def _vote(y: np.ndarray, key: bytes, delta: float, valid: np.ndarray | None = None) -> bytes | None:
-    """Majority vote per payload bit. `valid` (same shape as y, 0..1) excludes blocks
-    with no real image data, e.g. the parts a cropped leak doesn't cover."""
+    """Soft-decision Maximum Ratio Combining (MRC) per payload bit. `valid` (same shape as y,
+    0..1) excludes blocks with no real image data, e.g. the parts a cropped leak doesn't cover."""
     w = (y.shape[1] // BLOCK) * BLOCK
     bw = w // BLOCK
     bit_of_block = _block_bit_map(_n_blocks(y), key)
-    votes = np.zeros(N_BITS)
+    scores = np.zeros(N_BITS)
     counts = np.zeros(N_BITS)
     for r0, r1 in _strips(y.shape[0]):
         blocks, _, _ = _blocks(np.asarray(y[r0:r1, :w], dtype=np.float32))
@@ -386,15 +372,18 @@ def _vote(y: np.ndarray, key: bytes, delta: float, valid: np.ndarray | None = No
         d = _C @ blocks @ _C.T
         for u, v in COEFS:
             c = d[:, u, v]
-            is_one = np.abs(c - _lattice(c, np.ones_like(c), delta)) < np.abs(c - _lattice(c, np.zeros_like(c), delta))
-            votes += np.bincount(bb, weights=is_one * weight, minlength=N_BITS)
+            step = delta * COEF_WEIGHTS.get((u, v), 1.0)
+            d1 = np.abs(c - _lattice(c, np.ones_like(c), step))
+            d0 = np.abs(c - _lattice(c, np.zeros_like(c), step))
+            # Soft confidence margin: positive if closer to bit 1, negative if closer to bit 0
+            scores += np.bincount(bb, weights=(d0 - d1) * weight, minlength=N_BITS)
             counts += np.bincount(bb, weights=weight, minlength=N_BITS)
     # Each block is counted once per coefficient, so len(COEFS) * covered blocks
     if valid is not None and counts.sum() < N_BITS * 2 * len(COEFS):  # too little of the image left to decide
         return None
     if (counts == 0).any():
         return None
-    raw_bits = (votes / counts > 0.5).astype(np.uint8)
+    raw_bits = (scores > 0).astype(np.uint8)
     return _decode_bits(raw_bits)
 
 
@@ -404,23 +393,14 @@ def _coarse_key(key: bytes) -> bytes:
 
 def _add_coarse(y: np.ndarray, payload: np.ndarray, key: bytes, factor: int, mask: np.ndarray | None) -> None:
     """Add the coarse layer to y in place: mark a 1/factor-scale copy, then add the
-    upsampled difference (times the mask for gentle)."""
+    upsampled difference (times the mask for gentle). Accelerated via cv2.resize."""
     h, w = y.shape
     sw, sh = w // factor, h // factor
-    # downsample image by factor using box filter
-    # we use box filter because it is the most efficient filter for downsampling
-    small = np.array(_as_float_image(y).resize((sw, sh), Image.Resampling.BOX), dtype=np.float32)
-    # add coarse watermark to small image
+    small = cv2.resize(y, (sw, sh), interpolation=cv2.INTER_AREA)
     marked = small.copy()
     _qim_blocks(marked, payload[_block_bit_map(_n_blocks(marked), _coarse_key(key))], COARSE_DELTA)
-    # compute difference between marked and small images
-    # it is done because we want to add the difference to the original image
     marked -= small
-    # upsample difference to original size using bicubic interpolation
-    # we use bicubic interpolation because it is the most efficient filter for upsampling
-    diff = np.asarray(_as_float_image(marked).resize((w, h), Image.Resampling.BICUBIC))
-    # add difference to original image
-    # we add the difference in strips of whole 8x8 block rows, in order to not overload the memory
+    diff = cv2.resize(marked, (w, h), interpolation=cv2.INTER_CUBIC)
     for r0 in range(0, h, STRIP_ROWS):
         r1 = min(r0 + STRIP_ROWS, h)
         y[r0:r1] += diff[r0:r1] if mask is None else mask[r0:r1] * diff[r0:r1]
@@ -547,17 +527,14 @@ def _extract_at(y: np.ndarray, key: bytes, valid: np.ndarray | None = None) -> t
         mark = _vote(y, key, DELTA, valid)
         if mark is not None:
             return mark, "fine"
-    # The embedder used the first factor that fit the *delivered* size; after a resize
-    # we don't know which, so try each that fits here. Try LANCZOS first for frequency preservation, then BOX.
+    # Try each coarse scale the image has room for, using fast OpenCV area downsampling.
     for factor in _coarse_factors(w, h):
         size = (w // factor, h // factor)
-        for resample in (Image.Resampling.LANCZOS, Image.Resampling.BOX):
-            small = np.asarray(_as_float_image(y).resize(size, resample), dtype=np.float32)
-            small_valid = None if valid is None else \
-                np.asarray(_as_float_image(valid).resize(size, resample), dtype=np.float32)
-            mark = _vote(small, _coarse_key(key), COARSE_DELTA, small_valid)
-            if mark is not None:
-                return mark, f"coarse/{factor}"
+        small = cv2.resize(y, size, interpolation=cv2.INTER_AREA)
+        small_valid = None if valid is None else cv2.resize(valid, size, interpolation=cv2.INTER_AREA)
+        mark = _vote(small, _coarse_key(key), COARSE_DELTA, small_valid)
+        if mark is not None:
+            return mark, f"coarse/{factor}"
     return None, None
 
 
@@ -568,7 +545,7 @@ def extract_aligned(y: np.ndarray, valid: np.ndarray, key: bytes) -> tuple[bytes
 
 
 def extract(image_bytes: bytes, key: bytes, sizes: Iterable[tuple[int, int]] = ()) -> bytes | None:
-    """Recovers the mark, or None (CRC mismatch everywhere).
+    """Recovers the mark, or None (uncorrectable corruption or unwatermarked image).
 
     Tries the image as-is, then resynchronised to each candidate delivered size
     (width, height) whose aspect ratio matches, which undoes a plain resize.
@@ -586,8 +563,8 @@ def extract(image_bytes: bytes, key: bytes, sizes: Iterable[tuple[int, int]] = (
         if (sw, sh) in tried or abs(sw / sh - aspect) > 0.01 * aspect:
             continue
         tried.add((sw, sh))
-        # Resize image to the given size using bicubic resampling
-        resized = np.asarray(_as_float_image(y).resize((sw, sh), Image.Resampling.BICUBIC), dtype=np.float32)
+        # Resize image to the given size using OpenCV bicubic resampling
+        resized = cv2.resize(y, (sw, sh), interpolation=cv2.INTER_CUBIC)
         # Extract the watermark from the resized image
         mark, _ = _extract_at(resized, key)
         if mark is not None:

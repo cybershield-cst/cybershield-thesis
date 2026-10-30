@@ -196,3 +196,12 @@ def test_trace_via_presigned_upload_url_and_async_job(engine, minio, outbox):
     res_job = ana.http.get(f"/forensics/jobs/{job_id}")
     assert res_job.status_code == 200
     assert res_job.json()["job_id"] == job_id
+
+    # 4. Another user cannot check this job (returns 404)
+    bob = Photographer(engine, minio, email="bob@studio.com").signed_up()
+    assert bob.http.get(f"/forensics/jobs/{job_id}").status_code == 404
+
+    # 5. Staging key security validation (path traversal rejected with 400, another user's key with 403)
+    assert ana.http.post("/forensics/trace", data={"staging_key": "forensics-staging/../bad"}).status_code == 400
+    other_key = f"forensics-staging/{bob.user_id}/11111111-1111-1111-1111-111111111111"
+    assert ana.http.post("/forensics/trace", data={"staging_key": other_key}).status_code == 403

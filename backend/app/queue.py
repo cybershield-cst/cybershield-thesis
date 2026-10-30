@@ -30,8 +30,8 @@ import uuid
 from typing import Any
 
 import pika
-from pika.exceptions import AMQPError, NackError, UnroutableError
 import redis
+from pika.exceptions import AMQPError, NackError, UnroutableError
 
 from app.config import settings
 
@@ -40,11 +40,29 @@ log = logging.getLogger("cst.queue")
 _redis = redis.from_url(settings.redis_url) if getattr(settings, "redis_url", None) else None
 
 
-def set_job_status(job_id: str, status: str, result: Any = None, error: str | None = None, ttl: int = 3600) -> None:
+def set_job_status(
+    job_id: str,
+    status: str,
+    result: Any = None,
+    error: str | None = None,
+    ttl: int = 3600,
+    owner_id: str | None = None,
+) -> None:
     """Store job status strictly in Redis with TTL (no in-memory fallback)."""
     if not _redis:
         raise RuntimeError("Redis is required for job tracking but is not configured")
-    data = {"job_id": job_id, "status": status, "result": result, "error": error, "updated_at": time.time()}
+    if owner_id is None:
+        existing = get_job_status(job_id)
+        if existing:
+            owner_id = existing.get("owner_id")
+    data = {
+        "job_id": job_id,
+        "owner_id": str(owner_id) if owner_id else None,
+        "status": status,
+        "result": result,
+        "error": error,
+        "updated_at": time.time(),
+    }
     _redis.set(f"job:{job_id}", json.dumps(data, default=str), ex=ttl)
 
 
@@ -208,6 +226,7 @@ def enqueue_forensics(payload: dict) -> str:
     """Queue an asynchronous forensics job and return its job_id."""
     job_id = payload.get("job_id") or str(uuid.uuid4())
     payload["job_id"] = job_id
-    set_job_status(job_id, "QUEUED")
+    owner_id = payload.get("user_id")
+    set_job_status(job_id, "QUEUED", owner_id=owner_id)
     publish("forensics", payload, persistent=False)
     return job_id

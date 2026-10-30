@@ -57,9 +57,14 @@ def ensure_buckets() -> None:
                 raise
     client.set_bucket_lifecycle(
         bucket_name=settings.vault_bucket,
-        config=LifecycleConfig([Rule(ENABLED, rule_filter=Filter(prefix="cache/"),
-                                     rule_id="expire-watermarked-cache",
-                                     expiration=Expiration(days=CACHE_TTL_DAYS))]),
+        config=LifecycleConfig([
+            Rule(ENABLED, rule_filter=Filter(prefix="cache/"),
+                 rule_id="expire-watermarked-cache",
+                 expiration=Expiration(days=CACHE_TTL_DAYS)),
+            Rule(ENABLED, rule_filter=Filter(prefix="forensics-staging/"),
+                 rule_id="expire-forensics-staging",
+                 expiration=Expiration(days=1)),
+        ]),
     )
 
 

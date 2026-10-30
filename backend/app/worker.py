@@ -179,9 +179,17 @@ class Worker:
             payload_data = json.loads(body)
         except Exception:
             pass
-        job_id = (payload_data.get("job_id") if isinstance(payload_data, dict) else None) or props.message_id or props.correlation_id
-        if job_id and job == "forensics":
-            queue.set_job_status(job_id, "PROCESSING")
+
+        # Track forensics status only for asynchronous payloads that explicitly contain job_id,
+        # not synchronous jobs using correlation_id.
+        is_async = bool(isinstance(payload_data, dict) and payload_data.get("job_id"))
+        job_id = payload_data.get("job_id") if is_async else (props.message_id or props.correlation_id)
+
+        if is_async and job == "forensics":
+            try:
+                queue.set_job_status(job_id, "PROCESSING")
+            except Exception:
+                log.warning("Failed to record PROCESSING status for %s", job_id, exc_info=True)
 
         ctx = {"job": job, "job_id": job_id, "attempt": attempt}
         started = time.monotonic()
@@ -193,11 +201,14 @@ class Worker:
         action = decide(job, attempt, error)
         ctx["duration_ms"] = round((time.monotonic() - started) * 1000)
 
-        if job_id and job == "forensics":
-            if error is None:
-                queue.set_job_status(job_id, "COMPLETED", result=result)
-            else:
-                queue.set_job_status(job_id, "FAILED", error=str(error))
+        if is_async and job == "forensics":
+            try:
+                if error is None:
+                    queue.set_job_status(job_id, "COMPLETED", result=result)
+                else:
+                    queue.set_job_status(job_id, "FAILED", error=str(error))
+            except Exception:
+                log.warning("Failed to record terminal status for %s", job_id, exc_info=True)
 
         if error is None:
             log.info("Job done", extra={**ctx, "outcome": "done"})
@@ -239,6 +250,14 @@ class Worker:
             except AMQPError:
                 log.warning("Could not reply (the caller may have given up)", extra={"job": job})
         ch.basic_ack(tag)
+        if job == "forensics" and (action is None or action[0] == "dead"):
+            try:
+                payload = json.loads(body)
+                staging_key = payload.get("staging_key")
+                if staging_key:
+                    storage.delete_vault_object(staging_key)
+            except Exception:
+                pass
 
 
 # --- startup ----------------------------------------------------------------------------------

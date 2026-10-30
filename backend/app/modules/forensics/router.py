@@ -27,6 +27,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.db import get_db
+from app.jobs.forensics import MAX_TRACE_BYTES
 from app.modules.auth.tokens import current_private_key, current_user
 from app.queue import enqueue_forensics, get_job_status, run_forensics
 from app.security.kdf import base_key_for, decrypt, encrypt, new_dek, open_sealed, package_aad, report_aad, seal
@@ -41,8 +42,20 @@ from app.storage import (
 router = APIRouter()
 log = logging.getLogger("cst.forensics")
 
-MAX_TRACE_BYTES = 50 * 1024 * 1024
 MAX_CANDIDATES = 100  # originals the worker may register the leak against
+
+
+def _validate_staging_key(staging_key: str, expected_user_id: UUID | str) -> None:
+    parts = staging_key.split("/")
+    if len(parts) != 3 or parts[0] != "forensics-staging":
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid staging key format")
+    try:
+        key_user_id = UUID(parts[1])
+        UUID(parts[2])
+    except (ValueError, TypeError, AttributeError):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid staging key format") from None
+    if str(key_user_id) != str(expected_user_id):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Staging key does not belong to user")
 
 
 def _candidates(db: Session, user: dict, private_key: bytes) -> list[dict]:
@@ -76,7 +89,7 @@ def _candidates(db: Session, user: dict, private_key: bytes) -> list[dict]:
 @router.post("/upload-url")
 def get_trace_upload_url(user: dict = Depends(current_user)):
     """Generate a presigned S3/MinIO upload URL for suspect images to bypass FastAPI memory."""
-    staging_key = f"forensics-staging/{uuid.uuid4()}"
+    staging_key = f"forensics-staging/{user['user_id']}/{uuid.uuid4()}"
     upload_url = presigned_vault_upload_url(staging_key)
     return {"staging_key": staging_key, "upload_url": upload_url}
 
@@ -85,7 +98,7 @@ def get_trace_upload_url(user: dict = Depends(current_user)):
 def get_trace_job_status(job_id: str, user: dict = Depends(current_user)):
     """Check asynchronous trace job execution status and retrieve result."""
     info = get_job_status(job_id)
-    if not info:
+    if not info or str(info.get("owner_id")) != str(user["user_id"]):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Job not found or expired")
     if info.get("status") == "COMPLETED" and info.get("result"):
         _remember(user["user_id"], info["result"])
@@ -107,8 +120,7 @@ def trace(
     file_name = filename or ""
 
     if staging_key:
-        if not staging_key.startswith("forensics-staging/"):
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid staging key")
+        _validate_staging_key(staging_key, user["user_id"])
         sz = vault_object_size(staging_key)
         if sz is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Staged file not found")
@@ -120,7 +132,7 @@ def trace(
         data = file.file.read(MAX_TRACE_BYTES + 1)
         if len(data) > MAX_TRACE_BYTES:
             raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "File too large")
-        actual_staging_key = f"forensics-staging/{uuid.uuid4()}"
+        actual_staging_key = f"forensics-staging/{user['user_id']}/{uuid.uuid4()}"
         write_vault_object(actual_staging_key, data)
         file_name = file_name or file.filename or ""
     else:
@@ -151,7 +163,11 @@ def trace(
     }
 
     if async_run:
-        job_id = enqueue_forensics(payload)
+        try:
+            job_id = enqueue_forensics(payload)
+        except Exception:
+            delete_vault_object(actual_staging_key)
+            raise
         response.status_code = status.HTTP_202_ACCEPTED
         return {"job_id": job_id, "status": "QUEUED"}
 

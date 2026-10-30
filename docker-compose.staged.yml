@@ -91,7 +91,7 @@ services:
 
   # FastAPI API service
   backend:
-    build: ./backend
+    image: ghcr.io/cybershield-cst/cybershield-thesis-backend:latest
     env_file: .env
     expose:
       - "8000"
@@ -128,7 +128,7 @@ services:
 
   # Background worker
   worker:
-    build: ./backend
+    image: ghcr.io/cybershield-cst/cybershield-thesis-backend:latest
     init: true
     command: python -m app.worker
     env_file: .env
@@ -143,10 +143,7 @@ services:
 
   # Web frontend / Reverse proxy
   web:
-    build:
-      context: ./frontend
-      args:
-        NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${NEXT_PUBLIC_TURNSTILE_SITE_KEY}
+    image: ghcr.io/cybershield-cst/cybershield-thesis-frontend:latest
     env_file: .env
     expose:
       - "8080"

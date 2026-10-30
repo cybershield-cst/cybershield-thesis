@@ -92,6 +92,7 @@ services:
   # FastAPI API service
   backend:
     image: ghcr.io/cybershield-cst/cybershield-thesis-backend:latest
+    pull_policy: always
     env_file: .env
     expose:
       - "8000"
@@ -127,6 +128,7 @@ services:
   # Background worker
   worker:
     image: ghcr.io/cybershield-cst/cybershield-thesis-backend:latest
+    pull_policy: always
     init: true
     command: python -m app.worker
     env_file: .env
@@ -142,6 +144,7 @@ services:
   # Web frontend / Reverse proxy
   web:
     image: ghcr.io/cybershield-cst/cybershield-thesis-frontend:latest
+    pull_policy: always
     env_file: .env
     expose:
       - "8080"

@@ -38,37 +38,23 @@ from app.config import settings
 log = logging.getLogger("cst.queue")
 
 _redis = redis.from_url(settings.redis_url) if getattr(settings, "redis_url", None) else None
-_mem_jobs: dict[str, tuple[float, dict]] = {}
 
 
 def set_job_status(job_id: str, status: str, result: Any = None, error: str | None = None, ttl: int = 3600) -> None:
+    """Store job status strictly in Redis with TTL (no in-memory fallback)."""
+    if not _redis:
+        raise RuntimeError("Redis is required for job tracking but is not configured")
     data = {"job_id": job_id, "status": status, "result": result, "error": error, "updated_at": time.time()}
-    blob = json.dumps(data, default=str)
-    if _redis:
-        try:
-            _redis.set(f"job:{job_id}", blob, ex=ttl)
-            return
-        except Exception as e:
-            log.warning("Redis set_job_status failed: %s", e)
-    now = time.monotonic()
-    _mem_jobs[job_id] = (now + ttl, data)
+    _redis.set(f"job:{job_id}", json.dumps(data, default=str), ex=ttl)
 
 
 def get_job_status(job_id: str) -> dict | None:
-    if _redis:
-        try:
-            blob = _redis.get(f"job:{job_id}")
-            if blob:
-                return json.loads(blob)
-        except Exception as e:
-            log.warning("Redis get_job_status failed: %s", e)
-    now = time.monotonic()
-    item = _mem_jobs.get(job_id)
-    if item:
-        exp, data = item
-        if exp >= now:
-            return data
-        del _mem_jobs[job_id]
+    """Retrieve job status strictly from Redis (no in-memory fallback)."""
+    if not _redis:
+        raise RuntimeError("Redis is required for job tracking but is not configured")
+    blob = _redis.get(f"job:{job_id}")
+    if blob:
+        return json.loads(blob)
     return None
 
 # Backlog limits; publishing beyond them is refused (QueueFull -> 503)

@@ -18,6 +18,7 @@ MIGRATION_LOCK_ID = 74291001
 
 # Search paths for migrations directory across local dev and Docker containers
 CANDIDATE_DIRS = [
+    Path(__file__).resolve().parent / "migrations_sql",
     Path("/app/database/migrations"),
     Path(__file__).resolve().parent.parent.parent / "database" / "migrations",
     Path("database/migrations"),
@@ -27,7 +28,7 @@ CANDIDATE_DIRS = [
 
 def find_migrations_dir() -> Path | None:
     for d in CANDIDATE_DIRS:
-        if d.exists() and d.is_dir():
+        if d.exists() and d.is_dir() and any(d.glob("*.sql")):
             return d
     return None
 

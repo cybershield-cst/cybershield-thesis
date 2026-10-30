@@ -536,13 +536,14 @@ def extract_aligned(y: np.ndarray, valid: np.ndarray, key: bytes) -> tuple[bytes
     return _extract_at(y, key, valid)
 
 
-def extract(image_bytes: bytes, key: bytes, sizes: Iterable[tuple[int, int]] = ()) -> bytes | None:
+def extract(image_or_bytes: bytes | Image.Image, key: bytes, sizes: Iterable[tuple[int, int]] = ()) -> bytes | None:
     """Recovers the mark, or None (uncorrectable corruption or unwatermarked image).
 
     Tries the image as-is, then resynchronised to each candidate delivered size
     (width, height) whose aspect ratio matches, which undoes a plain resize.
+    Accepts either raw image bytes or an already-loaded PIL Image.
     """
-    img = _load(image_bytes)
+    img = image_or_bytes if isinstance(image_or_bytes, Image.Image) else _load(image_or_bytes)
     y, _ = _split_luma(img)
     mark, _ = _extract_at(y, key)
     if mark is not None:
@@ -551,12 +552,36 @@ def extract(image_bytes: bytes, key: bytes, sizes: Iterable[tuple[int, int]] = (
     w, h = img.size
     aspect = w / h
     tried = {(w, h)}
+    matching: list[tuple[int, int]] = []
     for sw, sh in sizes:
         if (sw, sh) in tried or abs(sw / sh - aspect) > 0.01 * aspect:
             continue
         tried.add((sw, sh))
+        matching.append((sw, sh))
+
+    if not matching:
+        return None
+
+    # Sort matching candidate sizes by area proximity and cap at 20 to avoid CPU exhaustion
+    matching.sort(key=lambda s: abs(s[0] * s[1] - w * h))
+    matching = matching[:20]
+
+    # Pre-scale optimization: if current image is massive (e.g. >1.5x larger than the largest
+    # candidate dimension), downsample once to an envelope via INTER_AREA (fast & anti-aliased)
+    # so subsequent bicubic resizes happen on a small array instead of full ~40 MP.
+    max_cand_w = max(s[0] for s in matching)
+    max_cand_h = max(s[1] for s in matching)
+    base_y = y
+    if w > max_cand_w * 1.5 or h > max_cand_h * 1.5:
+        scale_envelope = min(1.0, (max_cand_w * 1.25) / w, (max_cand_h * 1.25) / h)
+        if scale_envelope < 0.8:
+            inter_w = int(round(w * scale_envelope))
+            inter_h = int(round(h * scale_envelope))
+            base_y = cv2.resize(y, (inter_w, inter_h), interpolation=cv2.INTER_AREA)
+
+    for sw, sh in matching:
         # Resize image to the given size using OpenCV bicubic resampling
-        resized = cv2.resize(y, (sw, sh), interpolation=cv2.INTER_CUBIC)
+        resized = cv2.resize(base_y, (sw, sh), interpolation=cv2.INTER_CUBIC)
         # Extract the watermark from the resized image
         mark, _ = _extract_at(resized, key)
         if mark is not None:

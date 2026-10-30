@@ -194,7 +194,7 @@ def run(payload: dict) -> dict:
     fmt = img.format
 
     with SessionLocal() as db:
-        mark = watermark.extract(data, server_secret_a(), sizes=sizes)
+        mark = watermark.extract(img, server_secret_a(), sizes=sizes)
         row = _lookup(db, mark, user_id) if mark is not None else None
         reg = {"attempted": False}
 

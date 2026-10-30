@@ -428,13 +428,66 @@ export default function TracePanel({ onError, privacy = DEFAULT_PRIVACY }: {
   async function trace(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const file = new FormData(e.currentTarget).get("file") as File;
-    const body = new FormData();
-    body.append("file", file);
+    if (!file) return;
+
     setBusy(true);
     setResult(null);
     setSaved(false);
+
     try {
-      const data = await api<Partial<Trace>>("/forensics/trace", { method: "POST", body });
+      let data: Partial<Trace> | null = null;
+      // For large files (> 5MB), stream directly to S3 via presigned PUT and poll asynchronously
+      if (file.size > 5 * 1024 * 1024) {
+        try {
+          const { staging_key, upload_url } = await api<{ staging_key: string; upload_url: string }>(
+            "/forensics/upload-url",
+            { method: "POST" }
+          );
+          const putRes = await fetch(upload_url, {
+            method: "PUT",
+            body: file,
+            headers: { "Content-Type": file.type || "image/jpeg" },
+          });
+          if (!putRes.ok) {
+            throw new Error(`S3 direct upload failed (${putRes.status})`);
+          }
+
+          const form = new FormData();
+          form.append("staging_key", staging_key);
+          form.append("filename", file.name);
+          const job = await api<{ job_id: string; status: string }>(
+            "/forensics/trace?async_run=true",
+            { method: "POST", body: form }
+          );
+
+          let attempts = 0;
+          const maxAttempts = 180;
+          while (attempts < maxAttempts) {
+            await new Promise((r) => setTimeout(r, 1000));
+            attempts++;
+            const jobStatus = await api<{ status: string; result?: Partial<Trace>; error?: string }>(
+              `/forensics/jobs/${job.job_id}`
+            );
+            if (jobStatus.status === "COMPLETED" && jobStatus.result) {
+              data = jobStatus.result;
+              break;
+            }
+            if (jobStatus.status === "FAILED") {
+              throw new Error(jobStatus.error || "Forensic analysis failed");
+            }
+          }
+        } catch (asyncErr) {
+          console.warn("Direct upload/async trace failed, falling back to standard upload:", asyncErr);
+        }
+      }
+
+      // Standard direct upload path (used for <= 5MB files or as fallback)
+      if (!data) {
+        const body = new FormData();
+        body.append("file", file);
+        data = await api<Partial<Trace>>("/forensics/trace", { method: "POST", body });
+      }
+
       setRaw(data);
       setResult(normalize(data));
     } catch (err) {

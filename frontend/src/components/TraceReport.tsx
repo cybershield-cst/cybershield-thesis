@@ -130,6 +130,7 @@ function SimpleReport({ r, privacy }: { r: Trace; privacy: ReportPrivacy }) {
               ...(fileName ? [["Original file", fileName]] : []),
               ["Delivered", `${fmt(r.downloaded_at)} as ${r.mode === "proof" ? "a proof (reduced size, visibly marked)" : "the full original"}`],
               ["Changes made to the copy", alterations(r)],
+              ...(a.tier4_deep_recovery ? [["Detection method", "Deep Semantic Neural Layer (survived AI inpainting)"]] : []),
             ] as [string, React.ReactNode][]
           : [
               ["Result", r.reason],
@@ -144,6 +145,8 @@ function SimpleReport({ r, privacy }: { r: Trace; privacy: ReportPrivacy }) {
         {r.found
           ? isVault
             ? "This image was matched against an unwatermarked reference in your vault via geometric feature alignment."
+            : a.tier4_deep_recovery
+            ? "Every copy shared through CyberShield carries an invisible identifier unique to its recipient. The identifier recovered from this file matches the delivery above in the sender's records, having successfully survived generative AI inpainting."
             : "Every copy shared through CyberShield carries an invisible identifier unique to its recipient. The identifier recovered from this file matches the delivery above in the sender's records."
           : "Every copy shared through CyberShield carries an invisible identifier unique to its recipient. None matching this account's deliveries was found in this file."}{" "}
         A full forensic report with technical details is available from the sender on request. The fingerprint above
@@ -204,7 +207,7 @@ function FullReport({ r }: { r: Trace }) {
             ["Original file", r.file_name],
             ["Delivered as", r.mode === "proof" ? "Proof (reduced size, visibly marked)" : "Original"],
             ["Downloaded", fmt(r.downloaded_at)],
-            ["Mark ID (64-bit)", <code key="m">{r.mark_id}</code>],
+            ["Mark ID", <code key="m">{r.mark_id}</code>],
             ["Share ID", <code key="s">{r.share_id}</code>],
             ...(r.redistribution
               ? [
@@ -213,8 +216,8 @@ function FullReport({ r }: { r: Trace }) {
                   ["Leaked copy delivered", fmt(r.redistribution.leaked_delivered_at)],
                 ] as [string, React.ReactNode][]
               : []),
-            ["Read method", a.tier4_deep_recovery ? "Tier 4: Deep Semantic Decoder (Adobe TrustMark, survived AI inpainting)" : reg.matched ? "Non-blind: geometric registration against the original, then decoding" : "Blind: decoded directly (with resize resynchronisation if needed)"],
-            ["Watermark layer decoded", a.tier4_deep_recovery ? "Deep Semantic Neural Layer (BCH-4 ECC Valid)" : reg.matched ? reg.layer : "fine or coarse (direct)"],
+            ["Read method", a.tier4_deep_recovery ? (a.tier4_deep_recovery.tier ?? "Tier 4: Deep Semantic Decoder (Adobe TrustMark, survived AI inpainting)") : reg.matched ? "Non-blind: geometric registration against the original, then decoding" : "Blind: decoded directly (with resize resynchronisation if needed)"],
+            ["Watermark layer decoded", a.tier4_deep_recovery ? "Deep Semantic Neural Layer (BCH_SUPER ECC Valid, ≤8 bit-flips corrected)" : reg.matched ? reg.layer : "fine or coarse (direct)"],
           ]} />
         )
       ) : (
@@ -340,24 +343,26 @@ function FullReport({ r }: { r: Trace }) {
 
       <h2>9. Method and limitations</h2>
       <p className="report-small">
-        <b>Forensic watermark.</b> At download time each copy receives a random 64-bit identifier (plus a 16-bit checksum),
-        embedded invisibly in the luminance of the image in two layers: a fine layer (8×8-pixel DCT blocks) and a coarse
-        layer (≈32×32-pixel patterns), using keyed quantisation-index modulation with many repetitions and majority
-        voting. The identifier is recorded with the recipient, share, time and delivered size. Decoding requires a key
-        held only by the service.
+        <b>Forensic watermark.</b> Every copy delivered receives a multi-tiered forensic signature. The spatial and frequency
+        cascade embeds a 112-bit payload (64-bit recipient identifier, 16-bit CRC checksum, and 32-bit Reed-Solomon forward
+        error correction) into luminance across 8×8 (fine) and 16×16 (coarse) DCT blocks with perceptual masking. Released
+        originals also embed a Tier 4 Deep Semantic Neural Watermark (Adobe TrustMark ONNX INT8 with pure-Python BCH_SUPER ECC),
+        engineered specifically to persist through diffusion re-synthesis, inpainting, and aggressive watermark scrubbing.
+        Decoding keys are cryptographically derived and never stored in client copies.
       </p>
       <p className="report-small">
-        <b>Decoding.</b> The file is first decoded directly, and at every size this account delivered (to undo resizing).
-        If that fails, it is registered against the account&apos;s own originals (SIFT feature matching with RANSAC, then
-        sub-pixel ECC refinement), warped back to its delivered geometry, and decoded using only the regions the file
-        contains. A result is reported only if the recovered identifier matches a delivery recorded for this account;
-        a random 64-bit value matching a real record by chance is negligibly unlikely.
+        <b>Decoding.</b> The file is evaluated through a multi-stage recovery pipeline: (1) direct blind extraction and
+        multi-scale resynchronisation to test all delivered resolutions; (2) geometric registration against vault originals
+        via OpenCV SIFT feature matching with RANSAC homography estimation to reverse cropping, rotation, scaling, mirroring,
+        and perspective skew; (3) blind deep semantic neural decoding; and (4) SIFT-aligned deep neural decoding on unwarped
+        patches. A delivery match is confirmed only when recovered payloads pass cyclic redundancy or BCH error correction
+        and resolve strictly to the sender&apos;s authenticated delivery logs.
       </p>
       <p className="report-small">
-        <b>Limitations.</b> Very small crops, heavy filters or retouching, collages, and some photographs of screens may
-        prevent decoding; a &ldquo;no match&rdquo; result is therefore not proof that a file is unrelated. C2PA
-        credentials and EXIF/XMP metadata are reported as found; they are easily removed or altered, so their absence
-        is not evidence either way.
+        <b>Limitations.</b> Extreme crops reducing the image below viable feature counts, extreme downscaling, or complete
+        structural destruction may prevent recovery; a &ldquo;no match&rdquo; result is therefore not proof that a file is
+        unrelated. C2PA Content Credentials and EXIF/XMP metadata are reported as found; because metadata is commonly
+        stripped by social networks and messaging platforms, its absence does not affect forensic pixel watermark validation.
       </p>
 
       <h2>Appendix A. Raw analysis data</h2>

@@ -10,7 +10,7 @@ argon2-cffi
 pyjwt
 pyotp
 numpy
-opencv-python-headless  # leak alignment (security/registration.py), used by the worker
+opencv-python-headless>=4.5.0  # leak alignment (security/registration.py), used by the worker
 onnxruntime>=1.20.0  # lightweight CPU neural watermark inference (security/trustmark_onnx.py)
 reedsolo>=1.7.0  # forward error correction for robust watermark reconstruction
 pillow>=13.0.0

@@ -98,7 +98,8 @@ def _match(leak_f, orig_f, ransac_px: float) -> tuple[np.ndarray | None, int]:
     src = np.float32([kl[m.queryIdx].pt for m in good]) / sl
     dst = np.float32([ko[m.trainIdx].pt for m in good]) / so
     # USAC_MAGSAC uses modern progressive NAPSAC sampling and graph-cut local optimization in C++
-    H, inl = cv2.findHomography(src, dst, cv2.USAC_MAGSAC, ransac_px / so)
+    method = getattr(cv2, "USAC_MAGSAC", cv2.RANSAC)
+    H, inl = cv2.findHomography(src, dst, method, ransac_px / so)
     if H is None:
         return None, 0
     return H, int(inl.sum())

@@ -206,3 +206,39 @@ def test_refine_falls_back_when_ecc_fails(delivered, monkeypatch):
     monkeypatch.setattr(registration.cv2, "findTransformECC", boom)
     H = np.eye(3)
     assert leak._refine(H, rgb(original)) is H
+
+
+def test_match_falls_back_when_usac_magsac_unavailable(monkeypatch):
+    monkeypatch.delattr(registration.cv2, "USAC_MAGSAC", raising=False)
+    called_method = None
+
+    def fake_findHomography(src, dst, method, ransacReprojThreshold):
+        nonlocal called_method
+        called_method = method
+        return np.eye(3), np.ones((len(src), 1), dtype=np.uint8)
+
+    monkeypatch.setattr(registration.cv2, "findHomography", fake_findHomography)
+
+    class DummyMatch:
+        def __init__(self, q, t):
+            self.queryIdx = q
+            self.trainIdx = t
+            self.distance = 10.0
+
+    class DummySecondMatch:
+        distance = 100.0
+
+    class DummyKP:
+        pt = (10.0, 20.0)
+
+    class DummyMatcher:
+        def knnMatch(self, dl, do, k=2):
+            return [(DummyMatch(i, i), DummySecondMatch()) for i in range(4)]
+
+    monkeypatch.setattr(registration, "_matcher", DummyMatcher())
+
+    kps = [DummyKP() for _ in range(4)]
+    desc = np.ones((4, 128), dtype=np.float32)
+    H, inl = registration._match((kps, desc, 1.0), (kps, desc, 1.0), 3.0)
+    assert called_method == cv2.RANSAC
+    assert H is not None and inl == 4

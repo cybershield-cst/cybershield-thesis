@@ -23,10 +23,11 @@ from sqlalchemy import text
 from app.db import SessionLocal
 from app.security import custody, kdf, metadata, provenance, registration, watermark
 from app.security.kdf import base_aad, decrypt, server_secret_a
-from app.storage import read_vault_object, read_vault_object_if_exists
+from app.storage import delete_vault_object, read_vault_object, read_vault_object_if_exists, vault_object_size
 
 log = logging.getLogger("cst.jobs.forensics")
 
+MAX_TRACE_BYTES = 50 * 1024 * 1024
 MAX_CANDIDATES = 40
 REGISTRATION_BUDGET_S = 60
 NOT_FOUND = "No readable watermark: not one of your deliveries, or too little of the image remains"
@@ -188,13 +189,23 @@ def run(payload: dict) -> dict:
     filename = payload.get("filename", "unknown")
     sizes = [(w, h) for w, h in payload.get("sizes", [])]
 
-    # The leak, staged in the vault bucket by the API (deleted by it after the trace)
-    data = read_vault_object(payload["staging_key"])
+    # The leak, staged in the vault bucket by the API (deleted after analysis)
+    staging_key = payload["staging_key"]
+    sz = vault_object_size(staging_key)
+    if sz is None:
+        raise ValueError(f"Staged file {staging_key} not found")
+    if sz > MAX_TRACE_BYTES:
+        delete_vault_object(staging_key)
+        raise ValueError(f"Staged file exceeds {MAX_TRACE_BYTES} bytes")
+    data = read_vault_object(staging_key, MAX_TRACE_BYTES + 1)
+    if len(data) > MAX_TRACE_BYTES:
+        delete_vault_object(staging_key)
+        raise ValueError(f"Staged file exceeds {MAX_TRACE_BYTES} bytes")
     img = watermark.load(data)
     fmt = img.format
 
     with SessionLocal() as db:
-        mark = watermark.extract(data, server_secret_a(), sizes=sizes)
+        mark = watermark.extract(img, server_secret_a(), sizes=sizes)
         row = _lookup(db, mark, user_id) if mark is not None else None
         reg = {"attempted": False}
 

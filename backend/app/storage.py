@@ -57,9 +57,14 @@ def ensure_buckets() -> None:
                 raise
     client.set_bucket_lifecycle(
         bucket_name=settings.vault_bucket,
-        config=LifecycleConfig([Rule(ENABLED, rule_filter=Filter(prefix="cache/"),
-                                     rule_id="expire-watermarked-cache",
-                                     expiration=Expiration(days=CACHE_TTL_DAYS))]),
+        config=LifecycleConfig([
+            Rule(ENABLED, rule_filter=Filter(prefix="cache/"),
+                 rule_id="expire-watermarked-cache",
+                 expiration=Expiration(days=CACHE_TTL_DAYS)),
+            Rule(ENABLED, rule_filter=Filter(prefix="forensics-staging/"),
+                 rule_id="expire-forensics-staging",
+                 expiration=Expiration(days=1)),
+        ]),
     )
 
 
@@ -70,12 +75,13 @@ def _put(bucket: str, key: str, data: bytes, metadata: dict | None = None) -> No
                       metadata=metadata)
 
 
-def _get(bucket: str, key: str) -> tuple[bytes, dict]:
+def _get(bucket: str, key: str, length: int | None = None) -> tuple[bytes, dict]:
     """(bytes, user metadata). Whole object in memory; fine for the MVP's payload sizes."""
     resp = client.get_object(bucket_name=bucket, object_name=key)
     try:
         meta = {k.lower()[len(_META):]: v for k, v in resp.headers.items() if k.lower().startswith(_META)}
-        return resp.read(), meta
+        data = resp.read(length) if length is not None else resp.read()
+        return data, meta
     finally:
         resp.close()
         resp.release_conn()
@@ -118,6 +124,16 @@ def presigned_upload_url(key: str, expires: int = 900) -> str:
                                         expires=timedelta(seconds=expires))
 
 
+def presigned_vault_upload_url(key: str, expires: int = 900) -> str:
+    """A presigned PUT URL for streaming uploads directly to the vault bucket (e.g. forensics-staging)."""
+    return _public.presigned_put_object(bucket_name=settings.vault_bucket, object_name=key,
+                                        expires=timedelta(seconds=expires))
+
+
+def vault_object_size(key: str) -> int | None:
+    return _size(settings.vault_bucket, key)
+
+
 def ingest_object_size(key: str) -> int | None:
     return _size(settings.ingest_bucket, key)
 
@@ -144,8 +160,8 @@ def delete_vault_object(key: str) -> None:
     _delete(settings.vault_bucket, key)
 
 
-def read_vault_object(key: str) -> bytes:
-    return _get(settings.vault_bucket, key)[0]
+def read_vault_object(key: str, length: int | None = None) -> bytes:
+    return _get(settings.vault_bucket, key, length)[0]
 
 
 def read_vault_object_if_exists(key: str) -> bytes | None:

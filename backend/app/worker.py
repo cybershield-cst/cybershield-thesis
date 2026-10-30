@@ -174,15 +174,54 @@ class Worker:
     def _work(self, conn, ch, job, tag, props, body):
         """Pool thread: run the job, then schedule the ack (and reply) on the main thread."""
         attempt = int((props.headers or {}).get("attempt", 1))
-        ctx = {"job": job, "job_id": props.message_id or props.correlation_id, "attempt": attempt}
+        payload_data = None
+        try:
+            payload_data = json.loads(body)
+        except Exception:
+            pass
+
+        # Track forensics status only for asynchronous payloads that explicitly contain job_id,
+        # not synchronous jobs using correlation_id.
+        is_async = bool(isinstance(payload_data, dict) and payload_data.get("job_id"))
+        job_id = payload_data.get("job_id") if is_async else (props.message_id or props.correlation_id)
+        owner_id = str(payload_data.get("user_id")) if isinstance(payload_data, dict) and payload_data.get("user_id") else None
+
+        if is_async and job == "forensics":
+            try:
+                queue.set_job_status(job_id, "PROCESSING", owner_id=owner_id)
+            except Exception:
+                log.warning("Failed to record PROCESSING status for %s", job_id, exc_info=True)
+
+        ctx = {"job": job, "job_id": job_id, "attempt": attempt}
         started = time.monotonic()
         error, result = None, None
         try:
-            result = execute(job, json.loads(body))
+            result = execute(job, payload_data if payload_data is not None else json.loads(body))
         except Exception as e:  # noqa: BLE001  (any failure is reported, retried or dead-lettered)
             error = e
         action = decide(job, attempt, error)
         ctx["duration_ms"] = round((time.monotonic() - started) * 1000)
+
+        if is_async and job == "forensics":
+            status_name = "COMPLETED" if error is None else "FAILED"
+            status_res = result if error is None else None
+            status_err = str(error) if error is not None else None
+            written = False
+            for retry_i in range(3):
+                try:
+                    queue.set_job_status(job_id, status_name, result=status_res, error=status_err, owner_id=owner_id)
+                    written = True
+                    break
+                except Exception:
+                    time.sleep(0.5 * (retry_i + 1))
+            if not written:
+                log.error("Failed to record terminal status for %s after retries; preserving staged object and releasing delivery", job_id)
+                try:
+                    conn.add_callback_threadsafe(
+                        partial(self._finish, ch, job, tag, props, body, None, attempt, None, nack=True))
+                except AMQPError:
+                    log.warning("Connection lost before nack; RabbitMQ will redeliver the job", extra=ctx)
+                return
 
         if error is None:
             log.info("Job done", extra={**ctx, "outcome": "done"})
@@ -199,11 +238,17 @@ class Worker:
         except AMQPError:
             log.warning("Connection lost before the ack; RabbitMQ will redeliver the job", extra=ctx)
 
-    def _finish(self, ch, job, tag, props, body, reply, attempt, action):
+    def _finish(self, ch, job, tag, props, body, reply, attempt, action, nack: bool = False):
         """Main thread: retry or dead-letter if needed, reply to a waiting caller, ack."""
         self.unacked -= 1
         if not ch.is_open:
             return  # unacked messages of a closed channel are redelivered
+        if nack:
+            try:
+                ch.basic_nack(tag, requeue=True)
+            except AMQPError:
+                pass
+            return
         if action is not None:
             kind, delay = action
             headers = {**(props.headers or {}), "attempt": attempt + 1 if kind == "retry" else attempt}
@@ -224,6 +269,14 @@ class Worker:
             except AMQPError:
                 log.warning("Could not reply (the caller may have given up)", extra={"job": job})
         ch.basic_ack(tag)
+        if job == "forensics" and (action is None or action[0] == "dead"):
+            try:
+                payload = json.loads(body)
+                staging_key = payload.get("staging_key")
+                if staging_key:
+                    storage.delete_vault_object(staging_key)
+            except Exception:
+                pass
 
 
 # --- startup ----------------------------------------------------------------------------------

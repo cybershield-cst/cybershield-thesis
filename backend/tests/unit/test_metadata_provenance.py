@@ -186,6 +186,11 @@ def test_c2pa_sign_skips_formats_without_manifest_support():
 def test_c2pa_missing_credentials(monkeypatch):
     from app.config import settings
     provenance._credentials.cache_clear()
+    monkeypatch.setattr(settings, "c2pa_cert_base64", None)
+    monkeypatch.setattr(settings, "c2pa_private_key_base64", None)
+    monkeypatch.delenv("C2PA_CERT_BASE64", raising=False)
+    monkeypatch.delenv("C2PA_PRIVATE_KEY_BASE64", raising=False)
+    monkeypatch.delenv("C2PA_KEY_BASE64", raising=False)
     monkeypatch.setattr(settings, "c2pa_cert_path", "missing.pem")
     try:
         with pytest.raises(RuntimeError, match="not found"):

@@ -15,7 +15,7 @@ RUN npm run build
 # Stage 2: nginx serves the files and proxies the API (frontend/nginx/)
 FROM nginxinc/nginx-unprivileged:1.27-alpine
 
-USER root
+USER 0
 RUN apk update && apk upgrade --no-cache
 USER 101
 

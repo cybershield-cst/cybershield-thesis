@@ -51,6 +51,28 @@ docker compose -f docker-compose.local.yml up --build -d
 
 ---
 
+## Creating an Administrator Account
+
+Because CyberShield uses client-side encryption with split-secret Argon2id key wrapping and TOTP MFA, an administrator must first register an account via the web application (`/register`) so their cryptographic key pair is generated and wrapped properly.
+
+Once registered, promote the account to Administrator using SQL:
+
+```sql
+UPDATE users SET is_admin = TRUE WHERE email = 'admin@example.com';
+```
+
+Or execute it directly via Docker:
+```bash
+docker compose -f docker-compose.local.yml exec postgres psql -U cst -d cst -c "UPDATE users SET is_admin = TRUE WHERE email = 'admin@example.com';"
+```
+
+To verify the administrator status:
+```sql
+SELECT user_id, email, is_admin, deactivated_at FROM users WHERE email = 'admin@example.com';
+```
+
+---
+
 ## Local Development (Without Docker for App Code)
 
 If you are developing backend or frontend code directly on your host machine:
@@ -106,6 +128,7 @@ Open [http://localhost:3000](http://localhost:3000) to view the development fron
 
 ## Running Tests
 
+### Backend Tests & Quality
 From the `backend/` directory:
 
 - **Unit tests**:
@@ -119,4 +142,16 @@ From the `backend/` directory:
 - **Code style & linting**:
   ```bash
   ruff check .
+  ```
+
+### Frontend Tests & Type Checking
+From the `frontend/` directory:
+
+- **Type check**:
+  ```bash
+  npx tsc --noEmit
+  ```
+- **Unit and component tests**:
+  ```bash
+  npm test -- --run
   ```

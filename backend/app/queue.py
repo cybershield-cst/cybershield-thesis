@@ -31,10 +31,45 @@ from typing import Any
 
 import pika
 from pika.exceptions import AMQPError, NackError, UnroutableError
+import redis
 
 from app.config import settings
 
 log = logging.getLogger("cst.queue")
+
+_redis = redis.from_url(settings.redis_url) if getattr(settings, "redis_url", None) else None
+_mem_jobs: dict[str, tuple[float, dict]] = {}
+
+
+def set_job_status(job_id: str, status: str, result: Any = None, error: str | None = None, ttl: int = 3600) -> None:
+    data = {"job_id": job_id, "status": status, "result": result, "error": error, "updated_at": time.time()}
+    blob = json.dumps(data, default=str)
+    if _redis:
+        try:
+            _redis.set(f"job:{job_id}", blob, ex=ttl)
+            return
+        except Exception as e:
+            log.warning("Redis set_job_status failed: %s", e)
+    now = time.monotonic()
+    _mem_jobs[job_id] = (now + ttl, data)
+
+
+def get_job_status(job_id: str) -> dict | None:
+    if _redis:
+        try:
+            blob = _redis.get(f"job:{job_id}")
+            if blob:
+                return json.loads(blob)
+        except Exception as e:
+            log.warning("Redis get_job_status failed: %s", e)
+    now = time.monotonic()
+    item = _mem_jobs.get(job_id)
+    if item:
+        exp, data = item
+        if exp >= now:
+            return data
+        del _mem_jobs[job_id]
+    return None
 
 # Backlog limits; publishing beyond them is refused (QueueFull -> 503)
 MAX_QUEUED = {"ingest": 10_000, "delivery": 200, "prepare": 5_000, "forensics": 50}
@@ -181,3 +216,12 @@ def prepare_copies(share_id, items: list[tuple]) -> None:
 def run_forensics(payload: dict) -> dict:
     """Analyse a staged leak (jobs/forensics.py); waits for the report."""
     return call("forensics", payload, FORENSICS_TIMEOUT_S)
+
+
+def enqueue_forensics(payload: dict) -> str:
+    """Queue an asynchronous forensics job and return its job_id."""
+    job_id = payload.get("job_id") or str(uuid.uuid4())
+    payload["job_id"] = job_id
+    set_job_status(job_id, "QUEUED")
+    publish("forensics", payload, persistent=False)
+    return job_id

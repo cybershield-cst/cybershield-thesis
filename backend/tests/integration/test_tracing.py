@@ -164,3 +164,35 @@ def test_cleanup_fails_stuck_uploads_and_removes_the_raw_file(engine, minio, db)
     assert maintenance.run_cleanup()["packages_failed"] == 1
     assert ana.http.get(f"/transfers/{pid}").json()["status"] == "FAILED"
     assert not minio.keys("test-ingest")
+
+
+def test_trace_via_presigned_upload_url_and_async_job(engine, minio, outbox):
+    ana = Photographer(engine, minio).signed_up()
+    _, copy = deliver(ana, outbox, jpeg())
+    leak = encoded(Image.open(io.BytesIO(copy)), "JPEG", quality=80)
+
+    # 1. Request presigned upload URL
+    res_url = ana.http.post("/forensics/upload-url")
+    assert res_url.status_code == 200
+    meta = res_url.json()
+    staging_key = meta["staging_key"]
+    assert staging_key.startswith("forensics-staging/")
+    assert "upload_url" in meta
+
+    # Simulate direct S3 PUT to staging key
+    minio.put("test-vault", staging_key, leak)
+
+    # 2. Trigger async trace using staging_key
+    res_async = ana.http.post(
+        "/forensics/trace?async_run=true",
+        data={"staging_key": staging_key, "filename": "leak.jpg"},
+    )
+    assert res_async.status_code == 202
+    job_info = res_async.json()
+    assert job_info["status"] == "QUEUED"
+    job_id = job_info["job_id"]
+
+    # 3. Check job status endpoint
+    res_job = ana.http.get(f"/forensics/jobs/{job_id}")
+    assert res_job.status_code == 200
+    assert res_job.json()["job_id"] == job_id

@@ -23,7 +23,7 @@ from sqlalchemy import text
 from app.db import SessionLocal
 from app.security import custody, kdf, metadata, provenance, registration, watermark
 from app.security.kdf import base_aad, decrypt, server_secret_a
-from app.storage import read_vault_object, read_vault_object_if_exists
+from app.storage import delete_vault_object, read_vault_object, read_vault_object_if_exists
 
 log = logging.getLogger("cst.jobs.forensics")
 
@@ -189,7 +189,12 @@ def run(payload: dict) -> dict:
     sizes = [(w, h) for w, h in payload.get("sizes", [])]
 
     # The leak, staged in the vault bucket by the API (deleted by it after the trace)
-    data = read_vault_object(payload["staging_key"])
+    staging_key = payload["staging_key"]
+    data = read_vault_object(staging_key)
+    try:
+        delete_vault_object(staging_key)
+    except Exception:
+        pass
     img = watermark.load(data)
     fmt = img.format
 

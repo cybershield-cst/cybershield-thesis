@@ -174,15 +174,30 @@ class Worker:
     def _work(self, conn, ch, job, tag, props, body):
         """Pool thread: run the job, then schedule the ack (and reply) on the main thread."""
         attempt = int((props.headers or {}).get("attempt", 1))
-        ctx = {"job": job, "job_id": props.message_id or props.correlation_id, "attempt": attempt}
+        payload_data = None
+        try:
+            payload_data = json.loads(body)
+        except Exception:
+            pass
+        job_id = (payload_data.get("job_id") if isinstance(payload_data, dict) else None) or props.message_id or props.correlation_id
+        if job_id and job == "forensics":
+            queue.set_job_status(job_id, "PROCESSING")
+
+        ctx = {"job": job, "job_id": job_id, "attempt": attempt}
         started = time.monotonic()
         error, result = None, None
         try:
-            result = execute(job, json.loads(body))
+            result = execute(job, payload_data if payload_data is not None else json.loads(body))
         except Exception as e:  # noqa: BLE001  (any failure is reported, retried or dead-lettered)
             error = e
         action = decide(job, attempt, error)
         ctx["duration_ms"] = round((time.monotonic() - started) * 1000)
+
+        if job_id and job == "forensics":
+            if error is None:
+                queue.set_job_status(job_id, "COMPLETED", result=result)
+            else:
+                queue.set_job_status(job_id, "FAILED", error=str(error))
 
         if error is None:
             log.info("Job done", extra={**ctx, "outcome": "done"})

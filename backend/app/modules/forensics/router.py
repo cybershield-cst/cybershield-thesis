@@ -20,7 +20,7 @@ import uuid
 from uuid import UUID
 
 from cryptography.exceptions import InvalidTag
-from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field
 from sqlalchemy import text
@@ -28,9 +28,15 @@ from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.modules.auth.tokens import current_private_key, current_user
-from app.queue import run_forensics
+from app.queue import enqueue_forensics, get_job_status, run_forensics
 from app.security.kdf import base_key_for, decrypt, encrypt, new_dek, open_sealed, package_aad, report_aad, seal
-from app.storage import delete_vault_object, read_vault_object, write_vault_object
+from app.storage import (
+    delete_vault_object,
+    presigned_vault_upload_url,
+    read_vault_object,
+    vault_object_size,
+    write_vault_object,
+)
 
 router = APIRouter()
 log = logging.getLogger("cst.forensics")
@@ -67,16 +73,59 @@ def _candidates(db: Session, user: dict, private_key: bytes) -> list[dict]:
     return out
 
 
+@router.post("/upload-url")
+def get_trace_upload_url(user: dict = Depends(current_user)):
+    """Generate a presigned S3/MinIO upload URL for suspect images to bypass FastAPI memory."""
+    staging_key = f"forensics-staging/{uuid.uuid4()}"
+    upload_url = presigned_vault_upload_url(staging_key)
+    return {"staging_key": staging_key, "upload_url": upload_url}
+
+
+@router.get("/jobs/{job_id}")
+def get_trace_job_status(job_id: str, user: dict = Depends(current_user)):
+    """Check asynchronous trace job execution status and retrieve result."""
+    info = get_job_status(job_id)
+    if not info:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Job not found or expired")
+    if info.get("status") == "COMPLETED" and info.get("result"):
+        _remember(user["user_id"], info["result"])
+    return info
+
+
 @router.post("/trace")
 def trace(
-    file: UploadFile = File(...),
+    response: Response,
+    file: UploadFile | None = File(None),
+    staging_key: str | None = Form(None),
+    filename: str | None = Form(None),
+    async_run: bool = Query(False),
     user: dict = Depends(current_user),
     private_key: bytes = Depends(current_private_key),
     db: Session = Depends(get_db),
 ):
-    data = file.file.read(MAX_TRACE_BYTES + 1)
-    if len(data) > MAX_TRACE_BYTES:
-        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "File too large")
+    actual_staging_key = None
+    file_name = filename or ""
+
+    if staging_key:
+        if not staging_key.startswith("forensics-staging/"):
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid staging key")
+        sz = vault_object_size(staging_key)
+        if sz is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Staged file not found")
+        if sz > MAX_TRACE_BYTES:
+            delete_vault_object(staging_key)
+            raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "File too large")
+        actual_staging_key = staging_key
+    elif file is not None:
+        data = file.file.read(MAX_TRACE_BYTES + 1)
+        if len(data) > MAX_TRACE_BYTES:
+            raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "File too large")
+        actual_staging_key = f"forensics-staging/{uuid.uuid4()}"
+        write_vault_object(actual_staging_key, data)
+        file_name = file_name or file.filename or ""
+    else:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Either 'file' or 'staging_key' must be provided")
+
     # Sizes this sender delivered, and those of later re-shares descending from their
     # deliveries (custody chain): lets extraction undo a resize (e.g. a social media upload)
     sizes = db.execute(
@@ -89,20 +138,25 @@ def trace(
         ),
         {"uid": user["user_id"]},
     ).all()
-    # Heavy extraction and OpenCV feature matching run in the worker (jobs/forensics.py).
-    # The leak is staged briefly in the vault bucket and deleted right after analysis.
-    staging_key = f"forensics-staging/{uuid.uuid4()}"
-    write_vault_object(staging_key, data)
+
     payload = {
-        "staging_key": staging_key,
+        "staging_key": actual_staging_key,
         "user_id": str(user["user_id"]),
         "user_email": user["email"],
         # Only the per-file keys of the originals it may compare against; the owner's
         # private key never leaves this process
         "candidates": _candidates(db, user, private_key),
-        "filename": (file.filename or "")[:255],
+        "filename": file_name[:255],
         "sizes": [[w, h] for w, h in sizes],
     }
+
+    if async_run:
+        job_id = enqueue_forensics(payload)
+        response.status_code = status.HTTP_202_ACCEPTED
+        return {"job_id": job_id, "status": "QUEUED"}
+
+    # Heavy extraction and OpenCV feature matching run in the worker (jobs/forensics.py).
+    # The leak is staged briefly in the vault bucket and deleted right after analysis.
     result = None
     try:
         result = run_forensics(payload)
@@ -110,7 +164,7 @@ def trace(
         log.exception("Forensics job failed: %s", e)
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Tracing is unavailable right now, try again") from e
     finally:
-        delete_vault_object(staging_key)
+        delete_vault_object(actual_staging_key)
 
     if not isinstance(result, dict) or "error" in result:
         log.error("Forensics job failed: %s", result.get("error") if isinstance(result, dict) else "no response")

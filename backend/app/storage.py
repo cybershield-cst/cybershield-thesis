@@ -118,6 +118,16 @@ def presigned_upload_url(key: str, expires: int = 900) -> str:
                                         expires=timedelta(seconds=expires))
 
 
+def presigned_vault_upload_url(key: str, expires: int = 900) -> str:
+    """A presigned PUT URL for streaming uploads directly to the vault bucket (e.g. forensics-staging)."""
+    return _public.presigned_put_object(bucket_name=settings.vault_bucket, object_name=key,
+                                        expires=timedelta(seconds=expires))
+
+
+def vault_object_size(key: str) -> int | None:
+    return _size(settings.vault_bucket, key)
+
+
 def ingest_object_size(key: str) -> int | None:
     return _size(settings.ingest_bucket, key)
 

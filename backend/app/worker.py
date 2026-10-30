@@ -215,7 +215,12 @@ class Worker:
                 except Exception:
                     time.sleep(0.5 * (retry_i + 1))
             if not written:
-                log.error("Failed to record terminal status for %s after retries; preserving staged object and skipping ack", job_id)
+                log.error("Failed to record terminal status for %s after retries; preserving staged object and releasing delivery", job_id)
+                try:
+                    conn.add_callback_threadsafe(
+                        partial(self._finish, ch, job, tag, props, body, None, attempt, None, nack=True))
+                except AMQPError:
+                    log.warning("Connection lost before nack; RabbitMQ will redeliver the job", extra=ctx)
                 return
 
         if error is None:
@@ -233,11 +238,17 @@ class Worker:
         except AMQPError:
             log.warning("Connection lost before the ack; RabbitMQ will redeliver the job", extra=ctx)
 
-    def _finish(self, ch, job, tag, props, body, reply, attempt, action):
+    def _finish(self, ch, job, tag, props, body, reply, attempt, action, nack: bool = False):
         """Main thread: retry or dead-letter if needed, reply to a waiting caller, ack."""
         self.unacked -= 1
         if not ch.is_open:
             return  # unacked messages of a closed channel are redelivered
+        if nack:
+            try:
+                ch.basic_nack(tag, requeue=True)
+            except AMQPError:
+                pass
+            return
         if action is not None:
             kind, delay = action
             headers = {**(props.headers or {}), "attempt": attempt + 1 if kind == "retry" else attempt}

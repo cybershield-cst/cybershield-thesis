@@ -75,12 +75,13 @@ def _put(bucket: str, key: str, data: bytes, metadata: dict | None = None) -> No
                       metadata=metadata)
 
 
-def _get(bucket: str, key: str) -> tuple[bytes, dict]:
+def _get(bucket: str, key: str, length: int | None = None) -> tuple[bytes, dict]:
     """(bytes, user metadata). Whole object in memory; fine for the MVP's payload sizes."""
     resp = client.get_object(bucket_name=bucket, object_name=key)
     try:
         meta = {k.lower()[len(_META):]: v for k, v in resp.headers.items() if k.lower().startswith(_META)}
-        return resp.read(), meta
+        data = resp.read(length) if length is not None else resp.read()
+        return data, meta
     finally:
         resp.close()
         resp.release_conn()
@@ -159,8 +160,8 @@ def delete_vault_object(key: str) -> None:
     _delete(settings.vault_bucket, key)
 
 
-def read_vault_object(key: str) -> bytes:
-    return _get(settings.vault_bucket, key)[0]
+def read_vault_object(key: str, length: int | None = None) -> bytes:
+    return _get(settings.vault_bucket, key, length)[0]
 
 
 def read_vault_object_if_exists(key: str) -> bytes | None:

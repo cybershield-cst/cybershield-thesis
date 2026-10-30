@@ -184,10 +184,11 @@ class Worker:
         # not synchronous jobs using correlation_id.
         is_async = bool(isinstance(payload_data, dict) and payload_data.get("job_id"))
         job_id = payload_data.get("job_id") if is_async else (props.message_id or props.correlation_id)
+        owner_id = str(payload_data.get("user_id")) if isinstance(payload_data, dict) and payload_data.get("user_id") else None
 
         if is_async and job == "forensics":
             try:
-                queue.set_job_status(job_id, "PROCESSING")
+                queue.set_job_status(job_id, "PROCESSING", owner_id=owner_id)
             except Exception:
                 log.warning("Failed to record PROCESSING status for %s", job_id, exc_info=True)
 
@@ -202,13 +203,20 @@ class Worker:
         ctx["duration_ms"] = round((time.monotonic() - started) * 1000)
 
         if is_async and job == "forensics":
-            try:
-                if error is None:
-                    queue.set_job_status(job_id, "COMPLETED", result=result)
-                else:
-                    queue.set_job_status(job_id, "FAILED", error=str(error))
-            except Exception:
-                log.warning("Failed to record terminal status for %s", job_id, exc_info=True)
+            status_name = "COMPLETED" if error is None else "FAILED"
+            status_res = result if error is None else None
+            status_err = str(error) if error is not None else None
+            written = False
+            for retry_i in range(3):
+                try:
+                    queue.set_job_status(job_id, status_name, result=status_res, error=status_err, owner_id=owner_id)
+                    written = True
+                    break
+                except Exception:
+                    time.sleep(0.5 * (retry_i + 1))
+            if not written:
+                log.error("Failed to record terminal status for %s after retries; preserving staged object and skipping ack", job_id)
+                return
 
         if error is None:
             log.info("Job done", extra={**ctx, "outcome": "done"})

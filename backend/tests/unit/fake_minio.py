@@ -13,8 +13,10 @@ class _Response:
     def __init__(self, data: bytes, headers: dict):
         self._data, self.headers = data, headers
 
-    def read(self) -> bytes:
-        return self._data
+    def read(self, amt: int | None = None) -> bytes:
+        if amt is None:
+            return self._data
+        return self._data[:amt]
 
     def close(self):
         pass

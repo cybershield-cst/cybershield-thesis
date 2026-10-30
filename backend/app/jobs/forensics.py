@@ -197,7 +197,10 @@ def run(payload: dict) -> dict:
     if sz > MAX_TRACE_BYTES:
         delete_vault_object(staging_key)
         raise ValueError(f"Staged file exceeds {MAX_TRACE_BYTES} bytes")
-    data = read_vault_object(staging_key)
+    data = read_vault_object(staging_key, MAX_TRACE_BYTES + 1)
+    if len(data) > MAX_TRACE_BYTES:
+        delete_vault_object(staging_key)
+        raise ValueError(f"Staged file exceeds {MAX_TRACE_BYTES} bytes")
     img = watermark.load(data)
     fmt = img.format
 

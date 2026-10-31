@@ -74,7 +74,7 @@ function Header({ r, title }: { r: Trace; title: string }) {
   return (
     <header className="report-head">
       <div>
-        <div className="report-kicker">CyberShield · {title}</div>
+        <div className="report-kicker">CyberShield · Forensic Audit &amp; Verification · {title}</div>
         <h1>{headerTitle}</h1>
       </div>
       <div className="report-id">

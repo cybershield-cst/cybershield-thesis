@@ -67,6 +67,14 @@ def current_user(
     # revoke sessions server-side, not just by deleting the cookie.
     if keystore.get(claims["jti"]) is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Session ended, sign in again")
+
+    # Sliding session renewal: if less than half the session remains, renew back to SESSION_TTL
+    keystore.touch_if_expiring(
+        claims["jti"],
+        min_ttl=SESSION_TTL.total_seconds() / 2,
+        renew_ttl=SESSION_TTL.total_seconds(),
+        owner=claims["sub"],
+    )
     row = db.execute(
         text("SELECT user_id, email, is_admin, suspended_by_admin FROM users WHERE user_id = :id"),
         {"id": claims["sub"]},

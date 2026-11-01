@@ -50,6 +50,17 @@ def test_keystore_touch_returns_false_for_missing():
     assert keystore.touch("nonexistent_jti", 60) is False
 
 
+def test_keystore_touch_if_expiring():
+    keystore.put("j_expiring", b"key", 300, owner="exp_user")
+    # If current_ttl (300) is >= min_ttl (100), it should NOT touch/extend
+    assert keystore.touch_if_expiring("j_expiring", min_ttl=100, renew_ttl=600, owner="exp_user") is True
+    assert keystore._redis.ttl("session:j_expiring") <= 300
+
+    # If current_ttl (300) is < min_ttl (500), it SHOULD touch/extend to renew_ttl (600)
+    assert keystore.touch_if_expiring("j_expiring", min_ttl=500, renew_ttl=600, owner="exp_user") is True
+    assert keystore._redis.ttl("session:j_expiring") > 300
+
+
 
 def test_end_sessions_forgets_all_of_one_owner_except_kept():
     keystore.put("a1", b"k", 60, owner="alice")

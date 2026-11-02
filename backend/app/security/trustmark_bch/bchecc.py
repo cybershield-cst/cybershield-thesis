@@ -6,6 +6,7 @@
 # accordance with the terms of the Adobe license agreement accompanying
 # it.
 
+import functools
 from copy import deepcopy
 from dataclasses import dataclass
 
@@ -74,11 +75,7 @@ class BCH:
         return self.ECCstate.exponents[self.modn(i)]
 
     def deg(self, x):
-        count = 0
-        while x >> 1:
-            x = x >> 1
-            count += 1
-        return count
+        return (x.bit_length() - 1) if x > 0 else 0
 
     def ceilop(self, a, b):
         return int((a + b - 1) / b)
@@ -253,7 +250,7 @@ class BCH:
 
     def _accumulate_poly_syndromes(self, poly: int, s: int, syn: list[int], t: int) -> None:
         while poly:
-            i = self.deg(poly)
+            i = (poly.bit_length() - 1) if poly > 0 else 0
             for j in range(0, 2 * t, 2):
                 syn[j] ^= self.g_pow((j + 1) * (i + s))
             poly ^= 1 << i
@@ -384,11 +381,15 @@ class BCH:
         return hi | lo
 
     def _process_cyclic_step(self, ctx: CyclicContext, data: int, offset: int) -> int:
-        d = self.deg(data)
+        d = (data.bit_length() - 1) if data > 0 else 0
         next_data = data ^ (ctx.g[0] >> (31 - d))
+        g = ctx.g
+        plen = ctx.plen
+        tab = self.ECCstate.cyclic_tab
         for j in range(ctx.ecclen):
-            term = self._accumulate_cyclic_word(ctx.g, d, j, ctx.plen)
-            self.ECCstate.cyclic_tab[j + offset] ^= term
+            hi = ((g[j] << (d + 1)) & 0xFFFFFFFF) if d < 31 else 0
+            lo = (g[j + 1] >> (31 - d)) if (j + 1 < plen) else 0
+            tab[j + offset] ^= (hi | lo)
         return next_data
 
     def _build_cyclic_entry(self, ctx: CyclicContext, i: int, b: int) -> None:
@@ -519,3 +520,9 @@ class BCH:
 
         aexp = self._compute_affine_exp(m)
         self._precompute_elp(m, aexp)
+
+
+@functools.lru_cache(maxsize=16)
+def get_bch(t: int, poly: int) -> BCH:
+    """Cached factory for BCH error correction instances with precomputed tables."""
+    return BCH(t, poly)

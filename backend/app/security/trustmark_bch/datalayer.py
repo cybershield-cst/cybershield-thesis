@@ -13,9 +13,9 @@ from copy import deepcopy
 import numpy as np
 
 if __name__ == "__main__":
-    from bchecc import BCH
+    from bchecc import BCH, get_bch
 else:
-    from .bchecc import BCH
+    from .bchecc import BCH, get_bch
 
 BCH_POLYNOMIAL = 137
 
@@ -93,7 +93,7 @@ class DataLayer:
 
     def buildBCH(self, encoding_mode):
         t = BCH_MODE_T.get(encoding_mode, 8)
-        return BCH(t, BCH_POLYNOMIAL)
+        return get_bch(t, BCH_POLYNOMIAL)
 
     def raw_payload_split(self, packet):
         if len(packet) != 100:

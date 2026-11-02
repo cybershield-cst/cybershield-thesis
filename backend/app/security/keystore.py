@@ -95,6 +95,29 @@ def pop(jti: str) -> bytes | None:
         return None
 
 
+def _normalize_jti(jti: bytes | str) -> str:
+    return jti.decode() if isinstance(jti, bytes) else jti
+
+
+def _collect_revocation_keys(jtis: set, keep: str | None) -> list[str]:
+    return [
+        f"session:{_normalize_jti(jti)}"
+        for jti in jtis
+        if _normalize_jti(jti) != keep
+    ]
+
+
+def _restore_retained_session(owner: str, keep: str, jtis: set) -> None:
+    if not any(_normalize_jti(j) == keep for j in jtis):
+        return
+    remaining_ttl = _redis.ttl(f"session:{keep}") if _redis else None
+    if remaining_ttl and remaining_ttl > 0:
+        pipe = _redis.pipeline()
+        pipe.sadd(f"user_sessions:{owner}", keep)
+        pipe.expire(f"user_sessions:{owner}", remaining_ttl)
+        pipe.execute()
+
+
 def end_sessions(owner: str, keep: str | None = None) -> int:
     """Revoke all sessions for a user in a batch operation (password change / global logout)."""
     if not _redis:
@@ -104,23 +127,12 @@ def end_sessions(owner: str, keep: str | None = None) -> int:
     if not jtis:
         return 0
 
-    to_delete = []
-    for jti in jtis:
-        jti_str = jti.decode() if isinstance(jti, bytes) else jti
-        if jti_str != keep:
-            to_delete.append(f"session:{jti_str}")
-
-    revoked = 0
-    if to_delete:
-        revoked = _redis.delete(*to_delete)
+    to_delete = _collect_revocation_keys(jtis, keep)
+    revoked = _redis.delete(*to_delete) if to_delete else 0
     _redis.delete(f"user_sessions:{owner}")
-    if keep and any((j.decode() if isinstance(j, bytes) else j) == keep for j in jtis):
-        remaining_ttl = _redis.ttl(f"session:{keep}")
-        if remaining_ttl and remaining_ttl > 0:
-            pipe = _redis.pipeline()
-            pipe.sadd(f"user_sessions:{owner}", keep)
-            pipe.expire(f"user_sessions:{owner}", remaining_ttl)
-            pipe.execute()
+
+    if keep:
+        _restore_retained_session(owner, keep, jtis)
     return revoked
 
 
@@ -175,7 +187,7 @@ def release_mfa_guard(user_id: str | int, token: str) -> None:
         return
     try:
         _redis.eval(_RELEASE_GUARD_LUA, 1, f"mfa_guard:{user_id}", token)
-    except Exception:
+    except Exception:  # nosec B110
         pass
 
 
@@ -227,6 +239,15 @@ def is_mfa_locked(user_id: str | int) -> tuple[bool, int]:
     return False, 0
 
 
+def _should_consume_challenge(jti: str | None, jti_fails: int, acct_fails: int) -> bool:
+    if not jti:
+        return False
+    return (
+        jti_fails >= MFA_MAX_CHALLENGE_ATTEMPTS
+        or acct_fails >= MFA_MAX_ACCOUNT_ATTEMPTS
+    )
+
+
 def record_mfa_failure(user_id: str | int, jti: str | None = None) -> tuple[int, int, bool]:
     """Record a failed MFA factor for an account and optional pending-token jti.
 
@@ -268,7 +289,7 @@ def record_mfa_failure(user_id: str | int, jti: str | None = None) -> tuple[int,
         _redis.eval(_SET_MONOTONIC_LOCK_LUA, 1, f"mfa_lock:{uid}", str(backoff))
     is_locked = is_mfa_locked(uid)[0]
 
-    if jti and (jti_fails >= MFA_MAX_CHALLENGE_ATTEMPTS or acct_fails >= MFA_MAX_ACCOUNT_ATTEMPTS):
+    if _should_consume_challenge(jti, jti_fails, acct_fails):
         pop(jti)
 
     return acct_fails, jti_fails, is_locked
@@ -316,7 +337,7 @@ def release_share_guard(share_id: str, token: str) -> None:
         return
     try:
         _redis.eval(_RELEASE_GUARD_LUA, 1, f"share_guard:{share_id}", token)
-    except Exception:
+    except Exception:  # nosec B110
         pass
 
 
@@ -476,7 +497,3 @@ def check_share_resend_cooldown(
     reason_raw = res[2].decode() if isinstance(res[2], bytes) else str(res[2] or "")
     reason = reason_raw if is_limited and reason_raw else None
     return is_limited, retry_after, reason
-
-
-
-

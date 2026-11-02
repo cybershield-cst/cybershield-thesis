@@ -31,8 +31,10 @@ import signal
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
+from typing import Any
 
 import pika
 from pika.exceptions import AMQPError
@@ -59,7 +61,7 @@ def backoff(attempt: int) -> float:
     jitter (half fixed, half random), so jobs that failed together during an outage
     don't all retry at the same instant."""
     delay = min(BACKOFF_MAX_S, BACKOFF_BASE_S * 2 ** (attempt - 1))
-    return delay / 2 + random.uniform(0, delay / 2)
+    return delay / 2 + random.uniform(0, delay / 2)  # nosec B311
 
 
 def execute(job: str, payload: dict):
@@ -84,6 +86,117 @@ def decide(job: str, attempt: int, error: BaseException | None) -> tuple[str, fl
     if is_transient(error) and attempt < MAX_ATTEMPTS:
         return "retry", backoff(attempt)
     return "dead", 0.0
+
+
+@dataclass(slots=True)
+class MessageContext:
+    ch: Any
+    job: str
+    tag: int
+    props: Any
+    body: bytes
+
+
+@dataclass(slots=True)
+class FinishResult:
+    reply: dict | None
+    attempt: int
+    action: tuple[str, float] | None
+    nack: bool = False
+
+
+def _extract_job_metadata(props: Any, body: bytes) -> tuple[dict | None, bool, str, str | None]:
+    payload = None
+    try:
+        payload = json.loads(body)
+    except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        log.debug("Unparseable message payload: %s", e)
+
+    is_async = bool(isinstance(payload, dict) and payload.get("job_id"))
+    job_id = payload.get("job_id") if is_async else (props.message_id or props.correlation_id)
+    owner_id = str(payload.get("user_id")) if isinstance(payload, dict) and payload.get("user_id") else None
+    return payload, is_async, job_id, owner_id
+
+
+def _record_forensics_processing(is_async: bool, job: str, job_id: str, owner_id: str | None) -> None:
+    if not (is_async and job == "forensics"):
+        return
+    try:
+        queue.set_job_status(job_id, "PROCESSING", owner_id=owner_id)
+    except Exception:
+        log.warning("Failed to record PROCESSING status for %s", job_id, exc_info=True)
+
+
+def _record_forensics_terminal(job_id: str, owner_id: str | None, error: BaseException | None, result: Any) -> bool:
+    status_name = "COMPLETED" if error is None else "FAILED"
+    status_res = result if error is None else None
+    status_err = str(error) if error is not None else None
+    for retry_i in range(3):
+        try:
+            queue.set_job_status(job_id, status_name, result=status_res, error=status_err, owner_id=owner_id)
+            return True
+        except Exception:
+            time.sleep(0.5 * (retry_i + 1))
+    return False
+
+
+def _log_job_outcome(ctx: dict, error: BaseException | None, action: tuple[str, float] | None) -> None:
+    if error is None:
+        log.info("Job done", extra={**ctx, "outcome": "done"})
+        return
+    if action and action[0] == "retry":
+        log.warning("Job failed (%s), will retry", error,
+                    extra={**ctx, "outcome": "retry", "retry_in_s": round(action[1], 1)})
+        return
+    outcome = "dead-lettered" if action else "failed"
+    log.error("Job failed", exc_info=error, extra={**ctx, "outcome": outcome})
+
+
+def _publish_action(msg: MessageContext, res: FinishResult) -> None:
+    if res.action is None:
+        return
+    kind, delay = res.action
+    headers = {**(msg.props.headers or {}), "attempt": res.attempt + 1 if kind == "retry" else res.attempt}
+    if kind == "dead" and res.reply:
+        headers.update({"job": msg.job, "error": res.reply["error"][:1000]})
+    target_queue = queue.retry_queue_name(msg.job) if kind == "retry" else queue.DEAD_LETTER
+    expiration = str(int(delay * 1000)) if kind == "retry" else None
+    msg.ch.basic_publish(
+        "", target_queue, msg.body,
+        properties=pika.BasicProperties(
+            content_type="application/json",
+            delivery_mode=pika.DeliveryMode.Persistent,
+            message_id=msg.props.message_id,
+            headers=headers,
+            expiration=expiration,
+        ),
+    )
+
+
+def _send_reply_if_needed(msg: MessageContext, res: FinishResult) -> None:
+    if not msg.props.reply_to or res.reply is None:
+        return
+    try:
+        msg.ch.basic_publish(
+            "", msg.props.reply_to, queue.dumps(res.reply),
+            properties=pika.BasicProperties(content_type="application/json", correlation_id=msg.props.correlation_id),
+        )
+    except AMQPError:
+        log.warning("Could not reply (the caller may have given up)", extra={"job": msg.job})
+
+
+def _cleanup_forensics_staging(msg: MessageContext, res: FinishResult) -> None:
+    if msg.job != "forensics":
+        return
+    if res.action is not None and res.action[0] != "dead":
+        return
+    try:
+        payload = json.loads(msg.body)
+        staging_key = payload.get("staging_key")
+        if staging_key:
+            storage.delete_vault_object(staging_key)
+    except Exception as e:
+        log.warning("Failed to cleanup forensics staging object: %s", e)
 
 
 class Worker:
@@ -134,6 +247,19 @@ class Worker:
         while not self.stopping and time.monotonic() < end:
             time.sleep(min(0.5, end - time.monotonic()))
 
+    def _drain_unacked(self, deadline: float) -> None:
+        while self.unacked and time.monotonic() < deadline:
+            self.conn.process_data_events(time_limit=1)
+        if self.unacked:
+            log.warning("%d job(s) still running at shutdown; RabbitMQ will redeliver them", self.unacked)
+
+    def _close_conn_safe(self) -> None:
+        try:
+            if self.conn and self.conn.is_open:
+                self.conn.close()
+        except AMQPError:
+            pass
+
     def _consume(self):
         self.conn = queue.connect()
         self.unacked = 0
@@ -150,154 +276,111 @@ class Worker:
             if self.stopping:  # a signal arrived while connecting
                 return
             ch.start_consuming()
-
-            # Shutting down: no new jobs arrive; let running ones finish and ack
-            deadline = time.monotonic() + SHUTDOWN_GRACE_S
-            while self.unacked and time.monotonic() < deadline:
-                self.conn.process_data_events(time_limit=1)
-            if self.unacked:
-                log.warning("%d job(s) still running at shutdown; RabbitMQ will redeliver them", self.unacked)
+            self._drain_unacked(time.monotonic() + SHUTDOWN_GRACE_S)
         finally:
-            try:
-                if self.conn.is_open:
-                    self.conn.close()
-            except AMQPError:
-                pass
+            self._close_conn_safe()
 
     # --- jobs ----------------------------------------------------------------------------
 
-    def _on_message(self, job, ch, method, props, body):
+    def _on_message(self, job: str, ch: Any, *args) -> None:
         """Main thread: hand the job to the pool."""
+        method, props, body = args
         self.unacked += 1
-        self.pool.submit(self._work, self.conn, ch, job, method.delivery_tag, props, body)
+        msg = MessageContext(ch=ch, job=job, tag=method.delivery_tag, props=props, body=body)
+        self.pool.submit(self._work, self.conn, ch, msg)
 
-    def _work(self, conn, ch, job, tag, props, body):
-        """Pool thread: run the job, then schedule the ack (and reply) on the main thread."""
-        attempt = int((props.headers or {}).get("attempt", 1))
-        payload_data = None
-        try:
-            payload_data = json.loads(body)
-        except Exception:
-            pass
+    def _execute_work(self, msg: MessageContext) -> tuple[dict, BaseException | None, Any, tuple[str, float] | None]:
+        attempt = int((msg.props.headers or {}).get("attempt", 1))
+        payload, is_async, job_id, owner_id = _extract_job_metadata(msg.props, msg.body)
+        _record_forensics_processing(is_async, msg.job, job_id, owner_id)
 
-        # Track forensics status only for asynchronous payloads that explicitly contain job_id,
-        # not synchronous jobs using correlation_id.
-        is_async = bool(isinstance(payload_data, dict) and payload_data.get("job_id"))
-        job_id = payload_data.get("job_id") if is_async else (props.message_id or props.correlation_id)
-        owner_id = str(payload_data.get("user_id")) if isinstance(payload_data, dict) and payload_data.get("user_id") else None
-
-        if is_async and job == "forensics":
-            try:
-                queue.set_job_status(job_id, "PROCESSING", owner_id=owner_id)
-            except Exception:
-                log.warning("Failed to record PROCESSING status for %s", job_id, exc_info=True)
-
-        ctx = {"job": job, "job_id": job_id, "attempt": attempt}
+        ctx = {"job": msg.job, "job_id": job_id, "attempt": attempt, "is_async": is_async, "owner_id": owner_id}
         started = time.monotonic()
         error, result = None, None
         try:
-            result = execute(job, payload_data if payload_data is not None else json.loads(body))
-        except Exception as e:  # noqa: BLE001  (any failure is reported, retried or dead-lettered)
+            result = execute(msg.job, payload if payload is not None else json.loads(msg.body))
+        except Exception as e:  # noqa: BLE001
             error = e
-        action = decide(job, attempt, error)
+        action = decide(msg.job, attempt, error)
         ctx["duration_ms"] = round((time.monotonic() - started) * 1000)
+        return ctx, error, result, action
 
-        if is_async and job == "forensics":
-            status_name = "COMPLETED" if error is None else "FAILED"
-            status_res = result if error is None else None
-            status_err = str(error) if error is not None else None
-            written = False
-            for retry_i in range(3):
-                try:
-                    queue.set_job_status(job_id, status_name, result=status_res, error=status_err, owner_id=owner_id)
-                    written = True
-                    break
-                except Exception:
-                    time.sleep(0.5 * (retry_i + 1))
+    def _dispatch_finish(self, conn: Any, msg: MessageContext, res: FinishResult, ctx: dict) -> None:
+        try:
+            conn.add_callback_threadsafe(partial(self._finish, msg, res))
+        except AMQPError:
+            log.warning("Connection lost before finish dispatch; RabbitMQ will redeliver", extra=ctx)
+
+    def _work(self, conn: Any, ch: Any, *args) -> None:
+        """Pool thread: run the job, then schedule the ack (and reply) on the main thread."""
+        if len(args) == 1 and isinstance(args[0], MessageContext):
+            msg = args[0]
+        else:
+            job, tag, props, body = args
+            msg = MessageContext(ch=ch, job=job, tag=tag, props=props, body=body)
+
+        ctx, error, result, action = self._execute_work(msg)
+
+        if ctx["is_async"] and msg.job == "forensics":
+            written = _record_forensics_terminal(ctx["job_id"], ctx["owner_id"], error, result)
             if not written:
-                log.error("Failed to record terminal status for %s after retries; preserving staged object and releasing delivery", job_id)
-                try:
-                    conn.add_callback_threadsafe(
-                        partial(self._finish, ch, job, tag, props, body, None, attempt, None, nack=True))
-                except AMQPError:
-                    log.warning("Connection lost before nack; RabbitMQ will redeliver the job", extra=ctx)
+                log.error("Failed to record terminal status for %s after retries", ctx["job_id"])
+                nack_res = FinishResult(reply=None, attempt=ctx["attempt"], action=None, nack=True)
+                self._dispatch_finish(conn, msg, nack_res, ctx)
                 return
 
-        if error is None:
-            log.info("Job done", extra={**ctx, "outcome": "done"})
-        elif action and action[0] == "retry":
-            log.warning("Job failed (%s), will retry", error, extra={**ctx, "outcome": "retry",
-                                                                    "retry_in_s": round(action[1], 1)})
-        else:
-            outcome = "dead-lettered" if action else "failed"
-            log.error("Job failed", exc_info=error, extra={**ctx, "outcome": outcome})
+        _log_job_outcome(ctx, error, action)
+        finish_res = FinishResult(reply=reply_for(error, result), attempt=ctx["attempt"], action=action)
+        self._dispatch_finish(conn, msg, finish_res, ctx)
 
-        try:
-            conn.add_callback_threadsafe(
-                partial(self._finish, ch, job, tag, props, body, reply_for(error, result), attempt, action))
-        except AMQPError:
-            log.warning("Connection lost before the ack; RabbitMQ will redeliver the job", extra=ctx)
-
-    def _finish(self, ch, job, tag, props, body, reply, attempt, action, nack: bool = False):
+    def _finish(self, msg: MessageContext, res: FinishResult) -> None:
         """Main thread: retry or dead-letter if needed, reply to a waiting caller, ack."""
         self.unacked -= 1
-        if not ch.is_open:
+        if not msg.ch.is_open:
             return  # unacked messages of a closed channel are redelivered
-        if nack:
+        if res.nack:
             try:
-                ch.basic_nack(tag, requeue=True)
+                msg.ch.basic_nack(msg.tag, requeue=True)
             except AMQPError:
                 pass
             return
-        if action is not None:
-            kind, delay = action
-            headers = {**(props.headers or {}), "attempt": attempt + 1 if kind == "retry" else attempt}
-            if kind == "dead":
-                headers.update({"job": job, "error": reply["error"][:1000]})
-            ch.basic_publish(
-                "", queue.retry_queue_name(job) if kind == "retry" else queue.DEAD_LETTER, body,
-                properties=pika.BasicProperties(
-                    content_type="application/json", delivery_mode=pika.DeliveryMode.Persistent,
-                    message_id=props.message_id, headers=headers,
-                    expiration=str(int(delay * 1000)) if kind == "retry" else None),
-            )
-        if props.reply_to:
-            try:
-                ch.basic_publish("", props.reply_to, queue.dumps(reply),
-                                 properties=pika.BasicProperties(content_type="application/json",
-                                                                 correlation_id=props.correlation_id))
-            except AMQPError:
-                log.warning("Could not reply (the caller may have given up)", extra={"job": job})
-        ch.basic_ack(tag)
-        if job == "forensics" and (action is None or action[0] == "dead"):
-            try:
-                payload = json.loads(body)
-                staging_key = payload.get("staging_key")
-                if staging_key:
-                    storage.delete_vault_object(staging_key)
-            except Exception:
-                pass
+        _publish_action(msg, res)
+        _send_reply_if_needed(msg, res)
+        msg.ch.basic_ack(msg.tag)
+        _cleanup_forensics_staging(msg, res)
 
 
 # --- startup ----------------------------------------------------------------------------------
 
-def validate() -> None:
-    """Fail fast with a clear message if the worker can't do its jobs."""
-    problems = []
+def _check_database() -> str | None:
     try:
         with SessionLocal() as db:
             db.execute(text("SELECT 1"))
+        return None
     except Exception as e:  # noqa: BLE001
-        problems.append(f"database unreachable: {e}")
+        return f"database unreachable: {e}"
+
+
+def _check_minio() -> str | None:
     try:
         storage.ensure_buckets()
+        return None
     except Exception as e:  # noqa: BLE001
-        problems.append(f"MinIO at {settings.minio_endpoint} unusable: {e}")
-    has_b64 = bool(settings.c2pa_private_key_base64 and settings.c2pa_cert_base64)
-    if not has_b64:
-        for path in (settings.c2pa_key_path, settings.c2pa_cert_path):
-            if not path or not Path(path).is_file():
-                log.warning("C2PA file %s missing: deliveries will carry no provenance manifest", path)
+        return f"MinIO at {settings.minio_endpoint} unusable: {e}"
+
+
+def _check_c2pa_files() -> None:
+    if settings.c2pa_private_key_base64 and settings.c2pa_cert_base64:
+        return
+    for path in (settings.c2pa_key_path, settings.c2pa_cert_path):
+        if not path or not Path(path).is_file():
+            log.warning("C2PA file %s missing: deliveries will carry no provenance manifest", path)
+
+
+def validate() -> None:
+    """Fail fast with a clear message if the worker can't do its jobs."""
+    problems = [p for p in (_check_database(), _check_minio()) if p is not None]
+    _check_c2pa_files()
     if problems:
         for p in problems:
             log.critical(p)

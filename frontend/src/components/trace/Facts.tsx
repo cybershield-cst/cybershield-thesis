@@ -14,3 +14,4 @@ export function Facts({ rows }: { rows: [string, React.ReactNode][] }) {
     </dl>
   );
 }
+

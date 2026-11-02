@@ -60,3 +60,4 @@ export async function uploadAndTraceFile(file: File): Promise<Partial<Trace>> {
   body.append("file", file);
   return api<Partial<Trace>>("/forensics/trace", { method: "POST", body });
 }
+

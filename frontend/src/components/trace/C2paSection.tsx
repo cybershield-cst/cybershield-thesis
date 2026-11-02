@@ -118,3 +118,4 @@ export function C2paSection({ p }: { p: Provenance }) {
     </>
   );
 }
+

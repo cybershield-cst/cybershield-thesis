@@ -49,3 +49,4 @@ export function XmpSection({ x }: { x: Xmp }) {
     </>
   );
 }
+

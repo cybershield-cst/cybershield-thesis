@@ -102,7 +102,9 @@ def test_renewed_cookie_propagated_to_direct_response():
     import uuid
     from datetime import timedelta
     from unittest.mock import MagicMock
+
     from fastapi import Depends, Response
+
     from app.db import get_db
     from app.modules.auth import tokens
     from app.security import keystore

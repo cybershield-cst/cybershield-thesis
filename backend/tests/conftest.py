@@ -9,6 +9,8 @@ scripts/generate_c2pa.py), so the tests don't depend on the gitignored dev keys.
 """
 import datetime as dt
 import os
+
+os.environ.setdefault("TESTCONTAINERS_RYUK_DISABLED", "true")
 import sys
 import tempfile
 from pathlib import Path

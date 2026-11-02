@@ -9,6 +9,8 @@ existing, empty database instead. Without either, these tests are skipped.
 import json
 import logging
 import os
+
+os.environ.setdefault("TESTCONTAINERS_RYUK_DISABLED", "true")
 import re
 from pathlib import Path
 
@@ -44,7 +46,7 @@ def pg_url():
 
     # Testcontainers starts Postgres on a free port, waits until it accepts connections,
     # and removes it afterwards (its Ryuk sidecar also cleans up if the run is killed)
-    from testcontainers.postgres import PostgresContainer
+    from testcontainers.community.postgres import PostgresContainer
     try:
         container = PostgresContainer(PG_IMAGE, username="cst", password="cst", dbname="cst", driver=None)
         container.start()
@@ -65,7 +67,7 @@ def redis_url():
         yield url
         return
 
-    from testcontainers.redis import RedisContainer
+    from testcontainers.community.redis import RedisContainer
     try:
         container = RedisContainer("redis:7-alpine")
         container.start()

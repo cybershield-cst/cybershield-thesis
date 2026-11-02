@@ -10,7 +10,6 @@ Payload: {"staging_key", "user_id", "user_email", "filename", "sizes", "candidat
 where each candidate carries the per-file DEK the API opened for this trace; the
 owner's private key never reaches the worker.
 """
-from dataclasses import dataclass
 import hashlib
 import logging
 import time
@@ -147,11 +146,13 @@ def _lookup(db, mark: bytes | str, user_id: UUID) -> dict | None:
     return out
 
 
-def _screen_candidates(leak: registration.Leak, candidates: list[dict], deadline: float) -> list[tuple[int, dict]]:
+def _screen_candidates(leak: registration.Leak, candidates: list[dict], deadline: float) -> tuple[list[tuple[int, dict]], int]:
     scored: list[tuple[int, dict]] = []
+    checked = 0
     for c in candidates:
         if time.monotonic() > deadline:
             break
+        checked += 1
         orig = _original_rgb(c)
         if orig is None:
             continue
@@ -159,7 +160,7 @@ def _screen_candidates(leak: registration.Leak, candidates: list[dict], deadline
         if score >= registration.MIN_INLIERS_SCREEN:
             scored.append((score, c))
     scored.sort(key=lambda s: s[0], reverse=True)
-    return scored
+    return scored, checked
 
 
 def _probe_sizes(db, leak: registration.Leak, reg_meta: dict, user_id: UUID):
@@ -211,8 +212,8 @@ def _register(db, leak_rgb: np.ndarray, user_id: UUID, candidates: list[dict]) -
         return result
 
     leak = registration.Leak(leak_rgb)
-    scored = _screen_candidates(leak, candidates, started + (REGISTRATION_BUDGET_S / 2))
-    result["candidates_checked"] = len(scored)
+    scored, checked = _screen_candidates(leak, candidates, started + (REGISTRATION_BUDGET_S / 2))
+    result["candidates_checked"] = checked
 
     best_visual = None
     overall_deadline = started + REGISTRATION_BUDGET_S

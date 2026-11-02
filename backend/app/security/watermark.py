@@ -39,6 +39,7 @@ import logging
 import math
 import zlib
 from collections.abc import Iterable
+from dataclasses import dataclass
 from typing import Literal
 
 import cv2
@@ -169,40 +170,49 @@ def _block_bit_map(n_blocks: int, key: bytes) -> np.ndarray:
     return np.random.default_rng(seed).permutation(np.arange(n_blocks) % N_BITS)
 
 
+def _validate_image_dimensions(w: int, h: int, limit: int) -> None:
+    if w <= 0 or h <= 0:
+        raise UnsupportedImage(f"Invalid image dimensions: {w}x{h}")
+    if w * h > limit:
+        raise UnsupportedImage(f"{w}x{h} is outside the {limit // 1_000_000} MP limit")
+
+
+def _get_allowed_formats(formats) -> list[str]:
+    Image.init()
+    allowed = [f for f in formats if f.upper() in Image.OPEN]
+    if not allowed:
+        raise UnsupportedImage("no decoder available for the allowed formats")
+    return allowed
+
+
 def open_image(image_bytes: bytes, formats=SUPPORTED_FORMATS, max_pixels: int | None = None) -> Image.Image:
     """Open an untrusted image safely: only the allowed decoders may claim the file
     (Pillow otherwise tries ~40 formats, many rarely used and lightly tested), and its
     dimensions are checked from the header. No pixel data is decoded yet, so anything
     rejected here never reaches a decoder. Raises UnsupportedImage."""
-    # Only formats Pillow actually has a plugin for: an unknown name (e.g. "HEIC" without
-    # pillow-heif installed) would make Image.open raise KeyError for every other file
-    Image.init()
-    allowed = [f for f in formats if f.upper() in Image.OPEN]
-    if not allowed:
-        raise UnsupportedImage("no decoder available for the allowed formats")
+    allowed = _get_allowed_formats(formats)
     try:
         img = Image.open(io.BytesIO(image_bytes), formats=allowed)
     except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError) as e:
         raise UnsupportedImage(str(e)) from e
     limit = MAX_PIXELS if max_pixels is None else max_pixels
-    w, h = img.size
-    if w <= 0 or h <= 0 or w * h > limit:
-        raise UnsupportedImage(f"{w}x{h} is outside the {limit // 1_000_000} MP limit")
+    _validate_image_dimensions(img.size[0], img.size[1], limit)
     return img
+
+
+def _apply_jpeg_draft(img: Image.Image, draft_pixels: int | None) -> None:
+    if not draft_pixels or img.format != "JPEG":
+        return
+    w, h = img.size
+    if w * h > draft_pixels:
+        f = math.sqrt(draft_pixels / (w * h))
+        img.draft(None, (math.ceil(w * f), math.ceil(h * f)))
 
 
 def _load(image_bytes: bytes, formats=SUPPORTED_FORMATS, max_pixels: int | None = None,
           draft_pixels: int | None = None) -> Image.Image:
     img = open_image(image_bytes, formats, max_pixels)
-    w, h = img.size
-    # draft pixels is used to reduce the size of the image for faster processing
-    # if the image size is larger than the draft pixels, it will be resized to the draft pixels
-    if draft_pixels and img.format == "JPEG" and w * h > draft_pixels:
-        # JPEG can decode straight at 1/2, 1/4 or 1/8 size, so a large photo that will
-        # only be shrunk never exists at full size in memory. Pillow picks the largest
-        # reduction that keeps both sides >= the target, i.e. >= draft_pixels in total.
-        f = math.sqrt(draft_pixels / (w * h))
-        img.draft(None, (math.ceil(w * f), math.ceil(h * f)))
+    _apply_jpeg_draft(img, draft_pixels)
     try:
         img.load()  # decoding happens only here, with an allowed decoder
     except (OSError, ValueError, Image.DecompressionBombError) as e:
@@ -375,10 +385,26 @@ def _coarse_key(key: bytes) -> bytes:
     return key + b"|coarse"
 
 
-def _add_coarse(y: np.ndarray, payload: np.ndarray, key: bytes, factor: int, mask: np.ndarray | None) -> None:
+@dataclass(frozen=True, slots=True)
+class CoarseConfig:
+    factor: int
+    mask: np.ndarray | None = None
+
+
+@dataclass(slots=True)
+class EncodeOptions:
+    icc: bytes | None = None
+    xmp: bytes | None = None
+    exif: bytes | None = None
+    webp_lossless: bool = False
+
+
+def _apply_coarse_layer(y: np.ndarray, payload: np.ndarray, key: bytes, config: CoarseConfig) -> None:
     """Add the coarse layer to y in place: mark a 1/factor-scale copy, then add the
     upsampled difference (times the mask for gentle). Accelerated via cv2.resize."""
     h, w = y.shape
+    factor = config.factor
+    mask = config.mask
     sw, sh = w // factor, h // factor
     small = cv2.resize(y, (sw, sh), interpolation=cv2.INTER_AREA)
     marked = small.copy()
@@ -397,6 +423,30 @@ def embed(image_bytes: bytes, mark: bytes, key: bytes, strength: Strength = "gen
                   webp_lossless=webp_is_lossless(image_bytes))
 
 
+def _embed_deep_layer(img: Image.Image, mark: bytes) -> Image.Image:
+    tm = get_deep_model()
+    if tm is None:
+        return img
+    try:
+        orig_mode = img.mode
+        alpha = img.getchannel("A") if "A" in img.getbands() else None
+        # 5-char ASCII prefix provides maximum BCH_SUPER error-correction redundancy (8 bit flips)
+        mark_tag = mark.hex()[:5]
+        encoded = tm.encode(img.convert("RGB"), mark_tag, MODE="text")
+        if orig_mode in ("L", "LA"):
+            out = encoded.convert("L")
+        elif orig_mode == "RGBA":
+            out = encoded.convert("RGBA")
+        else:
+            out = encoded
+        if alpha is not None:
+            out.putalpha(alpha)
+        return out
+    except Exception as e:
+        log.warning("TrustMark deep-layer embedding failed, continuing with spatial cascade: %s", e, exc_info=True)
+        return img
+
+
 def embed_image(img: Image.Image, mark: bytes, key: bytes, strength: Strength = "gentle") -> Image.Image:
     """The watermarked image with all three protection layers cascaded:
     1. Deep Semantic Layer: Adobe TrustMark ONNX with BCH_SUPER (resilient to generative AI inpainting).
@@ -409,25 +459,7 @@ def embed_image(img: Image.Image, mark: bytes, key: bytes, strength: Strength = 
         raise UnsupportedImage("image too small to carry the mark reliably")
 
     # Stage 1: Deep Semantic Layer (Adobe TrustMark ONNX, BCH_SUPER, 8 bit-flip error correction)
-    tm = get_deep_model()
-    if tm is not None:
-        try:
-            orig_mode = img.mode
-            alpha = img.getchannel("A") if "A" in img.getbands() else None
-            # 5-char ASCII prefix provides maximum BCH_SUPER error-correction redundancy (8 bit flips)
-            mark_tag = mark.hex()[:5]
-            encoded = tm.encode(img.convert("RGB"), mark_tag, MODE="text")
-            if orig_mode in ("L", "LA"):
-                img = encoded.convert("L")
-            elif orig_mode == "RGBA":
-                img = encoded.convert("RGBA")
-            else:
-                img = encoded
-            if alpha is not None:
-                img.putalpha(alpha)
-        except Exception as e:
-            log.warning("TrustMark deep-layer embedding failed, continuing with spatial cascade: %s", e, exc_info=True)
-
+    img = _embed_deep_layer(img, mark)
 
     y, rebuild = _split_luma(img)  # float32, modified in place below
     payload = _payload_bits(mark)
@@ -436,49 +468,76 @@ def embed_image(img: Image.Image, mark: bytes, key: bytes, strength: Strength = 
     # Coarse first, fine last: the fine layer's exact quantisation is then undisturbed
     factors = _coarse_factors(*img.size)
     if factors:
-        _add_coarse(y, payload, key, factors[0], mask)
+        _apply_coarse_layer(y, payload, key, CoarseConfig(factors[0], mask))
     _qim_blocks(y, payload[_block_bit_map(_n_blocks(y), key)], DELTA, mask)
     np.round(y, out=y)
     np.clip(y, 0, 255, out=y)
     return rebuild(y.astype(np.uint8))
 
 
-def encode(img: Image.Image, fmt: str, *, icc: bytes | None = None, xmp: bytes | None = None,
-           exif: bytes | None = None, webp_lossless: bool = False) -> bytes:
+def _save_jpeg(img: Image.Image, buf: io.BytesIO, opts: EncodeOptions, extra: dict) -> None:
+    # subsampling=0 means no chroma subsampling (4:4:4), which preserves the most detail
+    # quality=95 means 95% quality, which is a good balance between quality and file size
+    # xmp=opts.xmp or b"" means that the xmp data is embedded in the image
+    img.convert("RGB").save(buf, "JPEG", quality=95, subsampling=0, xmp=opts.xmp or b"", **extra)
+
+
+def _save_png(img: Image.Image, buf: io.BytesIO, opts: EncodeOptions, extra: dict) -> None:
+    info = PngInfo()
+    if opts.xmp:
+        # add xmp data to png image in the iTXt chunk
+        info.add_itxt("XML:com.adobe.xmp", opts.xmp.decode())
+    img.save(buf, "PNG", pnginfo=info, **extra)
+
+
+def _save_webp(img: Image.Image, buf: io.BytesIO, opts: EncodeOptions, extra: dict) -> None:
+    # Pillow's WebP default is lossy q80; match the source instead
+    webp_opts = {"lossless": True} if opts.webp_lossless else {"quality": 95}
+    img.save(buf, "WEBP", xmp=opts.xmp or b"", **webp_opts, **extra)
+
+
+def _save_tiff(img: Image.Image, buf: io.BytesIO, opts: EncodeOptions, extra: dict) -> None:
+    # tiffinfo={700: xmp} means that the xmp data is embedded in the image in the tiff tag 700
+    # compression="tiff_lzw" means that the image is compressed using lzw compression
+    img.save(buf, "TIFF", compression="tiff_lzw", tiffinfo={700: opts.xmp} if opts.xmp else None, **extra)
+
+
+def _save_heif(img: Image.Image, buf: io.BytesIO, opts: EncodeOptions, extra: dict) -> None:
+    # Tested: both mark layers survive HEIC q70-q95, and a later JPEG q80 re-save
+    # convert the image to rgba if it is not already and save it in heif format
+    # quality=95 means 95% quality, which is a good balance between quality and file size
+    # xmp=opts.xmp or None means that the xmp data is embedded in the image
+    target = img
+    if img.mode not in ("RGB", "RGBA", "L"):
+        target = img.convert("RGBA" if "A" in img.getbands() else "RGB")
+    target.save(buf, "HEIF", quality=95, xmp=opts.xmp or None, **extra)
+
+
+_FORMAT_SAVERS = {
+    "JPEG": _save_jpeg,
+    "MPO": _save_jpeg,
+    "PNG": _save_png,
+    "WEBP": _save_webp,
+    "TIFF": _save_tiff,
+    "HEIF": _save_heif,
+}
+
+
+def encode(img: Image.Image, fmt: str, **kwargs) -> bytes:
     """Encode in `fmt`. The source EXIF (camera, GPS) is never carried over, since it
     can locate the photographer; `exif` is a fresh block (creator/copyright only).
     The ICC colour profile is kept so colours stay right; `xmp` is embedded."""
+    opts = EncodeOptions(**kwargs)
     buf = io.BytesIO()
-    extra = {"icc_profile": icc} if icc else {}
-    if exif:
-        extra["exif"] = exif
-    if fmt in ("JPEG", "MPO"):
-        # subsampling=0 means no chroma subsampling (4:4:4), which preserves the most detail
-        # quality=95 means 95% quality, which is a good balance between quality and file size
-        # xmp=xmp or b"" means that the xmp data is embedded in the image
-        img.convert("RGB").save(buf, "JPEG", quality=95, subsampling=0, xmp=xmp or b"", **extra)
-    elif fmt == "PNG":
-        info = PngInfo()
-        if xmp:
-            # add xmp data to png image in the iTXt chunk
-            info.add_itxt("XML:com.adobe.xmp", xmp.decode())
-        img.save(buf, "PNG", pnginfo=info, **extra)
-    elif fmt == "WEBP":
-        # Pillow's WebP default is lossy q80; match the source instead
-        opts = {"lossless": True} if webp_lossless else {"quality": 95}
-        img.save(buf, "WEBP", xmp=xmp or b"", **opts, **extra)
-    elif fmt == "TIFF":
-        # tiffinfo={700: xmp} means that the xmp data is embedded in the image in the tiff tag 700
-        # compression="tiff_lzw" means that the image is compressed using lzw compression
-        img.save(buf, "TIFF", compression="tiff_lzw", tiffinfo={700: xmp} if xmp else None, **extra)
-    elif fmt == "HEIF":
-        # Tested: both mark layers survive HEIC q70-q95, and a later JPEG q80 re-save
-        # convert the image to rgba if it is not already and save it in heif format
-        # quality=95 means 95% quality, which is a good balance between quality and file size
-        # xmp=xmp or None means that the xmp data is embedded in the image
-        if img.mode not in ("RGB", "RGBA", "L"):
-            img = img.convert("RGBA" if "A" in img.getbands() else "RGB")
-        img.save(buf, "HEIF", quality=95, xmp=xmp or None, **extra)
+    extra = {}
+    if opts.icc:
+        extra["icc_profile"] = opts.icc
+    if opts.exif:
+        extra["exif"] = opts.exif
+
+    saver = _FORMAT_SAVERS.get(fmt.upper())
+    if saver is not None:
+        saver(img, buf, opts, extra)
     else:  # BMP carries no metadata
         img.save(buf, fmt)
     return buf.getvalue()
@@ -511,15 +570,8 @@ def webp_is_lossless(data: bytes) -> bool:
     return False
 
 
-def _extract_at(y: np.ndarray, key: bytes, valid: np.ndarray | None = None) -> tuple[bytes | None, str | None]:
-    """Try both layers on a luma plane at (or brought back to) the delivered size.
-    Returns (mark, layer name)."""
+def _extract_coarse(y: np.ndarray, key: bytes, valid: np.ndarray | None) -> tuple[bytes | None, str | None]:
     h, w = y.shape
-    if _enough_blocks(w, h):
-        mark = _vote(y, key, DELTA, valid)
-        if mark is not None:
-            return mark, "fine"
-    # Try each coarse scale the image has room for, using fast OpenCV area downsampling.
     for factor in _coarse_factors(w, h):
         size = (w // factor, h // factor)
         small = cv2.resize(y, size, interpolation=cv2.INTER_AREA)
@@ -530,10 +582,58 @@ def _extract_at(y: np.ndarray, key: bytes, valid: np.ndarray | None = None) -> t
     return None, None
 
 
+def _extract_at(y: np.ndarray, key: bytes, valid: np.ndarray | None = None) -> tuple[bytes | None, str | None]:
+    """Try both layers on a luma plane at (or brought back to) the delivered size.
+    Returns (mark, layer name)."""
+    h, w = y.shape
+    if _enough_blocks(w, h):
+        mark = _vote(y, key, DELTA, valid)
+        if mark is not None:
+            return mark, "fine"
+    return _extract_coarse(y, key, valid)
+
+
 def extract_aligned(y: np.ndarray, valid: np.ndarray, key: bytes) -> tuple[bytes | None, str | None]:
     """Read a luma plane that registration has already warped back to the delivered
     geometry. `valid` marks the pixels the leak actually covered."""
     return _extract_at(y, key, valid)
+
+
+def _filter_matching_sizes(sizes: Iterable[tuple[int, int]], orig_size: tuple[int, int]) -> list[tuple[int, int]]:
+    w, h = orig_size
+    aspect = w / h
+    tried = {(w, h)}
+    matching: list[tuple[int, int]] = []
+    for sw, sh in sizes:
+        if (sw, sh) in tried or abs(sw / sh - aspect) > 0.01 * aspect:
+            continue
+        tried.add((sw, sh))
+        matching.append((sw, sh))
+    matching.sort(key=lambda s: abs(s[0] * s[1] - w * h))
+    return matching[:20]
+
+
+def _compute_envelope_luma(y: np.ndarray, orig_size: tuple[int, int], matching: list[tuple[int, int]]) -> np.ndarray:
+    w, h = orig_size
+    max_cand_w = max(s[0] for s in matching)
+    max_cand_h = max(s[1] for s in matching)
+    if w <= max_cand_w * 1.5 and h <= max_cand_h * 1.5:
+        return y
+    scale_envelope = min(1.0, (max_cand_w * 1.25) / w, (max_cand_h * 1.25) / h)
+    if scale_envelope >= 0.8:
+        return y
+    inter_w = int(round(w * scale_envelope))
+    inter_h = int(round(h * scale_envelope))
+    return cv2.resize(y, (inter_w, inter_h), interpolation=cv2.INTER_AREA)
+
+
+def _extract_from_candidates(base_y: np.ndarray, matching: list[tuple[int, int]], key: bytes) -> bytes | None:
+    for sw, sh in matching:
+        resized = cv2.resize(base_y, (sw, sh), interpolation=cv2.INTER_CUBIC)
+        mark, _ = _extract_at(resized, key)
+        if mark is not None:
+            return mark
+    return None
 
 
 def extract(image_or_bytes: bytes | Image.Image, key: bytes, sizes: Iterable[tuple[int, int]] = ()) -> bytes | None:
@@ -549,44 +649,12 @@ def extract(image_or_bytes: bytes | Image.Image, key: bytes, sizes: Iterable[tup
     if mark is not None:
         return mark
 
-    w, h = img.size
-    aspect = w / h
-    tried = {(w, h)}
-    matching: list[tuple[int, int]] = []
-    for sw, sh in sizes:
-        if (sw, sh) in tried or abs(sw / sh - aspect) > 0.01 * aspect:
-            continue
-        tried.add((sw, sh))
-        matching.append((sw, sh))
-
+    matching = _filter_matching_sizes(sizes, img.size)
     if not matching:
         return None
 
-    # Sort matching candidate sizes by area proximity and cap at 20 to avoid CPU exhaustion
-    matching.sort(key=lambda s: abs(s[0] * s[1] - w * h))
-    matching = matching[:20]
-
-    # Pre-scale optimization: if current image is massive (e.g. >1.5x larger than the largest
-    # candidate dimension), downsample once to an envelope via INTER_AREA (fast & anti-aliased)
-    # so subsequent bicubic resizes happen on a small array instead of full ~40 MP.
-    max_cand_w = max(s[0] for s in matching)
-    max_cand_h = max(s[1] for s in matching)
-    base_y = y
-    if w > max_cand_w * 1.5 or h > max_cand_h * 1.5:
-        scale_envelope = min(1.0, (max_cand_w * 1.25) / w, (max_cand_h * 1.25) / h)
-        if scale_envelope < 0.8:
-            inter_w = int(round(w * scale_envelope))
-            inter_h = int(round(h * scale_envelope))
-            base_y = cv2.resize(y, (inter_w, inter_h), interpolation=cv2.INTER_AREA)
-
-    for sw, sh in matching:
-        # Resize image to the given size using OpenCV bicubic resampling
-        resized = cv2.resize(base_y, (sw, sh), interpolation=cv2.INTER_CUBIC)
-        # Extract the watermark from the resized image
-        mark, _ = _extract_at(resized, key)
-        if mark is not None:
-            return mark
-    return None
+    base_y = _compute_envelope_luma(y, img.size, matching)
+    return _extract_from_candidates(base_y, matching, key)
 
 
 def extract_deep(img: Image.Image) -> tuple[str | None, bool]:
@@ -606,7 +674,7 @@ def extract_deep(img: Image.Image) -> tuple[str | None, bool]:
             tag = rec_text.strip().lower()
             if len(tag) == 5 and all(c in "0123456789abcdef" for c in tag):
                 return tag, True
-    except Exception:
-        pass
+    except Exception as e:
+        log.warning("TrustMark deep decode failed: %s", e, exc_info=True)
     return None, False
 

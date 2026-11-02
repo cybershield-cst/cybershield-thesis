@@ -446,6 +446,17 @@ def _check_c2pa_files() -> None:
             log.warning("C2PA file %s missing: deliveries will carry no provenance manifest", path)
 
 
+def _warmup_security_runtime() -> None:
+    try:
+        from app.security.trustmark_bch.bchecc import get_bch
+        for t in (3, 4, 5, 8):
+            get_bch(t, 137)
+        from app.security.trustmark_onnx import get_deep_model
+        get_deep_model()
+    except Exception as e:
+        log.warning("Security runtime warmup skipped: %s", e)
+
+
 def validate() -> None:
     """Fail fast with a clear message if the worker can't do its jobs."""
     problems = [p for p in (_check_database(), _check_minio()) if p is not None]
@@ -454,6 +465,7 @@ def validate() -> None:
         for p in problems:
             log.critical(p)
         sys.exit(1)
+    _warmup_security_runtime()
 
 
 class JsonFormatter(logging.Formatter):

@@ -143,7 +143,8 @@ def decrypt(key: bytes, blob: bytes, aad: bytes = b"") -> bytes:
     """Raises cryptography.exceptions.InvalidTag on wrong key, tampering, mismatched aad, or truncated input."""
     if len(blob) < MIN_CIPHERTEXT_LEN:
         raise InvalidTag("Ciphertext blob is truncated")
-    return AESGCM(key).decrypt(blob[:NONCE_LEN], blob[NONCE_LEN:], aad)
+    mv = memoryview(blob)
+    return AESGCM(key).decrypt(bytes(mv[:NONCE_LEN]), mv[NONCE_LEN:], aad)
 
 
 # --- Sender key pair (lets the upload worker encrypt without the sender present) ---

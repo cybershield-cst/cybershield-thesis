@@ -238,8 +238,15 @@ def trace(
     staging_target = _resolve_staged_suspect(
         user["user_id"], upload.file, upload.staging_key, upload.filename,
     )
-    payload = _build_forensics_payload(db, user, private_key, staging_target)
     staging_key, _ = staging_target
+    try:
+        payload = _build_forensics_payload(db, user, private_key, staging_target)
+    except Exception:
+        try:
+            delete_vault_object(staging_key)
+        except Exception:
+            pass
+        raise
 
     if async_run:
         return _dispatch_async_trace(payload, staging_key, response)

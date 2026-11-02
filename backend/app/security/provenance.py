@@ -261,16 +261,6 @@ def _credentials() -> tuple[bytes, bytes]:
     return _load_file_credentials(cert_path, key_path)
 
 
-def _extract_sign_args(args: tuple, kwargs: dict):
-    asset = args[0] if args else kwargs.get("asset", b"")
-    fmt = args[1] if len(args) > 1 else kwargs.get("fmt", "")
-    original = args[2] if len(args) > 2 else kwargs.get("original", b"")
-    title = kwargs.get("title", "")
-    edits = kwargs.get("edits") or []
-    creator = kwargs.get("creator") or Creator()
-    return asset, fmt, original, title, edits, creator
-
-
 def _build_manifest(title: str, edits: list[str], creator: Creator) -> dict:
     entries = {
         f"c2pa.{use}": {
@@ -314,9 +304,16 @@ def _embed_c2pa(signer, mime: str, manifest: dict, assets: SignAssets) -> bytes:
     return out.getvalue()
 
 
-def sign(*args, **kwargs) -> bytes | None:
+def sign(
+    asset: bytes,
+    fmt: str,
+    original: bytes,
+    *,
+    title: str,
+    edits: list[str],
+    creator: Creator = Creator(),
+) -> bytes | None:
     """Embed a signed C2PA manifest. Returns None if the format can't carry one."""
-    asset, fmt, original, title, edits, creator = _extract_sign_args(args, kwargs)
     mime = MIME.get(fmt)
     if mime is None:
         return None

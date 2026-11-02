@@ -29,6 +29,7 @@ import logging
 import random
 import signal
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -125,6 +126,10 @@ def _record_forensics_processing(is_async: bool, job: str, job_id: str, owner_id
         queue.set_job_status(job_id, "PROCESSING", owner_id=owner_id)
     except Exception:
         log.warning("Failed to record PROCESSING status for %s", job_id, exc_info=True)
+
+
+_terminal_write_attempts: dict[str, int] = {}
+_terminal_write_lock = threading.Lock()
 
 
 def _record_forensics_terminal(job_id: str, owner_id: str | None, error: BaseException | None, result: Any) -> bool:
@@ -311,6 +316,30 @@ class Worker:
         except AMQPError:
             log.warning("Connection lost before finish dispatch; RabbitMQ will redeliver", extra=ctx)
 
+    def _handle_terminal_write_failure(self, conn: Any, msg: MessageContext, ctx: dict) -> None:
+        log.error("Failed to record terminal status for %s after retries", ctx["job_id"])
+        err = RuntimeError("terminal job status could not be recorded")
+        if msg.job in queue.RETRYABLE:
+            retry = ("retry", backoff(ctx["attempt"])) if ctx["attempt"] < MAX_ATTEMPTS else ("dead", 0.0)
+            finish_res = FinishResult(reply=reply_for(err), attempt=ctx["attempt"], action=retry)
+            self._dispatch_finish(conn, msg, finish_res, ctx)
+            return
+
+        job_key = ctx["job_id"] or str(msg.tag)
+        with _terminal_write_lock:
+            attempts = _terminal_write_attempts.get(job_key, 0) + 1
+            _terminal_write_attempts[job_key] = attempts
+
+        if attempts < MAX_ATTEMPTS:
+            time.sleep(backoff(attempts))
+            nack_res = FinishResult(reply=None, attempt=attempts, action=None, nack=True)
+            self._dispatch_finish(conn, msg, nack_res, ctx)
+        else:
+            with _terminal_write_lock:
+                _terminal_write_attempts.pop(job_key, None)
+            dead_res = FinishResult(reply=reply_for(err), attempt=attempts, action=("dead", 0.0))
+            self._dispatch_finish(conn, msg, dead_res, ctx)
+
     def _work(self, conn: Any, ch: Any, *args) -> None:
         """Pool thread: run the job, then schedule the ack (and reply) on the main thread."""
         if len(args) == 1 and isinstance(args[0], MessageContext):
@@ -324,10 +353,11 @@ class Worker:
         if ctx["is_async"] and msg.job == "forensics":
             written = _record_forensics_terminal(ctx["job_id"], ctx["owner_id"], error, result)
             if not written:
-                log.error("Failed to record terminal status for %s after retries", ctx["job_id"])
-                nack_res = FinishResult(reply=None, attempt=ctx["attempt"], action=None, nack=True)
-                self._dispatch_finish(conn, msg, nack_res, ctx)
+                self._handle_terminal_write_failure(conn, msg, ctx)
                 return
+            job_key = ctx["job_id"] or str(msg.tag)
+            with _terminal_write_lock:
+                _terminal_write_attempts.pop(job_key, None)
 
         _log_job_outcome(ctx, error, action)
         finish_res = FinishResult(reply=reply_for(error, result), attempt=ctx["attempt"], action=action)

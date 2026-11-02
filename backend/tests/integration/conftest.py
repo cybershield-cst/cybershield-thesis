@@ -9,8 +9,6 @@ existing, empty database instead. Without either, these tests are skipped.
 import json
 import logging
 import os
-
-os.environ.setdefault("TESTCONTAINERS_RYUK_DISABLED", "true")
 import re
 from pathlib import Path
 

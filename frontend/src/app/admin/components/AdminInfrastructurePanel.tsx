@@ -21,7 +21,8 @@ export function AdminInfrastructurePanel({ health }: AdminInfrastructurePanelPro
           </div>
           <div>
             <span>Message Broker: </span>
-            <span style={{ color: "var(--fg)", fontWeight: 500 }}>RabbitMQ</span> ({health.queue?.latency_ms ?? 0}ms)
+            <span style={{ color: "var(--fg)", fontWeight: 500 }}>RabbitMQ</span>{" "}
+            ({health.queue ? `${health.queue.latency_ms}ms` : "n/a"})
           </div>
         </div>
       </div>

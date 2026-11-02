@@ -515,23 +515,8 @@ def _mask(email: str) -> str:
     return f"{name[:1]}***@{domain}"
 
 
-def _arg_at(args: tuple, index: int, default: str = "") -> str:
-    return args[index] if len(args) > index else default
-
-
-def _extract_email_args(args: tuple, kwargs: dict) -> tuple[str, str, str, str, str]:
-    to = kwargs.get("to") or _arg_at(args, 0)
-    subject = kwargs.get("subject") or _arg_at(args, 1)
-    text_body = kwargs.get("text_body") or _arg_at(args, 2)
-    html_body = kwargs.get("html_body") or _arg_at(args, 3)
-    dev_log = kwargs.get("dev_log") or _arg_at(args, 4)
-    return to, subject, text_body, html_body, dev_log
-
-
-def _send_email(*args, **kwargs) -> bool:
+def _send_email(to: str, subject: str, text_body: str, html_body: str, *, dev_log: str = "") -> bool:
     """Send via Resend. Without an API key (local dev) log `dev_log` instead and return True."""
-    to, subject, text_body, html_body, dev_log = _extract_email_args(args, kwargs)
-
     # `RESEND_API_KEY=` in .env loads as an empty SecretStr, not None
     if settings.resend_api_key is None or not settings.resend_api_key.get_secret_value():
         log.warning("RESEND_API_KEY unset; %s", dev_log)
@@ -566,16 +551,9 @@ def _send_code(email: str, code: str, what: str) -> None:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Could not send the code, try again")
 
 
-def _email_link(*args, **kwargs) -> bool:
+def _email_link(to: str, link: str, sender_email: str, what: str, expires_at: datetime) -> bool:
     """Deliver the share link to the recipient. False (not an error) if sending failed:
     the sender still has the link on screen."""
-    to = kwargs.get("to") or (args[0] if len(args) > 0 else "")
-    link = kwargs.get("link") or (args[1] if len(args) > 1 else "")
-    sender_email = kwargs.get("sender_email") or (args[2] if len(args) > 2 else "")
-    what = kwargs.get("what") or (args[3] if len(args) > 3 else "")
-    expires_at = kwargs.get("expires_at") or (args[4] if len(args) > 4 else None)
-    if expires_at is None:
-        expires_at = datetime.now(UTC) + MAX_SHARE_LIFETIME
     expires = expires_at.astimezone(UTC).strftime("%d %b %Y, %H:%M UTC")
     return _send_email(
         to,
@@ -594,15 +572,23 @@ def _email_link(*args, **kwargs) -> bool:
     )
 
 
-def _enforce_claim_limits(sid: str, share: dict) -> None:
-    # 1. Enforce share lockout from cumulative failed verification attempts
+def _share_locked_exception(remaining: int) -> HTTPException:
+    return HTTPException(
+        status.HTTP_429_TOO_MANY_REQUESTS,
+        "Too many failed verification attempts. Share is temporarily locked.",
+        headers={"Retry-After": str(remaining)},
+    )
+
+
+def _check_share_lockout(sid: str) -> None:
     is_locked, remaining = keystore.is_share_locked(sid)
     if is_locked:
-        raise HTTPException(
-            status.HTTP_429_TOO_MANY_REQUESTS,
-            "Too many failed verification attempts. Share is temporarily locked.",
-            headers={"Retry-After": str(remaining)},
-        )
+        raise _share_locked_exception(remaining)
+
+
+def _enforce_claim_limits(sid: str, share: dict) -> None:
+    # 1. Enforce share lockout from cumulative failed verification attempts
+    _check_share_lockout(sid)
 
     # 2. Enforce resend cooldown and rate allowance
     is_exhausted = (
@@ -649,16 +635,6 @@ def claim(body: ClaimBody, request: Request, db: Session = Depends(get_db)):
     }
 
 
-def _check_share_lockout(sid: str) -> None:
-    is_locked, remaining = keystore.is_share_locked(sid)
-    if is_locked:
-        raise HTTPException(
-            status.HTTP_429_TOO_MANY_REQUESTS,
-            "Too many failed verification attempts. Share is temporarily locked.",
-            headers={"Retry-After": str(remaining)},
-        )
-
-
 def _is_otp_expired(share: dict) -> bool:
     if share["otp_hash"] is None:
         return True
@@ -679,11 +655,7 @@ def _handle_invalid_otp(db: Session, sid: str, share_id: UUID) -> None:
     _, locked_now = keystore.record_share_failure(sid)
     if locked_now:
         _, lock_rem = keystore.is_share_locked(sid)
-        raise HTTPException(
-            status.HTTP_429_TOO_MANY_REQUESTS,
-            "Too many failed verification attempts. Share is temporarily locked.",
-            headers={"Retry-After": str(lock_rem)},
-        )
+        raise _share_locked_exception(lock_rem)
     raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid code")
 
 

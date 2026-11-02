@@ -74,7 +74,7 @@ describe("TraceReport", () => {
       const t = text();
       for (const s of [
         "Match: client@example.com", "Share ID", "share-1", "Re-shared by (custody chain)", "leak-mark",
-        "Non-blind", "fine", "Geometric registration", "Aligned and decoded", "Rotation90°", "MirroredYes",
+        "Non-blind", "fine", "Geometric registration", "Aligned and decoded", "Rotation angle90°", "MirroredYes",
         "Area of original present50%", "Opened from original".slice(0, 0), "c2pa.opened — from original",
         "Other, signed by OtherCA", "— edited", "parent.jpg (parentOf)", "untitled (—)", "Not allowed",
         "✓ c1", "GPS locationPRESENT", "Other tagsLens", "Reserved (opt-out present)", "Appendix A",

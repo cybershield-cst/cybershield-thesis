@@ -103,7 +103,7 @@ function Header({ r, title }: { r: Trace; title: string }) {
   return (
     <header className="report-head">
       <div>
-        <div className="report-kicker">CyberShield · {title}</div>
+        <div className="report-kicker">CyberShield · Forensic Audit &amp; Verification · {title}</div>
         <h1>{headerTitle}</h1>
       </div>
       <div className="report-id">
@@ -349,7 +349,7 @@ function GeometricRegistrationSection({ reg }: { reg: Trace["registration"] }) {
           ? ([
               ["Matching feature points (RANSAC inliers)", reg.inliers],
               ["Scale (copy px per original px)", t.leak_scale ?? "—"],
-              ["Rotation", `${t.rotation_deg}°`],
+              ["Rotation angle", `${t.rotation_deg}°`],
               ["Mirrored", t.mirrored ? "Yes" : "No"],
               ["Perspective distortion", t.perspective ? "Yes" : "No"],
               ["Area of original present", `${Math.round(t.area_covered * 100)}%`],

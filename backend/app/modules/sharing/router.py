@@ -774,9 +774,9 @@ def _reserve_download_quota(db: Session, share: dict, package_id: UUID) -> None:
 
 
 def _ensure_delivery_cached(db: Session, ctx: DownloadItemContext) -> None:
-    if vault_object_exists(ctx.cache_key):
-        return
     try:
+        if vault_object_exists(ctx.cache_key):
+            return
         res = run_delivery(ctx.share["share_id"], ctx.item["package_id"], ctx.dek)
     except Exception as e:
         raise _worker_failed(db, ctx.share, ctx.item, e) from e

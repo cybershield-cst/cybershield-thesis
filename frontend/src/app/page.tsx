@@ -12,7 +12,7 @@ const STEPS = [
   {
     n: "1",
     title: "Store Securely",
-    body: "Upload full-resolution RAW, JPEG, or TIFF masters directly to an encrypted vault where only you hold the keys.",
+    body: "Upload full-resolution RAW, JPEG, or TIFF masters directly to an encrypted vault.",
   },
   {
     n: "2",
@@ -32,7 +32,7 @@ const LAYERS = [
     label: "Storage",
     color: "var(--sky)",
     title: "Direct S3 & Split-Secret Vault",
-    body: "Presigned direct S3 streaming eliminates gateway memory limits. Assets are sealed with per-file keys so even a cloud breach reveals zero decipherable files.",
+    body: "Presigned direct S3 streaming eliminates gateway memory limits. Assets are sealed with per-file keys, protecting storage at rest against unauthorized access.",
   },
   {
     n: "02",
@@ -46,7 +46,7 @@ const LAYERS = [
     label: "Forensics",
     color: "var(--green)",
     title: "3-Layer Defense-in-Depth",
-    body: "Combines Adobe TrustMark AI neural watermarks with coarse and fine DCT domain blocks, surviving diffusion removal, inpainting, cropping, and heavy JPEG compression.",
+    body: "Combines an optional Adobe TrustMark AI neural watermark with coarse and fine DCT domain blocks. Recovery attempts cover cropping and JPEG recompression; severe edits, including diffusion removal and inpainting, may prevent tracing.",
   },
   {
     n: "04",

@@ -1,5 +1,5 @@
 import uuid
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
 
 import jwt
@@ -158,4 +158,48 @@ def test_issue_with_preserved_jti():
     claims = tokens.decode(token, "session")
     assert claims["jti"] == custom_jti
     assert claims["sub"] == str(uid)
+
+
+def test_current_user_sliding_renewal_renews_cookie_and_redis():
+    from fastapi import Response
+    uid = uuid.uuid4()
+    # Issue a token expiring in 10 minutes (< SESSION_TTL / 2 which is 30 mins)
+    token, jti = tokens.issue(uid, "session", timedelta(minutes=10))
+    keystore.put(jti, b"private", 600, owner=str(uid))
+    db = db_returning({"user_id": uid, "email": "renew@b.c"})
+    response = Response()
+
+    user = tokens.current_user(token, None, db, response=response)
+    assert user["user_id"] == uid
+    assert user["session_jti"] == jti
+
+    # Verify cookie was renewed
+    assert "set-cookie" in response.headers
+    cookie_header = response.headers["set-cookie"]
+    assert "cst_session=" in cookie_header
+    assert "Max-Age=3600" in cookie_header
+
+    import re
+    m = re.search(r"cst_session=([^;]+)", cookie_header)
+    assert m is not None
+    new_token = m.group(1)
+    new_claims = tokens.decode(new_token, "session")
+    assert new_claims["jti"] == jti
+    assert new_claims["sub"] == str(uid)
+    now_ts = datetime.now(UTC).timestamp()
+    assert new_claims["exp"] > now_ts + 3500
+
+
+def test_current_user_sliding_renewal_not_expiring_does_not_set_cookie():
+    from fastapi import Response
+    uid = uuid.uuid4()
+    # Issue a token expiring in 50 minutes (>= SESSION_TTL / 2 which is 30 mins)
+    token, jti = tokens.issue(uid, "session", timedelta(minutes=50))
+    keystore.put(jti, b"private", 3000, owner=str(uid))
+    db = db_returning({"user_id": uid, "email": "fresh@b.c"})
+    response = Response()
+
+    user = tokens.current_user(token, None, db, response=response)
+    assert user["user_id"] == uid
+    assert "set-cookie" not in response.headers
 

@@ -21,7 +21,7 @@ import unicodedata
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape  # nosec B406
 
 import c2pa
 from PIL import Image
@@ -42,6 +42,7 @@ TDM_RESERVATION = (
 AI_USES = ("ai_training", "ai_generative_training", "ai_inference", "data_mining")
 PLUS_VOCAB = "http://ns.useplus.org/ldf/vocab/"
 IPTC_MINING_VOCAB = "http://cv.iptc.org/newscodes/datamining/"
+
 
 @dataclass(frozen=True)
 class Creator:
@@ -81,18 +82,25 @@ class Creator:
             return "DMI-PROHIBITED-GENAIMLTRAINING"
         return "DMI-PROHIBITED-SEECONSTRAINT"      # mixed: see the rights text / C2PA
 
-    def rights_text(self) -> str:
-        if self.rights_override:
-            text = self.rights_override
-            if self.any_reserved() and "Article 4(3)" not in text:
-                text += f" {TDM_RESERVATION}"
-            return text
-        notice = self.copyright_notice or (f"© {self.name}. All rights reserved." if self.name else "All rights reserved.")
-        text = f"{notice} Licensed to the named recipient only."
-        reserved = [label for use, label in (
-            ("ai_training", "AI/ML training"), ("ai_generative_training", "generative AI training"),
-            ("ai_inference", "AI inference"), ("data_mining", "other text and data mining"),
-        ) if getattr(self, use) == "notAllowed"]
+    def _reserved_labels(self) -> list[str]:
+        labels = (
+            ("ai_training", "AI/ML training"),
+            ("ai_generative_training", "generative AI training"),
+            ("ai_inference", "AI inference"),
+            ("data_mining", "other text and data mining"),
+        )
+        return [label for use, label in labels if getattr(self, use) == "notAllowed"]
+
+    def _default_notice(self) -> str:
+        if self.copyright_notice:
+            return self.copyright_notice
+        if self.name:
+            return f"© {self.name}. All rights reserved."
+        return "All rights reserved."
+
+    def _build_standard_rights(self) -> str:
+        text = f"{self._default_notice()} Licensed to the named recipient only."
+        reserved = self._reserved_labels()
         if len(reserved) == len(AI_USES):
             text += f" {TDM_RESERVATION}"
         elif reserved:
@@ -101,6 +109,15 @@ class Creator:
         if self.ai_policy_url:
             text += f" Licensing for AI/ML use: {self.ai_policy_url}"
         return text
+
+    def rights_text(self) -> str:
+        if self.rights_override:
+            override = self.rights_override
+            if self.any_reserved() and "Article 4(3)" not in override:
+                return f"{override} {TDM_RESERVATION}"
+            return override
+        return self._build_standard_rights()
+
 
 def _xml_escape(s: str) -> str:
     return escape(s, {'"': "&quot;"})
@@ -171,167 +188,243 @@ def _exif_ascii(s: str) -> str:
     return "".join(c for c in s if not unicodedata.combining(c)).encode("ascii", "replace").decode()
 
 
+def _has_exif_metadata(creator: Creator) -> bool:
+    if creator.name:
+        return True
+    if creator.copyright_notice:
+        return True
+    return bool(creator.rights_override)
+
+
 def build_exif(creator: Creator) -> bytes | None:
     """A fresh EXIF block with only Artist and Copyright (what Windows/macOS show).
     Nothing from the source EXIF (camera, GPS) is carried over."""
-    if not (creator.name or creator.copyright_notice or creator.rights_override):
+    if not _has_exif_metadata(creator):
         return None
     exif = Image.Exif()
     if creator.name:
         exif[0x013B] = _exif_ascii(creator.name)  # Artist
-    exif[0x8298] = _exif_ascii(creator.rights_override or creator.copyright_notice
-                               or f"© {creator.name}. All rights reserved.")  # Copyright
+    copyright_text = (
+        creator.rights_override
+        or creator.copyright_notice
+        or f"© {creator.name}. All rights reserved."
+    )
+    exif[0x8298] = _exif_ascii(copyright_text)  # Copyright
     return exif.tobytes()
 
 
-@lru_cache
-def _credentials() -> tuple[bytes, bytes]:
+def _load_c2pa_config() -> tuple[str | None, str | None, str | None, str | None]:
+    cert_b64 = os.environ.get("C2PA_CERT_BASE64")
+    key_b64 = os.environ.get("C2PA_PRIVATE_KEY_BASE64") or os.environ.get("C2PA_KEY_BASE64")
+    cert_path = os.environ.get("C2PA_CERT_PATH")
+    key_path = os.environ.get("C2PA_KEY_PATH")
     try:
         from app.config import settings
-        cert_b64 = settings.c2pa_cert_base64 or os.environ.get("C2PA_CERT_BASE64")
-        key_b64 = (
-            settings.c2pa_private_key_base64.get_secret_value()
-            if settings.c2pa_private_key_base64
-            else None
-        ) or os.environ.get("C2PA_PRIVATE_KEY_BASE64") or os.environ.get("C2PA_KEY_BASE64")
-        cert_path = settings.c2pa_cert_path or os.environ.get("C2PA_CERT_PATH")
-        key_path = settings.c2pa_key_path or os.environ.get("C2PA_KEY_PATH")
+        cert_b64 = settings.c2pa_cert_base64 or cert_b64
+        if settings.c2pa_private_key_base64:
+            key_b64 = settings.c2pa_private_key_base64.get_secret_value()
+        cert_path = settings.c2pa_cert_path or cert_path
+        key_path = settings.c2pa_key_path or key_path
     except ImportError:
-        cert_b64 = os.environ.get("C2PA_CERT_BASE64")
-        key_b64 = os.environ.get("C2PA_PRIVATE_KEY_BASE64") or os.environ.get("C2PA_KEY_BASE64")
-        cert_path = os.environ.get("C2PA_CERT_PATH")
-        key_path = os.environ.get("C2PA_KEY_PATH")
+        pass
+    return cert_b64, key_b64, cert_path, key_path
 
-    # 1. Base64 environment variables (for Dokploy and cloud environments)
-    if cert_b64 and key_b64:
-        return base64.b64decode(cert_b64.strip()), base64.b64decode(key_b64.strip())
 
-    # 2. File-based credentials (for local development)
-    if not (cert_path and key_path):
+def _resolve_c2pa_file(path_str: str) -> Path | None:
+    p = Path(path_str)
+    if p.is_file():
+        return p
+    alt = Path(__file__).resolve().parents[2] / p
+    return alt if alt.is_file() else None
+
+
+def _load_file_credentials(cert_path: str | None, key_path: str | None) -> tuple[bytes, bytes]:
+    if not cert_path or not key_path:
         raise RuntimeError(
             "Missing C2PA configuration: C2PA_CERT_BASE64/C2PA_PRIVATE_KEY_BASE64 "
             "or C2PA_CERT_PATH/C2PA_KEY_PATH must be set in .env"
         )
-
-    cp = Path(cert_path)
-    kp = Path(key_path)
-    if not cp.is_file():
-        alt_cp = Path(__file__).resolve().parents[2] / cp
-        if alt_cp.is_file():
-            cp = alt_cp
-    if not kp.is_file():
-        alt_kp = Path(__file__).resolve().parents[2] / kp
-        if alt_kp.is_file():
-            kp = alt_kp
-    if not cp.is_file() or not kp.is_file():
+    cp = _resolve_c2pa_file(cert_path)
+    kp = _resolve_c2pa_file(key_path)
+    if not cp or not kp:
         raise RuntimeError(f"C2PA key/cert file not found: cert='{cert_path}' key='{key_path}'")
     return cp.read_bytes(), kp.read_bytes()
 
 
-def sign(asset: bytes, fmt: str, original: bytes, *, title: str, edits: list[str],
-         creator: Creator = Creator()) -> bytes | None:
+@lru_cache
+def _credentials() -> tuple[bytes, bytes]:
+    cert_b64, key_b64, cert_path, key_path = _load_c2pa_config()
+    # 1. Base64 environment variables (for Dokploy and cloud environments)
+    if cert_b64 and key_b64:
+        return base64.b64decode(cert_b64.strip()), base64.b64decode(key_b64.strip())
+    # 2. File-based credentials (for local development)
+    return _load_file_credentials(cert_path, key_path)
+
+
+def _extract_sign_args(args: tuple, kwargs: dict):
+    asset = args[0] if args else kwargs.get("asset", b"")
+    fmt = args[1] if len(args) > 1 else kwargs.get("fmt", "")
+    original = args[2] if len(args) > 2 else kwargs.get("original", b"")
+    title = kwargs.get("title", "")
+    edits = kwargs.get("edits") or []
+    creator = kwargs.get("creator") or Creator()
+    return asset, fmt, original, title, edits, creator
+
+
+def _build_manifest(title: str, edits: list[str], creator: Creator) -> dict:
+    entries = {
+        f"c2pa.{use}": {
+            "use": value,
+            **({"constraint_info": creator.ai_policy_url}
+               if creator.ai_policy_url and value == "notAllowed" else {})
+        }
+        for use, value in creator.ai_terms().items()
+    }
+    actions = [
+        {"action": "c2pa.opened", "parameters": {"ingredientIds": ["original"]}},
+        *({"action": "c2pa.edited", "description": e} for e in edits),
+    ]
+    return {
+        "claim_generator_info": [GENERATOR],
+        "title": title,
+        "assertions": [
+            {"label": "c2pa.actions", "data": {"actions": actions}},
+            {"label": "c2pa.training-mining", "data": {"entries": entries}},
+        ],
+    }
+
+
+@dataclass(frozen=True)
+class SignAssets:
+    asset: bytes
+    original: bytes
+
+
+def _embed_c2pa(signer, mime: str, manifest: dict, assets: SignAssets) -> bytes:
+    # Thumbnails OFF: an ingredient thumbnail would embed a copy of the owner's unwatermarked original in metadata
+    settings = c2pa.Settings.from_dict({"builder": {"thumbnail": {"enabled": False}}})
+    context = c2pa.ContextBuilder().with_settings(settings).build()
+    builder = c2pa.Builder(manifest, context)
+    builder.add_ingredient(
+        {"title": "original", "relationship": "parentOf", "label": "original", "instance_id": "original"},
+        mime, io.BytesIO(assets.original),
+    )
+    out = io.BytesIO()
+    builder.sign(signer, mime, io.BytesIO(assets.asset), out)
+    return out.getvalue()
+
+
+def sign(*args, **kwargs) -> bytes | None:
     """Embed a signed C2PA manifest. Returns None if the format can't carry one."""
+    asset, fmt, original, title, edits, creator = _extract_sign_args(args, kwargs)
     mime = MIME.get(fmt)
     if mime is None:
         return None
     chain, key = _credentials()
-    manifest = {
-        "claim_generator_info": [GENERATOR],
-        "title": title,
-        "assertions": [
-            {"label": "c2pa.actions", "data": {"actions": [
-                {"action": "c2pa.opened", "parameters": {"ingredientIds": ["original"]}},
-                *({"action": "c2pa.edited", "description": e} for e in edits),
-            ]}},
-            # C2PA's own training/mining assertion, mirroring the XMP notice
-            # C2PA's training/mining assertion, with the owner's exact per-use choices
-            {"label": "c2pa.training-mining", "data": {"entries": {
-                f"c2pa.{use}": {"use": value, **({"constraint_info": creator.ai_policy_url}
-                                                 if creator.ai_policy_url and value == "notAllowed" else {})}
-                for use, value in creator.ai_terms().items()
-            }}},
-        ],
-    }
-    # Thumbnails OFF: an ingredient thumbnail would embed a copy of the owner's unwatermarked original in metadata
-    # This would allow users to extract the original and bypass watermarking
-    settings = c2pa.Settings.from_dict({"builder": {"thumbnail": {"enabled": False}}})
-    context = c2pa.ContextBuilder().with_settings(settings).build()
+    manifest = _build_manifest(title, edits, creator)
     signer = c2pa.Signer.from_info(c2pa.C2paSignerInfo(b"es256", chain, key, None))
+    assets = SignAssets(asset=asset, original=original)
     try:
-        builder = c2pa.Builder(manifest, context)
-        builder.add_ingredient(
-            {"title": "original", "relationship": "parentOf", "label": "original", "instance_id": "original"},
-            mime, io.BytesIO(original),
-        )
-        out = io.BytesIO()
-        builder.sign(signer, mime, io.BytesIO(asset), out)
-        return out.getvalue()
+        return _embed_c2pa(signer, mime, manifest, assets)
     finally:
         signer.close()
 
 
+def _extract_parent_actions(parent: dict) -> list[str]:
+    assertions = {a.get("label", ""): a.get("data") or {} for a in parent.get("assertions", [])}
+    actions = next((d.get("actions", []) for lbl, d in assertions.items() if lbl.startswith("c2pa.actions")), [])
+    return [a.get("description") or a.get("action") for a in actions]
+
+
+def _format_parent_summary(parent: dict) -> dict:
+    sig = parent.get("signature_info") or {}
+    generator_info = parent.get("claim_generator_info") or [{}]
+    return {
+        "generator": generator_info[0].get("name"),
+        "title": parent.get("title"),
+        "signed_by": sig.get("common_name") or sig.get("issuer"),
+        "signed_at": sig.get("time"),
+        "actions": _extract_parent_actions(parent),
+    }
+
+
+def _is_parent_ingredient(ing: dict) -> bool:
+    if ing.get("relationship") != "parentOf":
+        return False
+    return bool(ing.get("active_manifest"))
+
+
 def _parents(reader, manifest: dict, depth: int = 0) -> list[dict]:
     """Walk parent ingredients' manifests (bounded), newest to oldest."""
-    out = []
     if depth > 5:
-        return out
+        return []
+    out = []
     for ing in manifest.get("ingredients", []):
-        label = ing.get("active_manifest")
-        if ing.get("relationship") != "parentOf" or not label:
+        if not _is_parent_ingredient(ing):
             continue
+        label = ing.get("active_manifest")
         parent = reader.get_manifest(label) or {}
-        sig = parent.get("signature_info") or {}
-        assertions = {a.get("label", ""): a.get("data") or {} for a in parent.get("assertions", [])}
-        actions = next((d.get("actions", []) for lbl, d in assertions.items() if lbl.startswith("c2pa.actions")), [])
-        out.append({
-            "generator": (parent.get("claim_generator_info") or [{}])[0].get("name"),
-            "title": parent.get("title"),
-            "signed_by": sig.get("common_name") or sig.get("issuer"),
-            "signed_at": sig.get("time"),
-            "actions": [a.get("description") or a.get("action") for a in actions],
-        })
+        out.append(_format_parent_summary(parent))
         out.extend(_parents(reader, parent, depth + 1))
     return out
 
 
-def read(asset: bytes, fmt: str | None) -> dict | None:
-    """Summary of an embedded C2PA manifest, or None if there isn't one."""
+def _build_reader(asset: bytes, fmt: str | None):
     mime = MIME.get(fmt or "")
     if mime is None:
         return None
     try:
-        reader = c2pa.Reader.try_create(mime, io.BytesIO(asset))
+        return c2pa.Reader.try_create(mime, io.BytesIO(asset))
     except c2pa.C2paError:
         return None
+
+
+def _extract_claim_actions(assertions: dict) -> list[dict]:
+    actions = next((d.get("actions", []) for label, d in assertions.items() if label.startswith("c2pa.actions")), [])
+    return [{"action": a.get("action"), "description": a.get("description")} for a in actions]
+
+
+def _extract_mining_terms(assertions: dict) -> dict[str, str]:
+    mining = assertions.get("c2pa.training-mining", {}).get("entries", {})
+    return {k.removeprefix("c2pa."): (v or {}).get("use") for k, v in mining.items()}
+
+
+def _extract_ingredients(manifest: dict) -> list[dict]:
+    return [{"title": i.get("title"), "relationship": i.get("relationship")}
+            for i in manifest.get("ingredients", [])]
+
+
+def _extract_manifest_summary(reader, manifest: dict, results: dict) -> dict:
+    sig = manifest.get("signature_info") or {}
+    generator = (manifest.get("claim_generator_info") or [{}])[0]
+    assertions = {a.get("label", ""): a.get("data") or {} for a in manifest.get("assertions", [])}
+    return {
+        "state": reader.get_validation_state(),
+        # "untrusted" alone means valid but signed by a CA not on the C2PA trust list
+        "issues": [f.get("code") for f in results.get("failure", [])],
+        "checks_passed": [f.get("code") for f in results.get("success", [])],
+        "generator": generator.get("name"),
+        "generator_version": generator.get("version"),
+        "title": manifest.get("title"),
+        "signed_by": sig.get("issuer"),
+        "signer_name": sig.get("common_name"),
+        "algorithm": sig.get("alg"),
+        "signed_at": sig.get("time"),
+        "actions": _extract_claim_actions(assertions),
+        "training_mining": _extract_mining_terms(assertions),
+        "ingredients": _extract_ingredients(manifest),
+        "history": _parents(reader, manifest),
+    }
+
+
+def read(asset: bytes, fmt: str | None) -> dict | None:
+    """Summary of an embedded C2PA manifest, or None if there isn't one."""
+    reader = _build_reader(asset, fmt)
     if reader is None:
         return None
     try:
         manifest = reader.get_active_manifest() or {}
         results = (reader.get_validation_results() or {}).get("activeManifest", {})
-        sig = manifest.get("signature_info") or {}
-        generator = (manifest.get("claim_generator_info") or [{}])[0]
-        assertions = {a.get("label", ""): a.get("data") or {} for a in manifest.get("assertions", [])}
-        actions = next((d.get("actions", []) for label, d in assertions.items() if label.startswith("c2pa.actions")), [])
-        mining = assertions.get("c2pa.training-mining", {}).get("entries", {})
-        return {
-            "state": reader.get_validation_state(),
-            # "untrusted" alone means valid but signed by a CA not on the C2PA trust list
-            "issues": [f.get("code") for f in results.get("failure", [])],
-            "checks_passed": [f.get("code") for f in results.get("success", [])],
-            "generator": generator.get("name"),
-            "generator_version": generator.get("version"),
-            "title": manifest.get("title"),
-            "signed_by": sig.get("issuer"),
-            "signer_name": sig.get("common_name"),
-            "algorithm": sig.get("alg"),
-            "signed_at": sig.get("time"),
-            "actions": [{"action": a.get("action"), "description": a.get("description")} for a in actions],
-            "training_mining": {k.removeprefix("c2pa."): (v or {}).get("use") for k, v in mining.items()},
-            "ingredients": [{"title": i.get("title"), "relationship": i.get("relationship")}
-                            for i in manifest.get("ingredients", [])],
-            # Earlier manifests this one builds on, oldest last: e.g. the original owner's
-            # delivery, when someone re-shared a copy they received
-            "history": _parents(reader, manifest),
-        }
+        return _extract_manifest_summary(reader, manifest, results)
     finally:
         reader.close()

@@ -2,7 +2,7 @@ import asyncio
 import contextlib
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, Request, status
+from fastapi import Depends, FastAPI, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
@@ -15,6 +15,7 @@ from app.migrations import run_migrations
 from app.modules.account.router import router as account_router
 from app.modules.admin.router import router as admin_router
 from app.modules.auth.router import router as auth_router
+from app.modules.auth.tokens import active_request
 from app.modules.folders.router import router as folders_router
 from app.modules.forensics.router import router as forensics_router
 from app.modules.sharing.router import router as sharing_router
@@ -48,13 +49,32 @@ app.add_middleware(
     expose_headers=["Content-Disposition", "X-CST-Watermarked", "X-CST-Proof", "X-CST-Provenance", "Retry-After"],
 )
 
+def _propagate_renewed_session_cookie(request: Request, response: Response) -> None:
+    renewed = getattr(request.state, "renewed_session_cookie", None)
+    if renewed is None:
+        return
+    cookie_prefix = f"{renewed['key']}="
+    raw_cookies = (
+        response.headers.getlist("set-cookie")
+        if hasattr(response.headers, "getlist")
+        else [response.headers.get("set-cookie", "")]
+    )
+    if not any(h.startswith(cookie_prefix) for h in raw_cookies):
+        response.set_cookie(**renewed)
+
+
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
-    response = await call_next(request)
-    response.headers.setdefault("X-Content-Type-Options", "nosniff")
-    response.headers.setdefault("X-Frame-Options", "DENY")
-    response.headers.setdefault("Referrer-Policy", "no-referrer")
-    return response
+    token = active_request.set(request)
+    try:
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        _propagate_renewed_session_cookie(request, response)
+        return response
+    finally:
+        active_request.reset(token)
 
 app.include_router(auth_router, prefix="/auth", tags=["auth"])
 app.include_router(transfers_router, prefix="/transfers", tags=["transfers"])

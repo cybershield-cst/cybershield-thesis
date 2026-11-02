@@ -2,7 +2,8 @@ import Link from "next/link";
 
 const BADGES = [
   "Zero-Knowledge Vault",
-  "Invisible Forensic Watermarking",
+  "3-Layer Neural & DCT Watermarking",
+  "Direct S3 Streaming & Async Forensics",
   "One-Time Passcode Delivery",
   "C2PA Content Credentials",
 ];
@@ -11,17 +12,17 @@ const STEPS = [
   {
     n: "1",
     title: "Store Securely",
-    body: "Upload full-resolution RAW, JPEG, or TIFF masters to an encrypted vault where only you hold the keys.",
+    body: "Upload full-resolution RAW, JPEG, or TIFF masters directly to an encrypted vault.",
   },
   {
     n: "2",
     title: "Share with Control",
-    body: "Send protected client galleries with one-time passcodes, custom download limits, and per-image watermark toggles.",
+    body: "Send protected client galleries with one-time passcodes, custom download limits, and per-image forensic watermark toggles.",
   },
   {
     n: "3",
-    title: "Trace Leaks",
-    body: "If an unauthorized copy surfaces online, our forensic scanner recovers the recipient ID to identify the source.",
+    title: "Trace Leaks Instantly",
+    body: "Stream suspect images directly to the vault. Our async forensic engine decodes neural and DCT watermarks to uncover the exact recipient.",
   },
 ];
 
@@ -30,8 +31,8 @@ const LAYERS = [
     n: "01",
     label: "Storage",
     color: "var(--sky)",
-    title: "Split-Secret Encryption",
-    body: "Assets are encrypted with unique keys at rest so even a cloud storage breach reveals zero decipherable files.",
+    title: "Direct S3 & Split-Secret Vault",
+    body: "Presigned direct S3 streaming eliminates gateway memory limits. Assets are sealed with per-file keys, protecting storage at rest against unauthorized access.",
   },
   {
     n: "02",
@@ -44,8 +45,8 @@ const LAYERS = [
     n: "03",
     label: "Forensics",
     color: "var(--green)",
-    title: "Dual-Cascade Watermarks",
-    body: "Invisible recipient marks survive compression, cropping, and automated watermark removal tools.",
+    title: "3-Layer Defense-in-Depth",
+    body: "Combines an optional Adobe TrustMark AI neural watermark with coarse and fine DCT domain blocks. Recovery attempts cover cropping and JPEG recompression; severe edits, including diffusion removal and inpainting, may prevent tracing.",
   },
   {
     n: "04",

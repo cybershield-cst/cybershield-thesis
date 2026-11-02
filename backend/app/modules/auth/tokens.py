@@ -1,10 +1,13 @@
 """JWT issuing/checking and the current-user dependency used by other modules."""
+import contextvars
 import secrets
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import UUID
 
 import jwt
-from fastapi import Cookie, Depends, Header, HTTPException, status
+from fastapi import Cookie, Depends, Header, HTTPException, Request, Response, status
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -16,6 +19,9 @@ ALGORITHM = "HS256"
 MFA_PENDING_TTL = timedelta(minutes=5)
 SESSION_TTL = timedelta(hours=1)
 SESSION_COOKIE = "cst_session"
+active_request: contextvars.ContextVar[Request | None] = contextvars.ContextVar(
+    "active_request", default=None
+)
 
 
 def _secret() -> str:
@@ -37,7 +43,6 @@ def issue(user_id: UUID, kind: str, ttl: timedelta, jti: str | None = None) -> t
     return jwt.encode(claims, _secret(), algorithm=ALGORITHM), jti
 
 
-
 def decode(token: str, kind: str) -> dict:
     try:
         claims = jwt.decode(token, _secret(), algorithms=[ALGORITHM])
@@ -49,33 +54,81 @@ def decode(token: str, kind: str) -> dict:
     return claims
 
 
-def current_user(
-    cst_session: str | None = Cookie(default=None),
-    authorization: str | None = Header(default=None),
-    db: Session = Depends(get_db),
-) -> dict:
-    token = cst_session
-    if not token and authorization and authorization.startswith("Bearer "):
-        token = authorization.removeprefix("Bearer ")
-    if not token:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Not authenticated")
+def _extract_token(session_cookie: str | None, auth_header: str | None) -> str | None:
+    if session_cookie:
+        return session_cookie
+    if auth_header and auth_header.startswith("Bearer "):
+        return auth_header.removeprefix("Bearer ")
+    return None
 
+
+def _validate_session_claim(token: str) -> dict:
     claims = decode(token, "session")
-    # A session lives exactly as long as its unwrapped key in RAM. After a restart,
-    # logout or expiry the JWT alone is not enough, so there is no half-signed-in
-    # state where files list but cannot be opened. This also makes logout and restarts
-    # revoke sessions server-side, not just by deleting the cookie.
     if keystore.get(claims["jti"]) is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Session ended, sign in again")
+    return claims
+
+
+def _load_user_account(db: Session, user_id: Any) -> Mapping:
     row = db.execute(
         text("SELECT user_id, email, is_admin, suspended_by_admin FROM users WHERE user_id = :id"),
-        {"id": claims["sub"]},
+        {"id": user_id},
     ).mappings().first()
 
     if not row:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "User no longer exists")
     if row["suspended_by_admin"]:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Account suspended by administrator")
+    return row
+
+
+def _renew_session_if_expiring(
+    response: Response | None,
+    claims: dict,
+    cst_session: str | None,
+) -> None:
+    min_ttl = SESSION_TTL.total_seconds() / 2
+    renew_ttl = SESSION_TTL.total_seconds()
+    keystore.touch_if_expiring(
+        claims["jti"],
+        min_ttl=min_ttl,
+        renew_ttl=renew_ttl,
+        owner=claims["sub"],
+    )
+    if not cst_session:
+        return
+    exp = claims.get("exp", 0)
+    now = datetime.now(UTC).timestamp()
+    if (exp - now) < min_ttl:
+        new_token, _ = issue(UUID(claims["sub"]), "session", SESSION_TTL, jti=claims["jti"])
+        cookie_params = {
+            "key": SESSION_COOKIE,
+            "value": new_token,
+            "max_age": int(renew_ttl),
+            "httponly": True,
+            "secure": settings.cookie_secure,
+            "samesite": "lax",
+        }
+        if response is not None:
+            response.set_cookie(**cookie_params)
+        req = active_request.get(None)
+        if req is not None and hasattr(req, "state"):
+            req.state.renewed_session_cookie = cookie_params
+
+
+def current_user(
+    cst_session: str | None = Cookie(default=None),
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+    response: Response = None,
+) -> dict:
+    token = _extract_token(cst_session, authorization)
+    if not token:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Not authenticated")
+
+    claims = _validate_session_claim(token)
+    _renew_session_if_expiring(response, claims, cst_session)
+    row = _load_user_account(db, claims["sub"])
     return {
         "user_id": row["user_id"],
         "email": row["email"],
@@ -98,16 +151,12 @@ def optional_user(
     authorization: str | None = Header(default=None),
     db: Session = Depends(get_db),
 ) -> dict | None:
-    token = cst_session
-    if not token and authorization and authorization.startswith("Bearer "):
-        token = authorization.removeprefix("Bearer ")
+    token = _extract_token(cst_session, authorization)
     if not token:
         return None
 
     try:
-        claims = decode(token, "session")
-        if keystore.get(claims["jti"]) is None:
-            return None
+        claims = _validate_session_claim(token)
         row = db.execute(
             text("SELECT user_id, email FROM users WHERE user_id = :id"),
             {"id": claims["sub"]},

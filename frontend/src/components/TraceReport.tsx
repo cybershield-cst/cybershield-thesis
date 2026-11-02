@@ -74,7 +74,7 @@ function Header({ r, title }: { r: Trace; title: string }) {
   return (
     <header className="report-head">
       <div>
-        <div className="report-kicker">CyberShield · {title}</div>
+        <div className="report-kicker">CyberShield · Forensic Audit &amp; Verification · {title}</div>
         <h1>{headerTitle}</h1>
       </div>
       <div className="report-id">
@@ -107,9 +107,9 @@ function SimpleReport({ r, privacy }: { r: Trace; privacy: ReportPrivacy }) {
   const verdict = isVault
     ? `This file visually matches your vault original “${r.file_name}” via geometric feature alignment (unwatermarked original).`
     : r.found
-    ? `This file is a copy delivered${recipient ? ` to ${recipient}` : " to a specific recipient"} on ${fmt(r.downloaded_at)}` +
+      ? `This file is a copy delivered${recipient ? ` to ${recipient}` : " to a specific recipient"} on ${fmt(r.downloaded_at)}` +
       ` (${r.mode === "proof" ? "proof" : "original"}${fileName ? ` of “${fileName}”` : ""}).` + reshareText(r)
-    : verdictText(r);
+      : verdictText(r);
 
   return (
     <>
@@ -120,19 +120,19 @@ function SimpleReport({ r, privacy }: { r: Trace; privacy: ReportPrivacy }) {
       <Rows rows={[
         ...(isVault
           ? [
-              ["Matched file", r.file_name],
-              ["Source", "Direct vault original (unwatermarked)"],
-              ["Changes detected", alterations(r)],
-            ] as [string, React.ReactNode][]
+            ["Matched file", r.file_name],
+            ["Source", "Direct vault original (unwatermarked)"],
+            ["Changes detected", alterations(r)],
+          ] as [string, React.ReactNode][]
           : r.found
-          ? [
+            ? [
               ["Recipient", recipient ?? "Identified; withheld in this summary"],
               ...(fileName ? [["Original file", fileName]] : []),
               ["Delivered", `${fmt(r.downloaded_at)} as ${r.mode === "proof" ? "a proof (reduced size, visibly marked)" : "the full original"}`],
               ["Changes made to the copy", alterations(r)],
               ...(a.tier4_deep_recovery ? [["Detection method", "Deep Semantic Neural Layer (survived AI inpainting)"]] : []),
             ] as [string, React.ReactNode][]
-          : [
+            : [
               ["Result", r.reason],
             ] as [string, React.ReactNode][]),
         ["File examined", `${privacy.report_show_file_name ? `${a.file_name} · ` : ""}${r.file.format} · ${r.file.width} × ${r.file.height} px · ${formatBytes(r.file.bytes)}`],
@@ -146,8 +146,8 @@ function SimpleReport({ r, privacy }: { r: Trace; privacy: ReportPrivacy }) {
           ? isVault
             ? "This image was matched against an unwatermarked reference in your vault via geometric feature alignment."
             : a.tier4_deep_recovery
-            ? "Every copy shared through CyberShield carries an invisible identifier unique to its recipient. The identifier recovered from this file matches the delivery above in the sender's records, having successfully survived generative AI inpainting."
-            : "Every copy shared through CyberShield carries an invisible identifier unique to its recipient. The identifier recovered from this file matches the delivery above in the sender's records."
+              ? "Every copy shared through CyberShield carries an invisible identifier unique to its recipient. The identifier recovered from this file matches the delivery above in the sender's records, having successfully survived generative AI inpainting."
+              : "Every copy shared through CyberShield carries an invisible identifier unique to its recipient. The identifier recovered from this file matches the delivery above in the sender's records."
           : "Every copy shared through CyberShield carries an invisible identifier unique to its recipient. None matching this account's deliveries was found in this file."}{" "}
         A full forensic report with technical details is available from the sender on request. The fingerprint above
         identifies the exact file examined.
@@ -211,10 +211,10 @@ function FullReport({ r }: { r: Trace }) {
             ["Share ID", <code key="s">{r.share_id}</code>],
             ...(r.redistribution
               ? [
-                  ["Re-shared by (custody chain)", r.redistribution.via.join(" → ")],
-                  ["Mark read from this file", <code key="l">{r.redistribution.leaked_mark_id}</code>],
-                  ["Leaked copy delivered", fmt(r.redistribution.leaked_delivered_at)],
-                ] as [string, React.ReactNode][]
+                ["Re-shared by (custody chain)", r.redistribution.via.join(" → ")],
+                ["Mark read from this file", <code key="l">{r.redistribution.leaked_mark_id}</code>],
+                ["Leaked copy delivered", fmt(r.redistribution.leaked_delivered_at)],
+              ] as [string, React.ReactNode][]
               : []),
             ["Read method", a.tier4_deep_recovery ? (a.tier4_deep_recovery.tier ?? "Tier 4: Deep Semantic Decoder (Adobe TrustMark, survived AI inpainting)") : reg.matched ? "Non-blind: geometric registration against the original, then decoding" : "Blind: decoded directly (with resize resynchronisation if needed)"],
             ["Watermark layer decoded", a.tier4_deep_recovery ? "Deep Semantic Neural Layer (BCH_SUPER ECC Valid, ≤8 bit-flips corrected)" : reg.matched ? reg.layer : "fine or coarse (direct)"],
@@ -238,13 +238,13 @@ function FullReport({ r }: { r: Trace }) {
             ["Outcome", reg.error ? "Error during registration" : reg.matched ? "Aligned and decoded" : "No original matched"],
             ...(t
               ? ([
-                  ["Matching feature points (RANSAC inliers)", reg.inliers],
-                  ["Scale (copy px per original px)", t.leak_scale ?? "—"],
-                  ["Rotation", `${t.rotation_deg}°`],
-                  ["Mirrored", t.mirrored ? "Yes" : "No"],
-                  ["Perspective distortion", t.perspective ? "Yes" : "No"],
-                  ["Area of original present", `${Math.round(t.area_covered * 100)}%`],
-                ] as [string, React.ReactNode][])
+                ["Matching feature points (RANSAC inliers)", reg.inliers ?? 0],
+                ["Scale (copy px per original px)", t.leak_scale ?? "—"],
+                ["Rotation angle", `${t.rotation_deg}°`],
+                ["Mirrored", t.mirrored ? "Yes" : "No"],
+                ["Perspective distortion", t.perspective ? "Yes" : "No"],
+                ["Area of original present", `${Math.round(t.area_covered * 100)}%`],
+              ] as [string, React.ReactNode][])
               : []),
           ]} />
         </>

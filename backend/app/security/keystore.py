@@ -62,6 +62,20 @@ def touch(jti: str, ttl_seconds: float, owner: str | None = None) -> bool:
     return bool(results and results[0])
 
 
+def touch_if_expiring(
+    jti: str, min_ttl: float = 1800, renew_ttl: float = 3600, owner: str | None = None
+) -> bool:
+    """Sliding expiration: extend Redis TTL if remaining lifetime drops below min_ttl."""
+    if not _redis:
+        return False
+    current_ttl = _redis.ttl(f"session:{jti}")
+    if current_ttl is None or current_ttl <= 0:
+        return False
+    if current_ttl < min_ttl:
+        return touch(jti, renew_ttl, owner=owner)
+    return True
+
+
 def get(jti: str) -> bytes | None:
     if not _redis:
         return None

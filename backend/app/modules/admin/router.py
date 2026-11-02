@@ -26,11 +26,8 @@ class UpdateStatusPayload(BaseModel):
     is_active: bool
 
 
-@router.get("/metrics")
-def get_metrics(db: Session = Depends(get_db)):
-    """Returns aggregated platform metrics for the admin dashboard."""
-    # 1. User metrics
-    user_stats = db.execute(text("""
+def _fetch_user_metrics(db: Session) -> dict:
+    row = db.execute(text("""
         SELECT
             COUNT(*) AS total,
             COUNT(*) FILTER (WHERE deactivated_at IS NULL) AS active,
@@ -40,9 +37,11 @@ def get_metrics(db: Session = Depends(get_db)):
             COUNT(*) FILTER (WHERE created_at >= (CURRENT_TIMESTAMP - INTERVAL '7 days')) AS new_7d
         FROM users;
     """)).mappings().first()
+    return dict(row) if row else {}
 
-    # 2. Storage / File metrics
-    storage_stats = db.execute(text("""
+
+def _fetch_storage_metrics(db: Session) -> dict:
+    row = db.execute(text("""
         SELECT
             COUNT(*) AS total_files,
             COALESCE(SUM(file_size_bytes), 0) AS total_bytes,
@@ -51,8 +50,10 @@ def get_metrics(db: Session = Depends(get_db)):
             COUNT(*) FILTER (WHERE watermark_enabled = TRUE) AS watermarked_files
         FROM transfer_packages;
     """)).mappings().first()
+    return dict(row) if row else {}
 
-    # 3. Sharing & Delivery metrics
+
+def _fetch_sharing_metrics(db: Session) -> dict:
     sharing_stats = db.execute(text("""
         SELECT
             COUNT(*) AS total_shares,
@@ -66,18 +67,25 @@ def get_metrics(db: Session = Depends(get_db)):
         FROM share_items;
     """)).mappings().first()
 
-    # 4. Forensic & Watermark metrics
-    forensic_stats = db.execute(text("""
+    return {
+        **(dict(sharing_stats) if sharing_stats else {}),
+        "total_downloads": download_stats["total_downloads"] if download_stats else 0,
+    }
+
+
+def _fetch_forensic_metrics(db: Session) -> dict:
+    row = db.execute(text("""
         SELECT
             (SELECT COUNT(*) FROM watermark_log) AS total_watermarks,
             (SELECT COUNT(*) FROM trace_reports) AS total_traces,
             (SELECT COUNT(*) FROM trace_reports WHERE found = TRUE) AS leaks_identified;
     """)).mappings().first()
+    return dict(row) if row else {}
 
-    # 5. 7-Day Timeline Metrics for charts
-    timeline_rows = []
+
+def _fetch_timeline_metrics(db: Session) -> list[dict]:
     try:
-        timeline_rows = db.execute(text("""
+        rows = db.execute(text("""
             WITH days AS (
                 SELECT generate_series(
                     CURRENT_DATE - INTERVAL '6 days',
@@ -108,18 +116,7 @@ def get_metrics(db: Session = Depends(get_db)):
             LEFT JOIN shares s ON s.day = d.day
             ORDER BY d.day ASC;
         """)).mappings().fetchall()
-    except Exception:
-        timeline_rows = []
-
-    return {
-        "users": dict(user_stats) if user_stats else {},
-        "storage": dict(storage_stats) if storage_stats else {},
-        "sharing": {
-            **(dict(sharing_stats) if sharing_stats else {}),
-            "total_downloads": download_stats["total_downloads"] if download_stats else 0,
-        },
-        "forensics": dict(forensic_stats) if forensic_stats else {},
-        "timeline": [
+        return [
             {
                 "date": str(r["date"]),
                 "label": str(r["label"]),
@@ -127,8 +124,21 @@ def get_metrics(db: Session = Depends(get_db)):
                 "bytes": int(r["bytes"]),
                 "shares": int(r["shares"]),
             }
-            for r in timeline_rows
-        ],
+            for r in rows
+        ]
+    except Exception:
+        return []
+
+
+@router.get("/metrics")
+def get_metrics(db: Session = Depends(get_db)):
+    """Returns aggregated platform metrics for the admin dashboard."""
+    return {
+        "users": _fetch_user_metrics(db),
+        "storage": _fetch_storage_metrics(db),
+        "sharing": _fetch_sharing_metrics(db),
+        "forensics": _fetch_forensic_metrics(db),
+        "timeline": _fetch_timeline_metrics(db),
         "timestamp": datetime.now(UTC).isoformat(),
     }
 
@@ -211,6 +221,63 @@ def update_user_role(
     return {"status": "ok", "user_id": user_id, "is_admin": payload.is_admin}
 
 
+def _validate_status_target(user_id: str, is_active: bool, admin: dict) -> None:
+    if str(user_id) == str(admin.get("user_id")) and not is_active:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot suspend your own account.",
+        )
+
+
+def _require_user_exists(db: Session, user_id: str) -> None:
+    user_row = db.execute(
+        text("SELECT user_id FROM users WHERE user_id = :user_id;"),
+        {"user_id": user_id},
+    ).fetchone()
+    if not user_row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
+
+
+def _revoke_user_sessions(user_id: str, error_prefix: str) -> None:
+    try:
+        keystore.end_sessions(str(user_id))
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"{error_prefix}: {exc}",
+        ) from exc
+
+
+def _suspend_user(db: Session, user_id: str) -> None:
+    _require_user_exists(db, user_id)
+    db.execute(
+        text("""
+            UPDATE users
+            SET deactivated_at = COALESCE(deactivated_at, :deactivated_at),
+                suspended_by_admin = TRUE
+            WHERE user_id = :user_id;
+        """),
+        {"deactivated_at": datetime.now(UTC), "user_id": user_id},
+    )
+    db.commit()
+    _revoke_user_sessions(user_id, "User suspended, but session revocation failed")
+
+
+def _reactivate_user(db: Session, user_id: str) -> None:
+    _require_user_exists(db, user_id)
+    _revoke_user_sessions(user_id, "Failed to invalidate existing sessions before reactivation")
+    db.execute(
+        text("""
+            UPDATE users
+            SET deactivated_at = NULL,
+                suspended_by_admin = FALSE
+            WHERE user_id = :user_id;
+        """),
+        {"user_id": user_id},
+    )
+    db.commit()
+
+
 @router.post("/users/{user_id}/status")
 def update_user_status(
     user_id: str,
@@ -219,136 +286,100 @@ def update_user_status(
     db: Session = Depends(get_db),
 ):
     """Suspends or reactivates a user account."""
-    if str(user_id) == str(admin.get("user_id")) and not payload.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Cannot suspend your own account.",
-        )
+    _validate_status_target(user_id, payload.is_active, admin)
 
     with keystore.mfa_guard(str(user_id)):
-        if not payload.is_active:
-            user_row = db.execute(
-                text("SELECT user_id, deactivated_at, suspended_by_admin FROM users WHERE user_id = :user_id;"),
-                {"user_id": user_id},
-            ).fetchone()
-            if not user_row:
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
-
-            # 1. Suspending: update and commit database first, preserving existing deactivated_at
-            db.execute(
-                text("""
-                    UPDATE users
-                    SET deactivated_at = COALESCE(deactivated_at, :deactivated_at),
-                        suspended_by_admin = TRUE
-                    WHERE user_id = :user_id;
-                """),
-                {"deactivated_at": datetime.now(UTC), "user_id": user_id},
-            )
-            db.commit()
-
-            # 2. Revoke active sessions; do not undo committed suspension if revocation fails
-            try:
-                keystore.end_sessions(str(user_id))
-            except Exception as exc:
-                raise HTTPException(
-                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    detail=f"User suspended, but session revocation failed: {exc}",
-                ) from exc
+        if payload.is_active:
+            _reactivate_user(db, user_id)
         else:
-            # 1. Reactivating: check user exists
-            user_row = db.execute(
-                text("SELECT user_id, suspended_by_admin FROM users WHERE user_id = :user_id;"),
-                {"user_id": user_id},
-            ).fetchone()
-            if not user_row:
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
-
-            # 2. Revoke old sessions before clearing suspension flag; leave suspended if revocation fails
-            try:
-                keystore.end_sessions(str(user_id))
-            except Exception as exc:
-                raise HTTPException(
-                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    detail=f"Failed to invalidate existing sessions before reactivation: {exc}",
-                ) from exc
-
-            # 3. Clear suspension flag and commit
-            db.execute(
-                text("""
-                    UPDATE users
-                    SET deactivated_at = NULL,
-                        suspended_by_admin = FALSE
-                    WHERE user_id = :user_id;
-                """),
-                {"user_id": user_id},
-            )
-            db.commit()
+            _suspend_user(db, user_id)
 
     return {"status": "ok", "user_id": user_id, "is_active": payload.is_active}
+
+
+def _check_database_health(db: Session) -> dict:
+    t0 = time.perf_counter()
+    db.execute(text("SELECT 1;"))
+    latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+    return {"status": "connected", "latency_ms": latency_ms}
+
+
+def _check_storage_health() -> tuple[bool, dict]:
+    try:
+        t0 = time.perf_counter()
+        minio_client.bucket_exists(bucket_name=settings.vault_bucket)
+        latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+        return True, {"status": "connected", "latency_ms": latency_ms}
+    except Exception:
+        return False, {"status": "unreachable", "latency_ms": 0.0}
+
+
+def _read_single_queue_count(conn, queue_name: str) -> int:
+    try:
+        ch = conn.channel()
+        res = ch.queue_declare(queue=queue_name, passive=True)
+        count = int(res.method.message_count)
+        ch.close()
+        return count
+    except Exception:
+        return 0
+
+
+def _inspect_queue_counts(conn) -> tuple[dict[str, int], int]:
+    stats: dict[str, int] = {}
+    total_pending = 0
+    for job in ("ingest", "delivery", "prepare", "forensics"):
+        count = _read_single_queue_count(conn, f"cst.{job}")
+        stats[job] = count
+        total_pending += count
+    return stats, total_pending
+
+
+def _safe_close_queue_conn(conn) -> None:
+    if conn:
+        try:
+            conn.close()
+        except Exception:
+            pass  # nosec B110
+
+
+def _check_queue_health() -> tuple[bool, dict]:
+    conn = None
+    try:
+        t0 = time.perf_counter()
+        conn = queue_connect()
+        stats, total_pending = _inspect_queue_counts(conn)
+        latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+        return True, {
+            "status": "connected",
+            "latency_ms": latency_ms,
+            "pending_jobs": total_pending,
+            "queues": {**stats, "total_pending": total_pending},
+        }
+    except Exception:
+        return False, {
+            "status": "unreachable",
+            "latency_ms": 0.0,
+            "pending_jobs": 0,
+            "queues": {"ingest": 0, "delivery": 0, "prepare": 0, "forensics": 0, "total_pending": 0},
+        }
+    finally:
+        _safe_close_queue_conn(conn)
 
 
 @router.get("/system")
 def get_system_health(db: Session = Depends(get_db)):
     """Tests connection latency and status for Core Microservices including RabbitMQ."""
-    # 1. Database check
-    t0 = time.perf_counter()
-    db.execute(text("SELECT 1;"))
-    db_latency_ms = round((time.perf_counter() - t0) * 1000, 2)
-
-    # 2. Storage / RustFS check
-    storage_ok = False
-    storage_latency_ms = 0.0
-    try:
-        t0 = time.perf_counter()
-        minio_client.bucket_exists(bucket_name=settings.vault_bucket)
-        storage_latency_ms = round((time.perf_counter() - t0) * 1000, 2)
-        storage_ok = True
-    except Exception:
-        storage_ok = False
-
-    # 3. RabbitMQ Queue Telemetry
-    queue_ok = False
-    queue_latency_ms = 0.0
-    queue_stats = {"ingest": 0, "delivery": 0, "prepare": 0, "forensics": 0, "total_pending": 0}
-    conn = None
-    try:
-        t0 = time.perf_counter()
-        conn = queue_connect()
-        total_pending = 0
-        for job in ("ingest", "delivery", "prepare", "forensics"):
-            try:
-                ch = conn.channel()
-                res = ch.queue_declare(queue=f"cst.{job}", passive=True)
-                cnt = res.method.message_count
-                queue_stats[job] = cnt
-                total_pending += cnt
-                ch.close()
-            except Exception:
-                queue_stats[job] = 0
-        queue_stats["total_pending"] = total_pending
-        queue_latency_ms = round((time.perf_counter() - t0) * 1000, 2)
-        queue_ok = True
-    except Exception:
-        queue_ok = False
-    finally:
-        if conn:
-            try:
-                conn.close()
-            except Exception:
-                pass
+    db_health = _check_database_health(db)
+    storage_ok, storage_health = _check_storage_health()
+    queue_ok, queue_health = _check_queue_health()
 
     overall_status = "healthy" if (storage_ok and queue_ok) else "degraded"
 
     return {
         "status": overall_status,
-        "database": {"status": "connected", "latency_ms": db_latency_ms},
-        "storage": {"status": "connected" if storage_ok else "unreachable", "latency_ms": storage_latency_ms},
-        "queue": {
-            "status": "connected" if queue_ok else "unreachable",
-            "latency_ms": queue_latency_ms,
-            "pending_jobs": queue_stats["total_pending"],
-            "queues": queue_stats,
-        },
+        "database": db_health,
+        "storage": storage_health,
+        "queue": queue_health,
         "timestamp": datetime.now(UTC).isoformat(),
     }
-

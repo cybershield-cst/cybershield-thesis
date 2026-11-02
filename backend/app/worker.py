@@ -161,7 +161,6 @@ def _persist_forensics_terminal_recovery(
         storage.write_vault_object(
             f"forensics-results/{job_id}.json",
             json.dumps(data, default=str).encode("utf-8"),
-            "application/json",
         )
         return True
     except Exception as e:

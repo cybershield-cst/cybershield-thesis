@@ -164,7 +164,7 @@ def test_forensics_terminal_write_failure_at_max_attempts_recovers_to_vault(monk
 
     vault_writes = {}
     deleted_objects = []
-    monkeypatch.setattr(worker.storage, "write_vault_object", lambda k, d, ct: vault_writes.setdefault(k, d))
+    monkeypatch.setattr(worker.storage, "write_vault_object", lambda k, d, metadata=None: vault_writes.setdefault(k, d))
     monkeypatch.setattr(worker.storage, "delete_vault_object", lambda k: deleted_objects.append(k))
 
     worker._terminal_write_attempts["test-job-recovery"] = worker.MAX_ATTEMPTS - 1
@@ -189,9 +189,16 @@ def test_forensics_terminal_write_failure_at_max_attempts_recovers_to_vault(monk
     assert "stg-rec" in deleted_objects
     assert "test-job-recovery" not in worker._terminal_write_attempts
 
-    # queue.get_job_status can retrieve it
-    monkeypatch.setattr(worker.storage, "read_vault_object", lambda k: vault_writes.get(k))
-    monkeypatch.setattr(queue, "_redis", MagicMock(get=MagicMock(return_value=None)))
+    # queue.get_job_status can retrieve it even when Redis returns stale PROCESSING
+    monkeypatch.setattr(worker.storage, "read_vault_object_if_exists", lambda k: vault_writes.get(k))
+    stale_blob = json.dumps({"status": "PROCESSING", "job_id": "test-job-recovery"}).encode("utf-8")
+    monkeypatch.setattr(queue, "_redis", MagicMock(get=MagicMock(return_value=stale_blob)))
     info = queue.get_job_status("test-job-recovery")
     assert info is not None
     assert info["status"] == "COMPLETED"
+
+    # Also works when Redis key is missing
+    monkeypatch.setattr(queue, "_redis", MagicMock(get=MagicMock(return_value=None)))
+    info_none = queue.get_job_status("test-job-recovery")
+    assert info_none is not None
+    assert info_none["status"] == "COMPLETED"

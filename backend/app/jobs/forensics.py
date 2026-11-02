@@ -14,6 +14,7 @@ import hashlib
 import logging
 import time
 import uuid
+from dataclasses import dataclass
 from uuid import UUID
 
 import numpy as np
@@ -31,6 +32,39 @@ MAX_TRACE_BYTES = 50 * 1024 * 1024
 MAX_CANDIDATES = 40
 REGISTRATION_BUDGET_S = 60
 NOT_FOUND = "No readable watermark: not one of your deliveries, or too little of the image remains"
+HEX_CHARS = frozenset("0123456789abcdefABCDEF")
+
+
+@dataclass(slots=True)
+class TraceRequest:
+    user_id: UUID
+    user_email: str
+    filename: str
+    sizes: list[tuple[int, int]]
+    candidates: list[dict]
+    staging_key: str
+
+
+@dataclass(slots=True)
+class LoadedImage:
+    data: bytes
+    img: Image.Image
+    fmt: str
+
+
+@dataclass(slots=True)
+class TraceOutcome:
+    row: dict | None
+    mark: bytes | None
+    registration: dict
+    deep_recovery: dict | None
+
+
+@dataclass(slots=True)
+class SiftDecodeContext:
+    leak_obj: registration.Leak
+    H: np.ndarray
+    orig_size: tuple[int, int]
 
 
 def _rgb(image) -> np.ndarray:
@@ -54,6 +88,7 @@ def _original_rgb(c: dict) -> np.ndarray | None:
     except Exception:
         return None
 
+
 def _mark_row(db, mark_hex: str) -> dict | None:
     row = db.execute(
         text("SELECT mark_id, sender_id, parent_mark_id, recipient_email, share_id, package_id, file_name, mode, "
@@ -72,34 +107,32 @@ def _jsonable(v):
     return v.isoformat() if hasattr(v, "isoformat") else str(v) if isinstance(v, UUID) else v
 
 
-def _lookup(db, mark: bytes | str, user_id: UUID) -> dict | None:
-    """The tracing account's delivery this leak descends from, or None.
+def _resolve_prefix_mark(db, mark_prefix: str, user_id: UUID) -> str | None:
+    """Resolve a 5-character TrustMark prefix to its unique mark_id."""
+    if any(c not in HEX_CHARS for c in mark_prefix):
+        return None
+    prefix = mark_prefix.lower()
+    sender_ids = db.execute(
+        text("SELECT mark_id FROM watermark_log WHERE mark_id LIKE :p || '%' AND sender_id = :uid "
+             "ORDER BY created_at DESC LIMIT 2"),
+        {"p": prefix, "uid": user_id},
+    ).scalars().all()
+    return sender_ids[0] if len(sender_ids) == 1 else None
 
-    Usually the leaked mark is one of the user's own deliveries. If it belongs to a
-    later re-share (A -> B -> C ...), the custody chain leads back to the user's own
-    delivery, and `redistribution` names the accounts that re-shared it, but not their
-    recipients (other accounts' clients' personal data)."""
+
+def _lookup(db, mark: bytes | str, user_id: UUID) -> dict | None:
+    """The tracing account's delivery this leak descends from, or None."""
     mark_hex = mark if isinstance(mark, str) else mark.hex()
     if len(mark_hex) == 5:
-        # Validate that the 5-character prefix is strictly hexadecimal
-        # Reject invalid prefixes to prevent SQL LIKE wildcard characters (%, _) from broadening results
-        if not all(c in "0123456789abcdefABCDEF" for c in mark_hex):
+        mark_hex = _resolve_prefix_mark(db, mark_hex, user_id)
+        if not mark_hex:
             return None
-        mark_hex = mark_hex.lower()
-        # Prefix lookup in watermark_log for 5-char BCH_SUPER TrustMark text mode:
-        # Fetch at most two matches scoped to the current sender; return None unless exactly one match is found.
-        sender_ids = db.execute(
-            text("SELECT mark_id FROM watermark_log WHERE mark_id LIKE :p || '%' AND sender_id = :uid ORDER BY created_at DESC LIMIT 2"),
-            {"p": mark_hex, "uid": user_id},
-        ).scalars().all()
-        if len(sender_ids) != 1:
-            return None
-        mark_hex = sender_ids[0]
-    rows = custody.chain(lambda m: _mark_row(db, m), mark_hex)
 
+    rows = custody.chain(lambda m: _mark_row(db, m), mark_hex)
     k = custody.upstream_index(rows, user_id)
     if k is None:
         return None
+
     own = rows[k]
     out = {key: _jsonable(own[key]) for key in
            ("mark_id", "recipient_email", "share_id", "package_id", "file_name", "mode", "downloaded_at")}
@@ -113,6 +146,65 @@ def _lookup(db, mark: bytes | str, user_id: UUID) -> dict | None:
     return out
 
 
+def _screen_candidates(leak: registration.Leak, candidates: list[dict], deadline: float) -> tuple[list[tuple[int, dict]], int]:
+    scored: list[tuple[int, dict]] = []
+    checked = 0
+    for c in candidates:
+        if time.monotonic() > deadline:
+            break
+        checked += 1
+        orig = _original_rgb(c)
+        if orig is None:
+            continue
+        score = leak.screen(orig)
+        if score >= registration.MIN_INLIERS_SCREEN:
+            scored.append((score, c))
+    scored.sort(key=lambda s: s[0], reverse=True)
+    return scored, checked
+
+
+def _probe_sizes(db, leak: registration.Leak, reg_meta: dict, user_id: UUID):
+    H = reg_meta["H"]
+    orig_size = reg_meta["original_size"]
+    sizes = [tuple(map(int, s.split("x"))) for s in (reg_meta["candidate"].get("sizes") or [])] or [orig_size]
+    for size in sizes:
+        mark, layer = leak.read(H, orig_size, size, server_secret_a())
+        if mark is None:
+            continue
+        row = _lookup(db, mark, user_id)
+        if row:
+            return mark, layer, row
+    return None, None, None
+
+
+def _align_candidate(leak: registration.Leak, c: dict, leak_shape: tuple[int, int]) -> dict | None:
+    orig = _original_rgb(c)
+    if orig is None:
+        return None
+    H, inliers = leak.register(orig)
+    if H is None:
+        return None
+    orig_size = (orig.shape[1], orig.shape[0])
+    return {
+        "candidate": c,
+        "inliers": inliers,
+        "H": H,
+        "original_size": orig_size,
+        "transform": registration.describe(H, leak_shape, orig_size),
+    }
+
+
+def _update_best_visual(current: dict | None, candidate_meta: dict) -> dict:
+    if current is None or candidate_meta["inliers"] > current["inliers"]:
+        return candidate_meta
+    return current
+
+
+def _evaluate_candidate(db, leak: registration.Leak, aligned: dict, user_id: UUID):
+    mark, layer, row = _probe_sizes(db, leak, aligned, user_id)
+    return (mark, layer, row) if row else None
+
+
 def _register(db, leak_rgb: np.ndarray, user_id: UUID, candidates: list[dict]) -> dict:
     started = time.monotonic()
     result = {"attempted": True, "candidates_checked": 0, "matched": False}
@@ -120,77 +212,42 @@ def _register(db, leak_rgb: np.ndarray, user_id: UUID, candidates: list[dict]) -
         return result
 
     leak = registration.Leak(leak_rgb)
-    scored = []
-    for c in candidates:
-        if time.monotonic() - started > REGISTRATION_BUDGET_S / 2:
-            break
-        orig = _original_rgb(c)
-        result["candidates_checked"] += 1
-        if orig is None:
-            continue
-        score = leak.screen(orig)
-        if score >= registration.MIN_INLIERS_SCREEN:
-            scored.append((score, c))
-    scored.sort(key=lambda s: s[0], reverse=True)
+    scored, checked = _screen_candidates(leak, candidates, started + (REGISTRATION_BUDGET_S / 2))
+    result["candidates_checked"] = checked
 
     best_visual = None
-    for _, c in scored[: registration.TOP_CANDIDATES]:
-        if time.monotonic() - started > REGISTRATION_BUDGET_S:
-            break
-        orig = _original_rgb(c)
-        if orig is None:
-            continue
-        H, inliers = leak.register(orig)
-        if H is None:
-            continue
-        original_size = (orig.shape[1], orig.shape[0])
-        if best_visual is None or inliers > best_visual["inliers"]:
-            best_visual = {
-                "candidate": c,
-                "inliers": inliers,
-                "H": H,
-                "original_size": original_size,
-                "transform": registration.describe(H, (leak_rgb.shape[1], leak_rgb.shape[0]), original_size),
-            }
+    overall_deadline = started + REGISTRATION_BUDGET_S
+    leak_shape = (leak_rgb.shape[1], leak_rgb.shape[0])
 
-        sizes = [tuple(map(int, s.split("x"))) for s in (c["sizes"] or [])] or [original_size]
-        for size in sizes:
-            mark, layer = leak.read(H, original_size, size, server_secret_a())
-            if mark is None:
-                continue
-            row = _lookup(db, mark, user_id)
-            if row:
-                result.update({
-                    "matched": True, "mark": mark, "row": row, "layer": layer, "inliers": inliers,
-                    "transform": registration.describe(H, (leak_rgb.shape[1], leak_rgb.shape[0]), original_size),
-                    "_H": H,
-                    "original_size": original_size,
-                    "candidate": c,
-                })
-                return result
+    for _, c in scored[: registration.TOP_CANDIDATES]:
+        if time.monotonic() > overall_deadline:
+            break
+        aligned = _align_candidate(leak, c, leak_shape)
+        if not aligned:
+            continue
+
+        best_visual = _update_best_visual(best_visual, aligned)
+        match = _evaluate_candidate(db, leak, aligned, user_id)
+        if match:
+            mark, layer, row = match
+            result.update({
+                "matched": True, "mark": mark, "row": row, "layer": layer,
+                "inliers": aligned["inliers"], "transform": aligned["transform"],
+                "_H": aligned["H"], "original_size": aligned["original_size"], "candidate": c,
+            })
+            return result
 
     if best_visual and best_visual["inliers"] >= registration.MIN_INLIERS:
         result.update({
-            "matched": True,
-            "visual_only": True,
-            "inliers": best_visual["inliers"],
-            "transform": best_visual["transform"],
-            "_H": best_visual["H"],
-            "original_size": best_visual["original_size"],
+            "matched": True, "visual_only": True,
+            "inliers": best_visual["inliers"], "transform": best_visual["transform"],
+            "_H": best_visual["H"], "original_size": best_visual["original_size"],
             "candidate": best_visual["candidate"],
         })
-        return result
     return result
 
 
-def run(payload: dict) -> dict:
-    user_id = UUID(payload["user_id"])
-    candidates = payload.get("candidates", [])[:MAX_CANDIDATES]
-    filename = payload.get("filename", "unknown")
-    sizes = [(w, h) for w, h in payload.get("sizes", [])]
-
-    # The leak, staged in the vault bucket by the API (deleted after analysis)
-    staging_key = payload["staging_key"]
+def _load_staged_image(staging_key: str) -> LoadedImage:
     sz = vault_object_size(staging_key)
     if sz is None:
         raise ValueError(f"Staged file {staging_key} not found")
@@ -202,109 +259,180 @@ def run(payload: dict) -> dict:
         delete_vault_object(staging_key)
         raise ValueError(f"Staged file exceeds {MAX_TRACE_BYTES} bytes")
     img = watermark.load(data)
-    fmt = img.format
+    return LoadedImage(data=data, img=img, fmt=img.format)
 
-    with SessionLocal() as db:
-        mark = watermark.extract(img, server_secret_a(), sizes=sizes)
-        row = _lookup(db, mark, user_id) if mark is not None else None
-        reg = {"attempted": False}
 
-        deep_recovery = None
-        if not row:
-            try:
-                reg = _register(db, _rgb(img), user_id, candidates)
-            except Exception:
-                log.exception("Registration failed")
-                reg = {"attempted": True, "matched": False, "error": True}
-            if reg.get("matched") and not reg.get("visual_only"):
-                mark = reg.pop("mark")
-                row = reg.pop("row")
+def _try_deep_blind(db, img: Image.Image, user_id: UUID):
+    try:
+        deep_mark, is_valid_ecc = watermark.extract_deep(img)
+        if not is_valid_ecc or deep_mark is None:
+            return None, None, None
+        deep_row = _lookup(db, deep_mark, user_id)
+        if not deep_row:
+            return None, None, None
+        full_hex = deep_row["mark_id"]
+        mark = bytes.fromhex(full_hex) if isinstance(full_hex, str) else full_hex
+        recovery = {
+            "tier": "Tier 4: Adobe TrustMark Deep Decoder (Blind)",
+            "mark_id": str(full_hex),
+            "ecc_valid": True,
+        }
+        return deep_row, mark, recovery
+    except Exception:
+        log.exception("Tier 4 deep blind extraction error")
+        return None, None, None
 
-        # Tier 4 Escalation: Deep Semantic Neural Decoder (Adobe TrustMark)
-        # Recovers 64-bit watermark if generative AI inpainting or diffusion collapsed the classical lattice
-        if not row:
-            try:
-                # 1. Blind extraction on raw leak image
-                deep_mark, is_valid_ecc = watermark.extract_deep(img)
-                if is_valid_ecc and deep_mark is not None:
-                    deep_row = _lookup(db, deep_mark, user_id)
-                    if deep_row:
-                        full_hex = deep_row["mark_id"]
-                        mark = bytes.fromhex(full_hex) if isinstance(full_hex, str) else full_hex
-                        row = deep_row
-                        deep_recovery = {
-                            "tier": "Tier 4: Adobe TrustMark Deep Decoder (Blind)",
-                            "mark_id": str(full_hex),
-                            "ecc_valid": True,
-                        }
-            except Exception:
-                log.exception("Tier 4 deep blind extraction error")
 
-        # 2. Geometric SIFT Pre-Alignment for TrustMark
-        # If blind extraction failed because the leak was cropped, rotated, perspective-warped or rescaled,
-        # unwarp the full-color canvas back to original delivery geometry using SIFT homography H before decoding.
-        if not row and isinstance(reg, dict) and reg.get("matched"):
-            H = reg.get("_H")
-            cand = reg.get("candidate")
-            if H is not None and cand:
-                try:
-                    orig_size = reg.get("original_size")
-                    if orig_size is None:
-                        orig_rgb = _original_rgb(cand)
-                        orig_size = (orig_rgb.shape[1], orig_rgb.shape[0]) if orig_rgb is not None else None
-                    if orig_size:
-                        cand_sizes = [tuple(map(int, s.split("x"))) for s in (cand.get("sizes") or [])] or [orig_size]
-                        leak_obj = registration.Leak(_rgb(img))
-                        for target_size in cand_sizes:
-                            unwarped_rgb = leak_obj.unwarp_rgb(H, orig_size, target_size)
-                            unwarped_pil = Image.fromarray(unwarped_rgb)
-                            deep_mark, is_valid_ecc = watermark.extract_deep(unwarped_pil)
-                            if is_valid_ecc and deep_mark is not None:
-                                deep_row = _lookup(db, deep_mark, user_id)
-                                if deep_row:
-                                    full_hex = deep_row["mark_id"]
-                                    mark = bytes.fromhex(full_hex) if isinstance(full_hex, str) else full_hex
-                                    row = deep_row
-                                    deep_recovery = {
-                                        "tier": "Tier 4: Adobe TrustMark Deep Decoder (SIFT-Aligned)",
-                                        "mark_id": str(full_hex),
-                                        "ecc_valid": True,
-                                    }
-                                    reg.pop("visual_only", None)
-                                    break
-                except Exception:
-                    log.exception("Tier 4 SIFT-aligned deep extraction error")
+def _decode_target_size(ctx: SiftDecodeContext, target_size: tuple[int, int], db, user_id: UUID):
+    try:
+        unwarped_rgb = ctx.leak_obj.unwarp_rgb(ctx.H, ctx.orig_size, target_size)
+        deep_mark, is_valid = watermark.extract_deep(Image.fromarray(unwarped_rgb))
+        if not is_valid or deep_mark is None:
+            return None, None
+        deep_row = _lookup(db, deep_mark, user_id)
+        return deep_row, deep_mark
+    except Exception:
+        log.exception("Tier 4 target size decoding error")
+        return None, None
 
-    matched_cand = None
-    if row and candidates:
-        matched_cand = next((c for c in candidates if str(c.get("package_id")) == str(row.get("package_id"))), None)
-    elif isinstance(reg, dict) and reg.get("visual_only"):
-        matched_cand = reg.get("candidate")
 
-    if isinstance(reg, dict):
-        reg.pop("_H", None)
-        reg.pop("candidate", None)
-        reg.pop("original_size", None)
+def _resolve_candidate_orig_size(reg: dict, cand: dict) -> tuple[int, int] | None:
+    orig_size = reg.get("original_size")
+    if orig_size:
+        return orig_size
+    orig_rgb = _original_rgb(cand)
+    return (orig_rgb.shape[1], orig_rgb.shape[0]) if orig_rgb is not None else None
 
-    details = {
+
+def _candidate_target_sizes(cand: dict, orig_size: tuple[int, int]) -> list[tuple[int, int]]:
+    raw_sizes = cand.get("sizes") or []
+    return [tuple(map(int, s.split("x"))) for s in raw_sizes] or [orig_size]
+
+
+def _try_deep_sift(db, img: Image.Image, reg: dict, user_id: UUID):
+    H = reg.get("_H")
+    cand = reg.get("candidate")
+    if H is None or not cand:
+        return None, None, None
+
+    orig_size = _resolve_candidate_orig_size(reg, cand)
+    if not orig_size:
+        return None, None, None
+
+    ctx = SiftDecodeContext(leak_obj=registration.Leak(_rgb(img)), H=H, orig_size=orig_size)
+    cand_sizes = _candidate_target_sizes(cand, orig_size)
+
+    for target_size in cand_sizes:
+        deep_row, deep_mark = _decode_target_size(ctx, target_size, db, user_id)
+        if deep_row:
+            full_hex = deep_row["mark_id"]
+            mark = bytes.fromhex(full_hex) if isinstance(full_hex, str) else full_hex
+            recovery = {
+                "tier": "Tier 4: Adobe TrustMark Deep Decoder (SIFT-Aligned)",
+                "mark_id": str(full_hex),
+                "ecc_valid": True,
+            }
+            reg.pop("visual_only", None)
+            return deep_row, mark, recovery
+    return None, None, None
+
+
+def _execute_deep_recovery(db, img: Image.Image, reg: dict, user_id: UUID):
+    deep_row, deep_mark, recovery = _try_deep_blind(db, img, user_id)
+    if deep_row:
+        return deep_row, deep_mark, recovery
+    if reg.get("matched"):
+        return _try_deep_sift(db, img, reg, user_id)
+    return None, None, None
+
+
+def _try_registration(db, img: Image.Image, req: TraceRequest):
+    try:
+        reg = _register(db, _rgb(img), req.user_id, req.candidates)
+    except Exception:
+        log.exception("Registration failed")
+        reg = {"attempted": True, "matched": False, "error": True}
+
+    if reg.get("matched") and not reg.get("visual_only"):
+        mark = reg.pop("mark", None)
+        row = reg.pop("row", None)
+        return row, mark, reg
+    return None, None, reg
+
+
+def _run_trace_pipeline(db, img: Image.Image, req: TraceRequest) -> TraceOutcome:
+    mark = watermark.extract(img, server_secret_a(), sizes=req.sizes)
+    row = _lookup(db, mark, req.user_id) if mark is not None else None
+    reg = {"attempted": False}
+    deep_recovery = None
+
+    if not row:
+        row, mark, reg = _try_registration(db, img, req)
+
+    if not row:
+        d_row, d_mark, d_rec = _execute_deep_recovery(db, img, reg, req.user_id)
+        if d_row:
+            row, mark, deep_recovery = d_row, d_mark, d_rec
+
+    return TraceOutcome(row=row, mark=mark, registration=reg, deep_recovery=deep_recovery)
+
+
+def _build_trace_report(req: TraceRequest, loaded: LoadedImage, outcome: TraceOutcome) -> dict:
+    clean_reg = dict(outcome.registration)
+    clean_reg.pop("_H", None)
+    clean_reg.pop("candidate", None)
+    clean_reg.pop("original_size", None)
+
+    return {
         "analysis": {
             "report_id": str(uuid.uuid4()),
             "analysed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "analysed_by": payload["user_email"],
-            "file_name": filename[:255],
-            "sha256": hashlib.sha256(data).hexdigest(),
-            "resync_sizes_checked": len(sizes),
-            "tier4_deep_recovery": deep_recovery,
+            "analysed_by": req.user_email,
+            "file_name": req.filename[:255],
+            "sha256": hashlib.sha256(loaded.data).hexdigest(),
+            "resync_sizes_checked": len(req.sizes),
+            "tier4_deep_recovery": outcome.deep_recovery,
         },
-        "file": {"format": fmt, "width": img.width, "height": img.height, "bytes": len(data)},
-        "exif": metadata.read_exif(img),
-        "xmp": metadata.read_xmp(img),
-        "provenance": provenance.read(data, fmt),
-        "registration": reg,
+        "file": {"format": loaded.fmt, "width": loaded.img.width, "height": loaded.img.height, "bytes": len(loaded.data)},
+        "exif": metadata.read_exif(loaded.img),
+        "xmp": metadata.read_xmp(loaded.img),
+        "provenance": provenance.read(loaded.data, loaded.fmt),
+        "registration": clean_reg,
     }
 
-    if not row:
-        if reg.get("visual_only") and matched_cand:
+
+def _parse_trace_request(payload: dict) -> TraceRequest:
+    return TraceRequest(
+        user_id=UUID(payload["user_id"]),
+        user_email=payload["user_email"],
+        filename=payload.get("filename", "unknown"),
+        sizes=[(w, h) for w, h in payload.get("sizes", [])],
+        candidates=payload.get("candidates", [])[:MAX_CANDIDATES],
+        staging_key=payload["staging_key"],
+    )
+
+
+def _find_matched_candidate(outcome: TraceOutcome, candidates: list[dict]) -> dict | None:
+    if outcome.row and candidates:
+        pkg_id = str(outcome.row.get("package_id"))
+        return next((c for c in candidates if str(c.get("package_id")) == pkg_id), None)
+    if outcome.registration.get("visual_only"):
+        return outcome.registration.get("candidate")
+    return None
+
+
+def run(payload: dict) -> dict:
+    req = _parse_trace_request(payload)
+    loaded = _load_staged_image(req.staging_key)
+
+    with SessionLocal() as db:
+        outcome = _run_trace_pipeline(db, loaded.img, req)
+
+    matched_cand = _find_matched_candidate(outcome, req.candidates)
+    details = _build_trace_report(req, loaded, outcome)
+
+    if not outcome.row:
+        if outcome.registration.get("visual_only") and matched_cand:
             return {
                 "found": True,
                 "visual_only": True,
@@ -318,6 +446,5 @@ def run(payload: dict) -> dict:
                 **details,
             }
         return {"found": False, "reason": NOT_FOUND, **details}
-    # row["mark_id"] is the user's own delivery; for a re-share it differs from the
-    # mark read from the file (row["redistribution"]["leaked_mark_id"])
-    return {"found": True, **row, **details}
+
+    return {"found": True, **outcome.row, **details}

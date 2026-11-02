@@ -17,6 +17,7 @@ import logging
 import threading
 import time
 import uuid
+from dataclasses import dataclass
 from uuid import UUID
 
 from cryptography.exceptions import InvalidTag
@@ -43,6 +44,33 @@ router = APIRouter()
 log = logging.getLogger("cst.forensics")
 
 MAX_CANDIDATES = 100  # originals the worker may register the leak against
+
+
+class TraceUploadInput:
+    def __init__(
+        self,
+        file: UploadFile | None = File(None),
+        staging_key: str | None = Form(None),
+        filename: str | None = Form(None),
+    ):
+        self.file = file
+        self.staging_key = staging_key
+        self.filename = filename
+
+
+@dataclass(frozen=True)
+class ReportRecordData:
+    report_id: UUID
+    title: str | None
+    trace_data: dict
+
+
+def current_forensics_context(
+    user: dict = Depends(current_user),
+    private_key: bytes = Depends(current_private_key),
+    db: Session = Depends(get_db),
+) -> tuple[dict, bytes, Session]:
+    return user, private_key, db
 
 
 def _validate_staging_key(staging_key: str, expected_user_id: UUID | str) -> None:
@@ -105,42 +133,43 @@ def get_trace_job_status(job_id: str, user: dict = Depends(current_user)):
     return info
 
 
-@router.post("/trace")
-def trace(
-    response: Response,
-    file: UploadFile | None = File(None),
-    staging_key: str | None = Form(None),
-    filename: str | None = Form(None),
-    async_run: bool = Query(False),
-    user: dict = Depends(current_user),
-    private_key: bytes = Depends(current_private_key),
-    db: Session = Depends(get_db),
-):
-    actual_staging_key = None
-    file_name = filename or ""
+def _handle_provided_staging_key(staging_key: str, user_id: UUID | str) -> str:
+    _validate_staging_key(staging_key, user_id)
+    sz = vault_object_size(staging_key)
+    if sz is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Staged file not found")
+    if sz > MAX_TRACE_BYTES:
+        delete_vault_object(staging_key)
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "File too large")
+    return staging_key
 
+
+def _stage_uploaded_file(file: UploadFile, user_id: UUID | str) -> str:
+    data = file.file.read(MAX_TRACE_BYTES + 1)
+    if len(data) > MAX_TRACE_BYTES:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "File too large")
+    key = f"forensics-staging/{user_id}/{uuid.uuid4()}"
+    write_vault_object(key, data)
+    return key
+
+
+def _resolve_staged_suspect(
+    user_id: UUID | str,
+    file: UploadFile | None,
+    staging_key: str | None,
+    filename: str | None,
+) -> tuple[str, str]:
     if staging_key:
-        _validate_staging_key(staging_key, user["user_id"])
-        sz = vault_object_size(staging_key)
-        if sz is None:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "Staged file not found")
-        if sz > MAX_TRACE_BYTES:
-            delete_vault_object(staging_key)
-            raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "File too large")
-        actual_staging_key = staging_key
-    elif file is not None:
-        data = file.file.read(MAX_TRACE_BYTES + 1)
-        if len(data) > MAX_TRACE_BYTES:
-            raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "File too large")
-        actual_staging_key = f"forensics-staging/{user['user_id']}/{uuid.uuid4()}"
-        write_vault_object(actual_staging_key, data)
-        file_name = file_name or file.filename or ""
-    else:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Either 'file' or 'staging_key' must be provided")
+        return _handle_provided_staging_key(staging_key, user_id), filename or ""
+    if file is not None:
+        key = _stage_uploaded_file(file, user_id)
+        name = filename or file.filename or ""
+        return key, name
+    raise HTTPException(status.HTTP_400_BAD_REQUEST, "Either 'file' or 'staging_key' must be provided")
 
-    # Sizes this sender delivered, and those of later re-shares descending from their
-    # deliveries (custody chain): lets extraction undo a resize (e.g. a social media upload)
-    sizes = db.execute(
+
+def _get_delivered_sizes(db: Session, user_id: UUID | str) -> list[list[int]]:
+    rows = db.execute(
         text(
             "WITH RECURSIVE tree AS ("
             "  SELECT mark_id, width, height FROM watermark_log WHERE sender_id = :uid "
@@ -148,31 +177,40 @@ def trace(
             "  JOIN tree t ON w.parent_mark_id = t.mark_id"
             ") SELECT DISTINCT width, height FROM tree WHERE width IS NOT NULL LIMIT 500"
         ),
-        {"uid": user["user_id"]},
+        {"uid": user_id},
     ).all()
+    return [[w, h] for w, h in rows]
 
-    payload = {
-        "staging_key": actual_staging_key,
+
+def _build_forensics_payload(
+    db: Session,
+    user: dict,
+    private_key: bytes,
+    target: tuple[str, str],
+) -> dict:
+    staging_key, filename = target
+    sizes = _get_delivered_sizes(db, user["user_id"])
+    return {
+        "staging_key": staging_key,
         "user_id": str(user["user_id"]),
         "user_email": user["email"],
-        # Only the per-file keys of the originals it may compare against; the owner's
-        # private key never leaves this process
         "candidates": _candidates(db, user, private_key),
-        "filename": file_name[:255],
-        "sizes": [[w, h] for w, h in sizes],
+        "filename": filename[:255],
+        "sizes": sizes,
     }
 
-    if async_run:
-        try:
-            job_id = enqueue_forensics(payload)
-        except Exception:
-            delete_vault_object(actual_staging_key)
-            raise
-        response.status_code = status.HTTP_202_ACCEPTED
-        return {"job_id": job_id, "status": "QUEUED"}
 
-    # Heavy extraction and OpenCV feature matching run in the worker (jobs/forensics.py).
-    # The leak is staged briefly in the vault bucket and deleted right after analysis.
+def _dispatch_async_trace(payload: dict, staging_key: str, response: Response) -> dict:
+    try:
+        job_id = enqueue_forensics(payload)
+    except Exception:
+        delete_vault_object(staging_key)
+        raise
+    response.status_code = status.HTTP_202_ACCEPTED
+    return {"job_id": job_id, "status": "QUEUED"}
+
+
+def _execute_sync_trace(payload: dict, staging_key: str) -> dict:
     result = None
     try:
         result = run_forensics(payload)
@@ -180,18 +218,40 @@ def trace(
         log.exception("Forensics job failed: %s", e)
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Tracing is unavailable right now, try again") from e
     finally:
-        delete_vault_object(actual_staging_key)
+        delete_vault_object(staging_key)
 
     if not isinstance(result, dict) or "error" in result:
-        log.error("Forensics job failed: %s", result.get("error") if isinstance(result, dict) else "no response")
+        err = result.get("error") if isinstance(result, dict) else "no response"
+        log.error("Forensics job failed: %s", err)
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Tracing is unavailable right now, try again")
+    return jsonable_encoder(result)
 
-    # All parsing of the uploaded file (image decode, EXIF/XMP, C2PA) happened in the
-    # worker. The API never decodes it: this process holds every signed-in user's
-    # unlocked key, so attacker-supplied image data must not reach a decoder here.
-    result = jsonable_encoder(result)
 
-    # Held briefly so the owner can choose to save it; only saved reports persist
+@router.post("/trace")
+def trace(
+    response: Response,
+    upload: TraceUploadInput = Depends(),
+    async_run: bool = Query(False),
+    ctx: tuple[dict, bytes, Session] = Depends(current_forensics_context),
+):
+    user, private_key, db = ctx
+    staging_target = _resolve_staged_suspect(
+        user["user_id"], upload.file, upload.staging_key, upload.filename,
+    )
+    staging_key, _ = staging_target
+    try:
+        payload = _build_forensics_payload(db, user, private_key, staging_target)
+    except Exception:
+        try:
+            delete_vault_object(staging_key)
+        except Exception:
+            pass
+        raise
+
+    if async_run:
+        return _dispatch_async_trace(payload, staging_key, response)
+
+    result = _execute_sync_trace(payload, staging_key)
     _remember(user["user_id"], result)
     return result
 
@@ -223,6 +283,52 @@ def _report_key(owner_id, report_id) -> str:
     return f"reports/{owner_id}/{report_id}.json.enc"
 
 
+def _get_recent_trace(user_id: UUID | str, report_id: UUID) -> dict:
+    with _recent_lock:
+        entry = _recent.get((str(user_id), str(report_id)))
+    if entry is None or entry[0] < time.monotonic():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "This trace has expired; run it again to save it")
+    return entry[1]
+
+
+def _update_existing_report(db: Session, user_id: UUID | str, report_id: UUID, title: str | None) -> bool:
+    existing = db.execute(
+        text("SELECT owner_id FROM trace_reports WHERE report_id = :id"), {"id": report_id},
+    ).first()
+    if not existing:
+        return False
+    if str(existing[0]) != str(user_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Report not found")
+    db.execute(text("UPDATE trace_reports SET title = :t WHERE report_id = :id"), {"t": title, "id": report_id})
+    db.commit()
+    return True
+
+
+def _insert_trace_report(
+    db: Session,
+    user_id: UUID | str,
+    data: ReportRecordData,
+) -> None:
+    public_key = db.execute(text("SELECT public_key FROM users WHERE user_id = :u"), {"u": user_id}).scalar()
+    aad = report_aad(data.report_id)
+    dek = new_dek()
+    key = _report_key(user_id, data.report_id)
+    write_vault_object(key, encrypt(dek, json.dumps(data.trace_data).encode(), aad=aad))
+    sealed = seal(bytes(public_key), dek, aad=aad)
+    db.execute(
+        text(
+            "INSERT INTO trace_reports (report_id, owner_id, title, file_name, sha256, found, recipient_email, "
+            "  analysed_at, storage_key, sealed_dek) "
+            "VALUES (:id, :uid, :title, :file, :sha, :found, :recipient, :at, :key, :sealed)"
+        ),
+        {"id": data.report_id, "uid": user_id, "title": data.title, "file": data.trace_data["analysis"]["file_name"],
+         "sha": data.trace_data["analysis"]["sha256"], "found": data.trace_data["found"],
+         "recipient": data.trace_data.get("recipient_email"),
+         "at": data.trace_data["analysis"]["analysed_at"], "key": key, "sealed": sealed},
+    )
+    db.commit()
+
+
 @router.post("/reports", status_code=status.HTTP_201_CREATED)
 def save_report(body: SaveReport, user: dict = Depends(current_user), db: Session = Depends(get_db)):
     """Persist a trace result to the vault bucket, encrypted like a stored file.
@@ -231,40 +337,13 @@ def save_report(body: SaveReport, user: dict = Depends(current_user), db: Sessio
     copy of that trace, so a saved report can't be forged. Its DEK is sealed to the
     owner's public key, so only the owner's signed-in session can open it again.
     """
-    with _recent_lock:
-        entry = _recent.get((str(user["user_id"]), str(body.report_id)))
-    if entry is None or entry[0] < time.monotonic():
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "This trace has expired; run it again to save it")
-    r = entry[1]
+    trace_data = _get_recent_trace(user["user_id"], body.report_id)
     title = (body.title or "").strip() or None
-
-    existing = db.execute(
-        text("SELECT owner_id FROM trace_reports WHERE report_id = :id"), {"id": body.report_id},
-    ).first()
-    if existing:
-        if str(existing[0]) != str(user["user_id"]):
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "Report not found")
-        db.execute(text("UPDATE trace_reports SET title = :t WHERE report_id = :id"), {"t": title, "id": body.report_id})
-        db.commit()
+    if _update_existing_report(db, user["user_id"], body.report_id, title):
         return {"report_id": body.report_id, "saved": True}
 
-    public_key = db.execute(text("SELECT public_key FROM users WHERE user_id = :u"), {"u": user["user_id"]}).scalar()
-    aad = report_aad(body.report_id)
-    dek = new_dek()
-    key = _report_key(user["user_id"], body.report_id)
-    write_vault_object(key, encrypt(dek, json.dumps(r).encode(), aad=aad))
-    sealed = seal(bytes(public_key), dek, aad=aad)
-    db.execute(
-        text(
-            "INSERT INTO trace_reports (report_id, owner_id, title, file_name, sha256, found, recipient_email, "
-            "  analysed_at, storage_key, sealed_dek) "
-            "VALUES (:id, :uid, :title, :file, :sha, :found, :recipient, :at, :key, :sealed)"
-        ),
-        {"id": body.report_id, "uid": user["user_id"], "title": title, "file": r["analysis"]["file_name"],
-         "sha": r["analysis"]["sha256"], "found": r["found"], "recipient": r.get("recipient_email"),
-         "at": r["analysis"]["analysed_at"], "key": key, "sealed": sealed},
-    )
-    db.commit()
+    record_data = ReportRecordData(report_id=body.report_id, title=title, trace_data=trace_data)
+    _insert_trace_report(db, user["user_id"], record_data)
     return {"report_id": body.report_id, "saved": True}
 
 

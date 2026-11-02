@@ -1,9 +1,12 @@
 "use client";
 
+import React from "react";
 import { formatBytes } from "@/lib/api";
 import { describeChanges, viaText, type Trace } from "./TracePanel";
 
 export type ReportVariant = "simple" | "full";
+
+export type TraceFound = Extract<Trace, { found: true }>;
 
 /** What the shareable (simple) report reveals; set on the Profile page. */
 export type ReportPrivacy = {
@@ -35,25 +38,43 @@ function Rows({ rows }: { rows: [string, React.ReactNode][] }) {
 
 /** " It was then re-shared by …; this file comes from one of those later deliveries." */
 function reshareText(r: Trace): string {
-  return r.found && r.redistribution
-    ? ` That delivery was then ${viaText(r.redistribution)}; this file comes from one of those later deliveries (${fmt(r.redistribution.leaked_delivered_at)}).`
-    : "";
+  if (!r.found || !r.redistribution) {
+    return "";
+  }
+  return ` That delivery was then ${viaText(r.redistribution)}; this file comes from one of those later deliveries (${fmt(r.redistribution.leaked_delivered_at)}).`;
+}
+
+function isVaultMatch(r: Trace): boolean {
+  if (!r.found) return false;
+  return Boolean(r.visual_only || r.mode === "vault_original");
 }
 
 function verdictText(r: Trace) {
   if (!r.found) {
     return "No CyberShield forensic watermark belonging to this account was found in this file.";
   }
-  if (r.visual_only || r.mode === "vault_original") {
+  if (isVaultMatch(r)) {
     return `This file visually matches your vault original “${r.file_name}” via geometric feature alignment (unwatermarked original).`;
   }
   return `This file is a copy delivered to ${r.recipient_email} on ${fmt(r.downloaded_at)} (${r.mode === "proof" ? "proof" : "original"} of “${r.file_name}”).${reshareText(r)}`;
 }
 
+function hasMatchedTransform(r: Trace): boolean {
+  return Boolean(r.found && r.registration.matched && r.registration.transform);
+}
+
 function alterations(r: Trace): string {
-  if (r.found && r.registration.matched && r.registration.transform) return describeChanges(r.registration.transform).join("; ");
-  if (r.found) return "None that affect the watermark (read directly; re-saving, compression or resizing is possible)";
+  if (hasMatchedTransform(r)) {
+    return describeChanges(r.registration.transform!).join("; ");
+  }
+  if (r.found) {
+    return "None that affect the watermark (read directly; re-saving, compression or resizing is possible)";
+  }
   return "—";
+}
+
+function hasRestrictedMining(provenance: Trace["provenance"]): boolean {
+  return Boolean(provenance && Object.values(provenance.training_mining).includes("notAllowed"));
 }
 
 function rightsSummary(r: Trace): string {
@@ -61,16 +82,24 @@ function rightsSummary(r: Trace): string {
   const x = r.xmp.fields;
   if (x.Creator) parts.push(`Creator: ${x.Creator}`);
   if (x.Rights) parts.push(x.Rights);
-  const c2paNo = r.provenance && Object.values(r.provenance.training_mining).includes("notAllowed");
-  if (!parts.length && !r.xmp.ai_opt_out && !c2paNo) return "No rights or AI opt-out information remains in this file (it may have been stripped).";
-  if (r.xmp.ai_opt_out || c2paNo) parts.push("AI training / text-and-data-mining rights reserved.");
+
+  const reserved = Boolean(r.xmp.ai_opt_out || hasRestrictedMining(r.provenance));
+  if (parts.length === 0 && !reserved) {
+    return "No rights or AI opt-out information remains in this file (it may have been stripped).";
+  }
+  if (reserved) {
+    parts.push("AI training / text-and-data-mining rights reserved.");
+  }
   return parts.join(" ");
 }
 
 function Header({ r, title }: { r: Trace; title: string }) {
-  const headerTitle = r.found
-    ? (r.visual_only || r.mode === "vault_original" ? "Matched vault original" : "Leak traced to recipient")
-    : "No match found";
+  const headerTitle = !r.found
+    ? "No match found"
+    : isVaultMatch(r)
+    ? "Matched vault original"
+    : "Leak traced to recipient";
+
   return (
     <header className="report-head">
       <div>
@@ -94,22 +123,64 @@ function Footer({ r }: { r: Trace }) {
   );
 }
 
-/** One page: the conclusion and the facts someone acting on it needs, minus
- *  whatever the owner chose not to share (Profile → Shareable trace report). */
+function resolveRecipientDisplay(r: Trace, privacy: ReportPrivacy): string | null {
+  if (!r.found || isVaultMatch(r)) return null;
+  if (privacy.report_recipient === "full") return r.recipient_email;
+  if (privacy.report_recipient === "masked") return maskEmail(r.recipient_email);
+  return null;
+}
+
+function buildSimpleVerdict(r: Trace, recipient: string | null, fileName: string | null): string {
+  if (r.found && isVaultMatch(r)) {
+    return `This file visually matches your vault original “${r.file_name}” via geometric feature alignment (unwatermarked original).`;
+  }
+  if (r.found) {
+    const toText = recipient ? ` to ${recipient}` : " to a specific recipient";
+    const fileText = fileName ? ` of “${fileName}”` : "";
+    return `This file is a copy delivered${toText} on ${fmt(r.downloaded_at)} (${r.mode === "proof" ? "proof" : "original"}${fileText}).${reshareText(r)}`;
+  }
+  return verdictText(r);
+}
+
+function buildSimpleKeyFacts(r: Trace, recipient: string | null, fileName: string | null): [string, React.ReactNode][] {
+  if (r.found && isVaultMatch(r)) {
+    return [
+      ["Matched file", r.file_name],
+      ["Source", "Direct vault original (unwatermarked)"],
+      ["Changes detected", alterations(r)],
+    ];
+  }
+  if (r.found) {
+    const modeLabel = r.mode === "proof" ? "a proof (reduced size, visibly marked)" : "the full original";
+    return [
+      ["Recipient", recipient ?? "Identified; withheld in this summary"],
+      ...(fileName ? [["Original file", fileName]] as [string, React.ReactNode][] : []),
+      ["Delivered", `${fmt(r.downloaded_at)} as ${modeLabel}`],
+      ["Changes made to the copy", alterations(r)],
+      ...(r.analysis.tier4_deep_recovery ? [["Detection method", "Deep Semantic Neural Layer (survived AI inpainting)"]] as [string, React.ReactNode][] : []),
+    ];
+  }
+  return [["Result", r.reason]];
+}
+
 function SimpleReport({ r, privacy }: { r: Trace; privacy: ReportPrivacy }) {
   const a = r.analysis;
-  const isVault = r.found && (r.visual_only || r.mode === "vault_original");
-  const recipient = r.found && !isVault
-    ? privacy.report_recipient === "full" ? r.recipient_email
-      : privacy.report_recipient === "masked" ? maskEmail(r.recipient_email) : null
-    : null;
+  const isVault = isVaultMatch(r);
+  const recipient = resolveRecipientDisplay(r, privacy);
   const fileName = r.found && privacy.report_show_file_name ? r.file_name : null;
-  const verdict = isVault
-    ? `This file visually matches your vault original “${r.file_name}” via geometric feature alignment (unwatermarked original).`
-    : r.found
-      ? `This file is a copy delivered${recipient ? ` to ${recipient}` : " to a specific recipient"} on ${fmt(r.downloaded_at)}` +
-      ` (${r.mode === "proof" ? "proof" : "original"}${fileName ? ` of “${fileName}”` : ""}).` + reshareText(r)
-      : verdictText(r);
+  const verdict = buildSimpleVerdict(r, recipient, fileName);
+  const keyFacts = buildSimpleKeyFacts(r, recipient, fileName);
+
+  const fileExamined = `${privacy.report_show_file_name ? `${a.file_name} · ` : ""}${r.file.format} · ${r.file.width} × ${r.file.height} px · ${formatBytes(r.file.bytes)}`;
+  const checkedAt = privacy.report_show_analyst ? `${a.analysed_by} · ${fmt(a.analysed_at)}` : fmt(a.analysed_at);
+
+  const summaryParagraph = !r.found
+    ? "Every copy shared through CyberShield carries an invisible identifier unique to its recipient. None matching this account's deliveries was found in this file."
+    : isVault
+    ? "This image was matched against an unwatermarked reference in your vault via geometric feature alignment."
+    : a.tier4_deep_recovery
+    ? "Every copy shared through CyberShield carries an invisible identifier unique to its recipient. The identifier recovered from this file matches the delivery above in the sender's records, having successfully survived generative AI inpainting."
+    : "Every copy shared through CyberShield carries an invisible identifier unique to its recipient. The identifier recovered from this file matches the delivery above in the sender's records.";
 
   return (
     <>
@@ -118,37 +189,15 @@ function SimpleReport({ r, privacy }: { r: Trace; privacy: ReportPrivacy }) {
 
       <h2>Key facts</h2>
       <Rows rows={[
-        ...(isVault
-          ? [
-            ["Matched file", r.file_name],
-            ["Source", "Direct vault original (unwatermarked)"],
-            ["Changes detected", alterations(r)],
-          ] as [string, React.ReactNode][]
-          : r.found
-            ? [
-              ["Recipient", recipient ?? "Identified; withheld in this summary"],
-              ...(fileName ? [["Original file", fileName]] : []),
-              ["Delivered", `${fmt(r.downloaded_at)} as ${r.mode === "proof" ? "a proof (reduced size, visibly marked)" : "the full original"}`],
-              ["Changes made to the copy", alterations(r)],
-              ...(a.tier4_deep_recovery ? [["Detection method", "Deep Semantic Neural Layer (survived AI inpainting)"]] : []),
-            ] as [string, React.ReactNode][]
-            : [
-              ["Result", r.reason],
-            ] as [string, React.ReactNode][]),
-        ["File examined", `${privacy.report_show_file_name ? `${a.file_name} · ` : ""}${r.file.format} · ${r.file.width} × ${r.file.height} px · ${formatBytes(r.file.bytes)}`],
+        ...keyFacts,
+        ["File examined", fileExamined],
         ["Analysed image fingerprint (SHA-256)", <code key="h">{a.sha256}</code>],
         ["Rights", rightsSummary(r)],
-        ["Checked", privacy.report_show_analyst ? `${a.analysed_by} · ${fmt(a.analysed_at)}` : fmt(a.analysed_at)],
+        ["Checked", checkedAt],
       ]} />
 
       <p className="report-small">
-        {r.found
-          ? isVault
-            ? "This image was matched against an unwatermarked reference in your vault via geometric feature alignment."
-            : a.tier4_deep_recovery
-              ? "Every copy shared through CyberShield carries an invisible identifier unique to its recipient. The identifier recovered from this file matches the delivery above in the sender's records, having successfully survived generative AI inpainting."
-              : "Every copy shared through CyberShield carries an invisible identifier unique to its recipient. The identifier recovered from this file matches the delivery above in the sender's records."
-          : "Every copy shared through CyberShield carries an invisible identifier unique to its recipient. None matching this account's deliveries was found in this file."}{" "}
+        {summaryParagraph}{" "}
         A full forensic report with technical details is available from the sender on request. The fingerprint above
         identifies the exact file examined.
       </p>
@@ -157,30 +206,52 @@ function SimpleReport({ r, privacy }: { r: Trace; privacy: ReportPrivacy }) {
   );
 }
 
-/** Everything: all findings and how they were obtained. */
-function FullReport({ r }: { r: Trace }) {
-  const a = r.analysis;
-  const p = r.provenance;
-  const reg = r.registration;
-  const t = reg.transform;
-  const onlyUntrusted = !!p && p.issues.length > 0 && p.issues.every((i) => i === "signingCredential.untrusted");
-  const isVault = r.found && (r.visual_only || r.mode === "vault_original");
+function formatC2paSummary(p: Trace["provenance"]): string {
+  if (!p) return "Not present";
+  const untrusted = p.issues.length > 0 && p.issues.every((i) => i === "signingCredential.untrusted");
+  return `${p.state}${untrusted ? " (development certificate)" : ""}`;
+}
+
+function formatExifSummary(exif: Trace["exif"]): string {
+  if (!exif.present) return "Not present";
+  return `Present${exif.gps ? ", includes GPS location" : ", no GPS"}`;
+}
+
+function formatXmpSummary(xmp: Trace["xmp"]): string {
+  if (!xmp.present) return "Not present";
+  return xmp.ai_opt_out ? "Present, AI training reserved" : "Present, no AI opt-out";
+}
+
+function formatWatermarkSummary(r: Trace, isVault: boolean): string {
+  if (!r.found) return "No match";
+  if (isVault) return "Unwatermarked copy";
+  return `Match: ${r.recipient_email}`;
+}
+
+function FindingsSummarySection({ r }: { r: Trace }) {
+  const isVault = isVaultMatch(r);
+  const watermarkText = formatWatermarkSummary(r, isVault);
+  const vaultMatchText = r.found && isVault ? `Matched vault file: ${r.file_name} (${r.registration.inliers ?? 0} inliers)` : "—";
 
   return (
     <>
-      <Header r={r} title="Forensic trace report" />
-      <section className={`report-verdict ${r.found ? "hit" : ""}`}>{verdictText(r)}</section>
-
       <h2>1. Summary of findings</h2>
       <Rows rows={[
-        ["Forensic watermark", r.found && !isVault ? `Match: ${r.recipient_email}` : isVault ? "Unwatermarked copy" : "No match"],
-        ["Vault original match", isVault ? `Matched vault file: ${r.file_name} (${reg.inliers ?? 0} inliers)` : "—"],
+        ["Forensic watermark", watermarkText],
+        ["Vault original match", vaultMatchText],
         ["Geometric alterations", alterations(r)],
-        ["Content Credentials (C2PA)", p ? `${p.state}${onlyUntrusted ? " (development certificate)" : ""}` : "Not present"],
-        ["EXIF", r.exif.present ? `Present${r.exif.gps ? ", includes GPS location" : ", no GPS"}` : "Not present"],
-        ["XMP rights", r.xmp.present ? (r.xmp.ai_opt_out ? "Present, AI training reserved" : "Present, no AI opt-out") : "Not present"],
+        ["Content Credentials (C2PA)", formatC2paSummary(r.provenance)],
+        ["EXIF", formatExifSummary(r.exif)],
+        ["XMP rights", formatXmpSummary(r.xmp)],
       ]} />
+    </>
+  );
+}
 
+function FileExaminedSection({ r }: { r: Trace }) {
+  const a = r.analysis;
+  return (
+    <>
       <h2>2. File examined</h2>
       <Rows rows={[
         ["File name (as uploaded)", a.file_name],
@@ -189,124 +260,181 @@ function FullReport({ r }: { r: Trace }) {
         ["Dimensions", `${r.file.width} × ${r.file.height} px`],
         ["Size", `${formatBytes(r.file.bytes)} (${r.file.bytes.toLocaleString()} bytes)`],
       ]} />
+    </>
+  );
+}
 
-      <h2>3. Forensic watermark &amp; matching</h2>
-      {r.found ? (
-        isVault ? (
-          <Rows rows={[
-            ["Result", "Matched to vault original via feature alignment (unwatermarked copy)"],
-            ["Original file in vault", r.file_name],
-            ["Matching points (SIFT)", `${reg.inliers ?? 0} geometric inliers`],
-            ["Geometric transformation", alterations(r)],
-            ["Watermark detected", "None (image originated directly from unwatermarked vault original)"],
-          ]} />
-        ) : (
-          <Rows rows={[
-            ["Result", "Match found in the sender's delivery records"],
-            ["Recipient", r.recipient_email],
-            ["Original file", r.file_name],
-            ["Delivered as", r.mode === "proof" ? "Proof (reduced size, visibly marked)" : "Original"],
-            ["Downloaded", fmt(r.downloaded_at)],
-            ["Mark ID", <code key="m">{r.mark_id}</code>],
-            ["Share ID", <code key="s">{r.share_id}</code>],
-            ...(r.redistribution
-              ? [
-                ["Re-shared by (custody chain)", r.redistribution.via.join(" → ")],
-                ["Mark read from this file", <code key="l">{r.redistribution.leaked_mark_id}</code>],
-                ["Leaked copy delivered", fmt(r.redistribution.leaked_delivered_at)],
-              ] as [string, React.ReactNode][]
-              : []),
-            ["Read method", a.tier4_deep_recovery ? (a.tier4_deep_recovery.tier ?? "Tier 4: Deep Semantic Decoder (Adobe TrustMark, survived AI inpainting)") : reg.matched ? "Non-blind: geometric registration against the original, then decoding" : "Blind: decoded directly (with resize resynchronisation if needed)"],
-            ["Watermark layer decoded", a.tier4_deep_recovery ? "Deep Semantic Neural Layer (BCH_SUPER ECC Valid, ≤8 bit-flips corrected)" : reg.matched ? reg.layer : "fine or coarse (direct)"],
-          ]} />
-        )
-      ) : (
-        <Rows rows={[
-          ["Result", "No identifier matching this account's deliveries"],
-          ["Detail", r.reason],
-          ["Delivered sizes checked (resize)", a.resync_sizes_checked],
-          ["Originals compared (registration)", reg.attempted ? reg.candidates_checked ?? 0 : "Not needed"],
-        ]} />
-      )}
+function VaultMatchRows({ r }: { r: TraceFound }) {
+  return (
+    <Rows rows={[
+      ["Result", "Matched to vault original via feature alignment (unwatermarked copy)"],
+      ["Original file in vault", r.file_name],
+      ["Matching points (SIFT)", `${r.registration.inliers ?? 0} geometric inliers`],
+      ["Geometric transformation", alterations(r)],
+      ["Watermark detected", "None (image originated directly from unwatermarked vault original)"],
+    ]} />
+  );
+}
 
-      {reg.attempted && (
+function DeliveryMatchRows({ r }: { r: TraceFound }) {
+  const a = r.analysis;
+  const reg = r.registration;
+
+  const readMethod = a.tier4_deep_recovery
+    ? (a.tier4_deep_recovery.tier ?? "Tier 4: Deep Semantic Decoder (Adobe TrustMark, survived AI inpainting)")
+    : reg.matched
+    ? "Non-blind: geometric registration against the original, then decoding"
+    : "Blind: decoded directly (with resize resynchronisation if needed)";
+
+  const layerDecoded = a.tier4_deep_recovery
+    ? "Deep Semantic Neural Layer (BCH_SUPER ECC Valid, ≤8 bit-flips corrected)"
+    : reg.matched
+    ? reg.layer
+    : "fine or coarse (direct)";
+
+  return (
+    <Rows rows={[
+      ["Result", "Match found in the sender's delivery records"],
+      ["Recipient", r.recipient_email],
+      ["Original file", r.file_name],
+      ["Delivered as", r.mode === "proof" ? "Proof (reduced size, visibly marked)" : "Original"],
+      ["Downloaded", fmt(r.downloaded_at)],
+      ["Mark ID", <code key="m">{r.mark_id}</code>],
+      ["Share ID", <code key="s">{r.share_id}</code>],
+      ...(r.redistribution
+        ? [
+            ["Re-shared by (custody chain)", r.redistribution.via.join(" → ")],
+            ["Mark read from this file", <code key="l">{r.redistribution.leaked_mark_id}</code>],
+            ["Leaked copy delivered", fmt(r.redistribution.leaked_delivered_at)],
+          ] as [string, React.ReactNode][]
+        : []),
+      ["Read method", readMethod],
+      ["Watermark layer decoded", layerDecoded],
+    ]} />
+  );
+}
+
+function WatermarkDetailsSection({ r }: { r: Trace }) {
+  if (!r.found) {
+    return (
+      <Rows rows={[
+        ["Result", "No identifier matching this account's deliveries"],
+        ["Detail", r.reason],
+        ["Delivered sizes checked (resize)", r.analysis.resync_sizes_checked],
+        ["Originals compared (registration)", r.registration.attempted ? r.registration.candidates_checked ?? 0 : "Not needed"],
+      ]} />
+    );
+  }
+
+  if (isVaultMatch(r)) {
+    return <VaultMatchRows r={r} />;
+  }
+
+  return <DeliveryMatchRows r={r} />;
+}
+
+function GeometricRegistrationSection({ reg }: { reg: Trace["registration"] }) {
+  if (!reg.attempted) return null;
+  const t = reg.transform;
+  const outcomeText = reg.error ? "Error during registration" : reg.matched ? "Aligned and decoded" : "No original matched";
+
+  return (
+    <>
+      <h3>Geometric registration</h3>
+      <Rows rows={[
+        ["Attempted", "Yes (direct decoding did not succeed)"],
+        ["Originals screened", reg.candidates_checked ?? 0],
+        ["Outcome", outcomeText],
+        ...(t
+          ? ([
+              ["Matching feature points (RANSAC inliers)", reg.inliers],
+              ["Scale (copy px per original px)", t.leak_scale ?? "—"],
+              ["Rotation angle", `${t.rotation_deg}°`],
+              ["Mirrored", t.mirrored ? "Yes" : "No"],
+              ["Perspective distortion", t.perspective ? "Yes" : "No"],
+              ["Area of original present", `${Math.round(t.area_covered * 100)}%`],
+            ] as [string, React.ReactNode][])
+          : []),
+      ]} />
+    </>
+  );
+}
+
+function C2paHistorySubSection({ history }: { history?: NonNullable<Trace["provenance"]>["history"] }) {
+  if (!history || history.length === 0) return null;
+  return (
+    <>
+      <h3>Earlier Content Credentials (parent manifests)</h3>
+      <ol className="report-list">
+        {history.map((h, i) => (
+          <li key={i}>{h.generator ?? "Unknown"}{h.signed_by ? `, signed by ${h.signed_by}` : ""}{h.signed_at ? `, ${fmt(h.signed_at)}` : ""}
+            {h.actions.filter(Boolean).length ? ` — ${h.actions.filter(Boolean).join("; ")}` : ""}</li>
+        ))}
+      </ol>
+    </>
+  );
+}
+
+function C2paReportSection({ p }: { p: Trace["provenance"] }) {
+  if (!p) {
+    return (
+      <p>
+        No C2PA manifest present. Re-saving, editing or uploading to most platforms removes it; its absence does not
+        affect the watermark result.
+      </p>
+    );
+  }
+
+  const onlyUntrusted = p.issues.length > 0 && p.issues.every((i) => i === "signingCredential.untrusted");
+  const trustText = onlyUntrusted ? "Signature valid; signing certificate not on the public C2PA trust list" : p.issues.length ? p.issues.join(", ") : "No issues";
+
+  return (
+    <>
+      <Rows rows={[
+        ["Validation state", p.state],
+        ["Trust", trustText],
+        ["Claim generator", [p.generator, p.generator_version].filter(Boolean).join(" ")],
+        ["Signer", p.signer_name ?? p.signed_by],
+        ["Issuer", p.signed_by],
+        ["Algorithm", p.algorithm],
+        ["Signed", fmt(p.signed_at)],
+        ["Title", p.title],
+      ]} />
+      {p.actions.length > 0 && (
         <>
-          <h3>Geometric registration</h3>
-          <Rows rows={[
-            ["Attempted", reg.attempted ? "Yes (direct decoding did not succeed)" : "No"],
-            ["Originals screened", reg.candidates_checked ?? 0],
-            ["Outcome", reg.error ? "Error during registration" : reg.matched ? "Aligned and decoded" : "No original matched"],
-            ...(t
-              ? ([
-                ["Matching feature points (RANSAC inliers)", reg.inliers ?? 0],
-                ["Scale (copy px per original px)", t.leak_scale ?? "—"],
-                ["Rotation angle", `${t.rotation_deg}°`],
-                ["Mirrored", t.mirrored ? "Yes" : "No"],
-                ["Perspective distortion", t.perspective ? "Yes" : "No"],
-                ["Area of original present", `${Math.round(t.area_covered * 100)}%`],
-              ] as [string, React.ReactNode][])
-              : []),
-          ]} />
+          <h3>Recorded history</h3>
+          <ol className="report-list">
+            {p.actions.map((x, i) => <li key={i}><code>{x.action}</code>{x.description ? ` — ${x.description}` : ""}</li>)}
+          </ol>
         </>
       )}
-
-      <h2>4. Content Credentials (C2PA)</h2>
-      {p ? (
+      <C2paHistorySubSection history={p.history} />
+      {p.ingredients.length > 0 && (
         <>
-          <Rows rows={[
-            ["Validation state", p.state],
-            ["Trust", onlyUntrusted ? "Signature valid; signing certificate not on the public C2PA trust list" : p.issues.length ? p.issues.join(", ") : "No issues"],
-            ["Claim generator", [p.generator, p.generator_version].filter(Boolean).join(" ")],
-            ["Signer", p.signer_name ?? p.signed_by],
-            ["Issuer", p.signed_by],
-            ["Algorithm", p.algorithm],
-            ["Signed", fmt(p.signed_at)],
-            ["Title", p.title],
-          ]} />
-          {p.actions.length > 0 && (
-            <>
-              <h3>Recorded history</h3>
-              <ol className="report-list">
-                {p.actions.map((x, i) => <li key={i}><code>{x.action}</code>{x.description ? ` — ${x.description}` : ""}</li>)}
-              </ol>
-            </>
-          )}
-          {(p.history ?? []).length > 0 && (
-            <>
-              <h3>Earlier Content Credentials (parent manifests)</h3>
-              <ol className="report-list">
-                {p.history!.map((h, i) => (
-                  <li key={i}>{h.generator ?? "Unknown"}{h.signed_by ? `, signed by ${h.signed_by}` : ""}{h.signed_at ? `, ${fmt(h.signed_at)}` : ""}
-                    {h.actions.filter(Boolean).length ? ` — ${h.actions.filter(Boolean).join("; ")}` : ""}</li>
-                ))}
-              </ol>
-            </>
-          )}
-          {p.ingredients.length > 0 && (
-            <>
-              <h3>Ingredients</h3>
-              <ul className="report-list">
-                {p.ingredients.map((g, i) => <li key={i}>{g.title ?? "untitled"} ({g.relationship ?? "—"}), bound by hash only</li>)}
-              </ul>
-            </>
-          )}
-          {Object.keys(p.training_mining).length > 0 && (
-            <>
-              <h3>AI training &amp; data mining</h3>
-              <Rows rows={Object.entries(p.training_mining).map(([k, v]) => [k.replaceAll("_", " "), v === "notAllowed" ? "Not allowed" : v])} />
-            </>
-          )}
-          <h3>Validation checks</h3>
-          <ul className="report-list report-codes">
-            {p.checks_passed.map((c, i) => <li key={`ok${i}`}>✓ <code>{c}</code></li>)}
-            {p.issues.map((c, i) => <li key={`no${i}`}>✗ <code>{c}</code></li>)}
+          <h3>Ingredients</h3>
+          <ul className="report-list">
+            {p.ingredients.map((g, i) => <li key={i}>{g.title ?? "untitled"} ({g.relationship ?? "—"}), bound by hash only</li>)}
           </ul>
         </>
-      ) : (
-        <p>No C2PA manifest present. Re-saving, editing or uploading to most platforms removes it; its absence does not
-          affect the watermark result.</p>
       )}
+      {Object.keys(p.training_mining).length > 0 && (
+        <>
+          <h3>AI training &amp; data mining</h3>
+          <Rows rows={Object.entries(p.training_mining).map(([k, v]) => [k.replaceAll("_", " "), v === "notAllowed" ? "Not allowed" : v])} />
+        </>
+      )}
+      <h3>Validation checks</h3>
+      <ul className="report-list report-codes">
+        {p.checks_passed.map((c, i) => <li key={`ok${i}`}>✓ <code>{c}</code></li>)}
+        {p.issues.map((c, i) => <li key={`no${i}`}>✗ <code>{c}</code></li>)}
+      </ul>
+    </>
+  );
+}
 
+function MetadataReportSections({ r }: { r: Trace }) {
+  return (
+    <>
       <h2>5. EXIF metadata</h2>
       {r.exif.present ? (
         <Rows rows={[
@@ -324,7 +452,13 @@ function FullReport({ r }: { r: Trace }) {
           ...Object.entries(r.xmp.fields) as [string, string][],
         ]} />
       ) : <p>No XMP metadata present.</p>}
+    </>
+  );
+}
 
+function CustodyMethodSections({ a }: { a: Trace["analysis"] }) {
+  return (
+    <>
       <h2>8. Chain of custody and reproducibility</h2>
       <Rows rows={[
         ["Report ID", <code key="r">{a.report_id}</code>],
@@ -364,6 +498,28 @@ function FullReport({ r }: { r: Trace }) {
         unrelated. C2PA Content Credentials and EXIF/XMP metadata are reported as found; because metadata is commonly
         stripped by social networks and messaging platforms, its absence does not affect forensic pixel watermark validation.
       </p>
+    </>
+  );
+}
+
+function FullReport({ r }: { r: Trace }) {
+  return (
+    <>
+      <Header r={r} title="Forensic trace report" />
+      <section className={`report-verdict ${r.found ? "hit" : ""}`}>{verdictText(r)}</section>
+
+      <FindingsSummarySection r={r} />
+      <FileExaminedSection r={r} />
+
+      <h2>3. Forensic watermark &amp; matching</h2>
+      <WatermarkDetailsSection r={r} />
+      <GeometricRegistrationSection reg={r.registration} />
+
+      <h2>4. Content Credentials (C2PA)</h2>
+      <C2paReportSection p={r.provenance} />
+
+      <MetadataReportSections r={r} />
+      <CustodyMethodSections a={r.analysis} />
 
       <h2>Appendix A. Raw analysis data</h2>
       <pre className="report-raw">{JSON.stringify(r, null, 2)}</pre>

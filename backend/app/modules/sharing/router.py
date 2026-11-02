@@ -22,6 +22,7 @@ import mimetypes
 import re
 import secrets
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 from urllib.parse import quote
@@ -69,6 +70,22 @@ MAX_SHARE_LIFETIME = timedelta(days=30)
 MAX_GALLERY_ITEMS = 1000
 IMAGE_NAME = re.compile(r"\.(png|jpe?g|webp|tiff?|bmp|hei[cf])$", re.IGNORECASE)
 GONE = "This link is invalid or no longer available"
+
+
+@dataclass(frozen=True)
+class NewShareContext:
+    share_id: UUID
+    token: str
+    title: str
+    items: list[dict]
+
+
+@dataclass(frozen=True)
+class DownloadItemContext:
+    share: dict
+    item: dict
+    dek: bytes
+    cache_key: str
 
 
 def _gone() -> HTTPException:
@@ -129,74 +146,91 @@ def _prepare_originals(share_id, deks: list[tuple]) -> None:
         log.warning("Could not queue originals for share %s: %s", share_id, e)
 
 
-def _share_packages(db: Session, body: ShareCreate, user: dict) -> tuple[list[dict], str]:
-    """The READY files a new share will deliver, and its title."""
-    if body.package_id is not None:
-        rows = db.execute(
-            text("SELECT package_id, file_name, sealed_dek, status, rights_confirmed_at FROM transfer_packages "
-                 "WHERE package_id = :id AND sender_id = :uid"),
-            {"id": body.package_id, "uid": user["user_id"]},
-        ).mappings().all()
-        if not rows:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "File not found")
-        if rows[0]["status"] != "READY" or rows[0]["sealed_dek"] is None:
-            raise HTTPException(status.HTTP_409_CONFLICT, "File is not ready to share")
-        if rows[0]["rights_confirmed_at"] is None:
-            raise HTTPException(status.HTTP_403_FORBIDDEN,
-                                "Confirm you own or are licensed to distribute this image before sharing it")
-        if body.mode == "proof" and not IMAGE_NAME.search(rows[0]["file_name"]):
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Proofs are only available for images")
-        return [dict(r) for r in rows], rows[0]["file_name"]
+def current_user_session(
+    user: dict = Depends(current_user),
+    private_key: bytes = Depends(current_private_key),
+) -> tuple[dict, bytes]:
+    return user, private_key
 
-    owned_folder(db, body.folder_id, user)
-    title = db.execute(text("SELECT name FROM folders WHERE folder_id = :f"), {"f": body.folder_id}).scalar()
+
+def _validate_package_ready(pkg: dict) -> None:
+    if pkg["status"] != "READY" or pkg["sealed_dek"] is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "File is not ready to share")
+    if pkg["rights_confirmed_at"] is None:
+        raise HTTPException(status.HTTP_403_FORBIDDEN,
+                            "Confirm you own or are licensed to distribute this image before sharing it")
+
+
+def _validate_package_mode(pkg: dict, mode: str) -> None:
+    if mode == "proof" and not IMAGE_NAME.search(pkg["file_name"]):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Proofs are only available for images")
+
+
+def _validate_package_shareable(pkg: dict, mode: str) -> None:
+    _validate_package_ready(pkg)
+    _validate_package_mode(pkg, mode)
+
+
+def _share_single_package(db: Session, package_id: UUID, mode: str, user_id: UUID) -> tuple[list[dict], str]:
+    rows = db.execute(
+        text("SELECT package_id, file_name, sealed_dek, status, rights_confirmed_at FROM transfer_packages "
+             "WHERE package_id = :id AND sender_id = :uid"),
+        {"id": package_id, "uid": user_id},
+    ).mappings().all()
+    if not rows:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "File not found")
+    _validate_package_shareable(rows[0], mode)
+    return [dict(r) for r in rows], rows[0]["file_name"]
+
+
+def _share_folder_packages(db: Session, folder_id: UUID | None, mode: str, user: dict) -> tuple[list[dict], str]:
+    owned_folder(db, folder_id, user)
+    title = db.execute(text("SELECT name FROM folders WHERE folder_id = :f"), {"f": folder_id}).scalar()
     rows = db.execute(
         text(
             "WITH RECURSIVE down AS ("
-            "  SELECT folder_id FROM folders WHERE folder_id = :f "
-            "  UNION ALL SELECT c.folder_id FROM folders c JOIN down ON c.parent_id = down.folder_id"
+            "  SELECT folder_id FROM folders WHERE folder_id = :f AND owner_id = :uid "
+            "  UNION ALL SELECT f.folder_id FROM folders f JOIN down d ON f.parent_id = d.folder_id"
             ") SELECT package_id, file_name, sealed_dek FROM transfer_packages "
             "WHERE folder_id IN (SELECT folder_id FROM down) AND sender_id = :uid "
             "  AND status = 'READY' AND sealed_dek IS NOT NULL "
-            # Files without a rights confirmation are never shared, even inside a gallery
             "  AND rights_confirmed_at IS NOT NULL "
             "ORDER BY file_name LIMIT :lim"
         ),
-        {"f": body.folder_id, "uid": user["user_id"], "lim": MAX_GALLERY_ITEMS + 1},
+        {"f": folder_id, "uid": user["user_id"], "lim": MAX_GALLERY_ITEMS + 1},
     ).mappings().all()
-    if body.mode == "proof":
-        # A proof gallery holds images only: other files would otherwise go out as originals
+    if mode == "proof":
         rows = [r for r in rows if IMAGE_NAME.search(r["file_name"])]
     if not rows:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
-                            "No shareable images in this folder (ready, with rights confirmed)" if body.mode == "proof"
-                            else "No shareable files in this folder (ready, with rights confirmed)")
+        msg = ("No shareable images in this folder (ready, with rights confirmed)"
+               if mode == "proof" else "No shareable files in this folder (ready, with rights confirmed)")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, msg)
     if len(rows) > MAX_GALLERY_ITEMS:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"Galleries are limited to {MAX_GALLERY_ITEMS} files")
     return [dict(r) for r in rows], title
 
 
-@router.post("", status_code=status.HTTP_201_CREATED)
-def create_share(
-    body: ShareCreate,
-    user: dict = Depends(current_user),
-    private_key: bytes = Depends(current_private_key),
-    db: Session = Depends(get_db),
-):
+def _share_packages(db: Session, body: ShareCreate, user: dict) -> tuple[list[dict], str]:
+    """The READY files a new share will deliver, and its title."""
+    if body.package_id is not None:
+        return _share_single_package(db, body.package_id, body.mode, user["user_id"])
+    return _share_folder_packages(db, body.folder_id, body.mode, user)
+
+
+def _validate_share_lifetime(expires_at: datetime) -> None:
     now = datetime.now(UTC)
-    if body.expires_at.tzinfo is None:
+    if expires_at.tzinfo is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "expires_at needs a timezone")
-    if not now < body.expires_at <= now + MAX_SHARE_LIFETIME:
+    if not (now < expires_at <= now + MAX_SHARE_LIFETIME):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "expires_at must be within 30 days")
 
-    if db.execute(text("SELECT deactivated_at FROM users WHERE user_id = :u"), {"u": user["user_id"]}).scalar():
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Your account is deactivated. Reactivate it to share")
-    packages, title = _share_packages(db, body, user)
-    share_id = uuid.uuid4()
-    token = secrets.token_urlsafe(32)
-    deks = _open_deks(private_key, packages)
-    items = _wrap_items(share_id, token, deks)
 
+def _check_user_active(db: Session, user_id: UUID) -> None:
+    if db.execute(text("SELECT deactivated_at FROM users WHERE user_id = :u"), {"u": user_id}).scalar():
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Your account is deactivated. Reactivate it to share")
+
+
+def _insert_share_records(db: Session, body: ShareCreate, ctx: NewShareContext) -> None:
     db.execute(
         text(
             "INSERT INTO transfer_shares (share_id, transfer_package_id, folder_id, title, recipient_email, "
@@ -204,13 +238,33 @@ def create_share(
             "VALUES (:sid, :pid, :fid, :title, :email, :hash, :max, :exp, :mode, :px)"
         ),
         {
-            "sid": share_id, "pid": body.package_id, "fid": body.folder_id, "title": title,
-            "email": body.recipient_email.lower(), "hash": hash_share_token(token),
+            "sid": ctx.share_id, "pid": body.package_id, "fid": body.folder_id, "title": ctx.title,
+            "email": body.recipient_email.lower(), "hash": hash_share_token(ctx.token),
             "max": body.max_downloads, "exp": body.expires_at, "mode": body.mode, "px": body.proof_px,
         },
     )
-    db.execute(text("INSERT INTO share_items (share_id, package_id, wrapped_dek) VALUES (:sid, :pid, :wrapped)"), items)
+    db.execute(text("INSERT INTO share_items (share_id, package_id, wrapped_dek) VALUES (:sid, :pid, :wrapped)"), ctx.items)
     db.commit()
+
+
+@router.post("", status_code=status.HTTP_201_CREATED)
+def create_share(
+    body: ShareCreate,
+    session: tuple[dict, bytes] = Depends(current_user_session),
+    db: Session = Depends(get_db),
+):
+    user, private_key = session
+    _validate_share_lifetime(body.expires_at)
+    _check_user_active(db, user["user_id"])
+
+    packages, title = _share_packages(db, body, user)
+    share_id = uuid.uuid4()
+    token = secrets.token_urlsafe(32)
+    deks = _open_deks(private_key, packages)
+    items = _wrap_items(share_id, token, deks)
+
+    ctx = NewShareContext(share_id=share_id, token=token, title=title, items=items)
+    _insert_share_records(db, body, ctx)
     if body.mode == "original":
         _prepare_originals(share_id, deks)
 
@@ -227,12 +281,12 @@ def create_share(
 @router.post("/{share_id}/rotate")
 def rotate_link(
     share_id: UUID,
-    user: dict = Depends(current_user),
-    private_key: bytes = Depends(current_private_key),
+    session: tuple[dict, bytes] = Depends(current_user_session),
     db: Session = Depends(get_db),
 ):
     """Issue a fresh link for a share whose link was lost. The old link stops working:
     its hash no longer matches and every key it unwrapped is replaced."""
+    user, private_key = session
     share = db.execute(
         text(
             "SELECT s.recipient_email, s.expires_at, s.title, s.folder_id FROM transfer_shares s "
@@ -314,23 +368,27 @@ def _owned_share(db: Session, share_id: UUID, user: dict) -> None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Share not found or already revoked")
 
 
-@router.patch("/{share_id}")
-def update_share(
-    share_id: UUID,
-    body: ShareUpdate,
-    user: dict = Depends(current_user),
-    private_key: bytes = Depends(current_private_key),
-    db: Session = Depends(get_db),
-):
-    _owned_share(db, share_id, user)
-    was_proof = db.execute(text("SELECT mode FROM transfer_shares WHERE share_id = :sid"),
-                           {"sid": share_id}).scalar() == "proof"
+def _handle_share_revocation(db: Session, share_id: UUID) -> None:
+    invalidate_share_cache(share_id)
+    db.execute(text("UPDATE share_items SET wrapped_dek = NULL WHERE share_id = :sid"), {"sid": share_id})
+
+
+def _handle_share_release(db: Session, share_id: UUID, private_key: bytes) -> None:
+    invalidate_share_cache(share_id)
+    packages = db.execute(
+        text("SELECT p.package_id, p.sealed_dek FROM share_items i JOIN transfer_packages p "
+             "ON p.package_id = i.package_id WHERE i.share_id = :sid AND i.wrapped_dek IS NOT NULL"),
+        {"sid": share_id},
+    ).mappings().all()
+    _prepare_originals(share_id, _open_deks(private_key, packages))
+
+
+def _update_share_record(db: Session, share_id: UUID, body: ShareUpdate) -> dict:
     row = db.execute(
         text(
             "UPDATE transfer_shares s SET "
             "  max_downloads = COALESCE(:max, s.max_downloads), "
             "  status = COALESCE(CAST(:status AS share_status_enum), s.status), "
-            # Releasing a proof: the same link now delivers the (watermarked) originals
             "  mode = COALESCE(:mode, s.mode) "
             "WHERE s.share_id = :sid AND s.status <> 'REVOKED' "
             "RETURNING s.share_id, s.status, s.max_downloads, s.mode"
@@ -339,22 +397,35 @@ def update_share(
     ).mappings().first()
     if not row:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Share not found or already revoked")
-    released = body.mode == "original" and was_proof and row["status"] != "REVOKED"
-    if released or body.status == "REVOKED":
-        invalidate_share_cache(share_id)  # the proofs, or every copy
-    if body.status == "REVOKED":
-        # Revoking destroys every wrapped key, so the link can never work again
-        db.execute(text("UPDATE share_items SET wrapped_dek = NULL WHERE share_id = :sid"), {"sid": share_id})
-    db.commit()
-    if released:
-        # Prepared now, in the background, so the client never waits for full resolution
-        packages = db.execute(
-            text("SELECT p.package_id, p.sealed_dek FROM share_items i JOIN transfer_packages p "
-                 "ON p.package_id = i.package_id WHERE i.share_id = :sid AND i.wrapped_dek IS NOT NULL"),
-            {"sid": share_id},
-        ).mappings().all()
-        _prepare_originals(share_id, _open_deks(private_key, packages))
     return dict(row)
+
+
+def _should_release_originals(mode: str | None, was_proof: bool, current_status: str) -> bool:
+    if mode != "original":
+        return False
+    if not was_proof:
+        return False
+    return current_status != "REVOKED"
+
+
+@router.patch("/{share_id}")
+def update_share(
+    share_id: UUID,
+    body: ShareUpdate,
+    session: tuple[dict, bytes] = Depends(current_user_session),
+    db: Session = Depends(get_db),
+):
+    user, private_key = session
+    _owned_share(db, share_id, user)
+    was_proof = db.execute(text("SELECT mode FROM transfer_shares WHERE share_id = :sid"),
+                           {"sid": share_id}).scalar() == "proof"
+    row = _update_share_record(db, share_id, body)
+    if body.status == "REVOKED":
+        _handle_share_revocation(db, share_id)
+    db.commit()
+    if _should_release_originals(body.mode, was_proof, row["status"]):
+        _handle_share_release(db, share_id, private_key)
+    return row
 
 
 # --- Recipient side ----------------------------------------------------------
@@ -439,13 +510,12 @@ def _unwrap(token: str, share_id, item: dict) -> bytes:
                    aad=share_item_aad(share_id, item["package_id"]))
 
 
-
 def _mask(email: str) -> str:
     name, _, domain = email.partition("@")
     return f"{name[:1]}***@{domain}"
 
 
-def _send_email(to: str, subject: str, text_body: str, html_body: str, dev_log: str) -> bool:
+def _send_email(to: str, subject: str, text_body: str, html_body: str, *, dev_log: str = "") -> bool:
     """Send via Resend. Without an API key (local dev) log `dev_log` instead and return True."""
     # `RESEND_API_KEY=` in .env loads as an empty SecretStr, not None
     if settings.resend_api_key is None or not settings.resend_api_key.get_secret_value():
@@ -498,9 +568,42 @@ def _email_link(to: str, link: str, sender_email: str, what: str, expires_at: da
         "padding:12px 20px;border-radius:8px;text-decoration:none;font-weight:600\">Open secure download</a></p>"
         f"<p style=\"color:#666\">The link expires {expires}. You'll be emailed a one-time code to "
         "confirm it's you. Your copies are watermarked to you, so please don't forward this link.</p>",
-        # Dev only (no API key): the link is a secret, so this path must not run in production
         dev_log=f"share link for {to}: {link}",
     )
+
+
+def _share_locked_exception(remaining: int) -> HTTPException:
+    return HTTPException(
+        status.HTTP_429_TOO_MANY_REQUESTS,
+        "Too many failed verification attempts. Share is temporarily locked.",
+        headers={"Retry-After": str(remaining)},
+    )
+
+
+def _check_share_lockout(sid: str) -> None:
+    is_locked, remaining = keystore.is_share_locked(sid)
+    if is_locked:
+        raise _share_locked_exception(remaining)
+
+
+def _enforce_claim_limits(sid: str, share: dict) -> None:
+    # 1. Enforce share lockout from cumulative failed verification attempts
+    _check_share_lockout(sid)
+
+    # 2. Enforce resend cooldown and rate allowance
+    is_exhausted = (
+        share["otp_attempts"] >= OTP_MAX_ATTEMPTS
+        or (share["otp_expires_at"] is not None and share["otp_expires_at"] <= datetime.now(UTC))
+    )
+    is_limited, retry_after, reason = keystore.check_share_resend_cooldown(sid, is_exhausted=is_exhausted)
+    if is_limited:
+        msg = ("Maximum code requests exceeded for this share. Please try again later."
+               if reason == "cap" else "Please wait before requesting another code.")
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            msg,
+            headers={"Retry-After": str(retry_after)},
+        )
 
 
 @router.post("/claim")
@@ -510,30 +613,7 @@ def claim(body: ClaimBody, request: Request, db: Session = Depends(get_db)):
 
     share = _active_share(db, body.token)
     sid = str(share["share_id"])
-
-    # 1. Enforce share lockout from cumulative failed verification attempts
-    is_locked, remaining = keystore.is_share_locked(sid)
-    if is_locked:
-        raise HTTPException(
-            status.HTTP_429_TOO_MANY_REQUESTS,
-            "Too many failed verification attempts. Share is temporarily locked.",
-            headers={"Retry-After": str(remaining)},
-        )
-
-    # 2. Enforce resend cooldown and rate allowance
-    is_exhausted = (
-        share["otp_attempts"] >= OTP_MAX_ATTEMPTS
-        or (share["otp_expires_at"] is not None and share["otp_expires_at"] <= datetime.now(UTC))
-    )
-    is_limited, retry_after, reason = keystore.check_share_resend_cooldown(sid, is_exhausted=is_exhausted)
-    if is_limited:
-        raise HTTPException(
-            status.HTTP_429_TOO_MANY_REQUESTS,
-            "Maximum code requests exceeded for this share. Please try again later."
-            if reason == "cap"
-            else "Please wait before requesting another code.",
-            headers={"Retry-After": str(retry_after)},
-        )
+    _enforce_claim_limits(sid, share)
 
     code = f"{secrets.randbelow(10**6):06d}"
     with keystore.share_guard(sid):
@@ -555,6 +635,45 @@ def claim(body: ClaimBody, request: Request, db: Session = Depends(get_db)):
     }
 
 
+def _is_otp_expired(share: dict) -> bool:
+    if share["otp_hash"] is None:
+        return True
+    if share["otp_expires_at"] <= datetime.now(UTC):
+        return True
+    return share["otp_attempts"] >= OTP_MAX_ATTEMPTS
+
+
+def _handle_invalid_otp(db: Session, sid: str, share_id: UUID) -> None:
+    db.execute(
+        text(
+            "UPDATE transfer_shares SET otp_attempts = otp_attempts + 1 "
+            "WHERE share_id = :sid AND otp_attempts < :max_attempts"
+        ),
+        {"sid": share_id, "max_attempts": OTP_MAX_ATTEMPTS},
+    )
+    db.commit()
+    _, locked_now = keystore.record_share_failure(sid)
+    if locked_now:
+        _, lock_rem = keystore.is_share_locked(sid)
+        raise _share_locked_exception(lock_rem)
+    raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid code")
+
+
+def _consume_verified_otp(db: Session, sid: str, share_id: UUID, expected_hash: str) -> None:
+    res = db.execute(
+        text(
+            "UPDATE transfer_shares SET otp_hash = NULL, otp_expires_at = NULL "
+            "WHERE share_id = :sid AND otp_hash = :expected_hash"
+        ),
+        {"sid": share_id, "expected_hash": expected_hash},
+    )
+    if res.rowcount != 1:
+        db.rollback()
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Code expired or already used")
+    db.commit()
+    keystore.clear_share_failures(sid)
+
+
 @router.post("/claim/verify")
 def verify_claim(body: VerifyBody, db: Session = Depends(get_db)):
     share = _active_share(db, body.token)
@@ -563,64 +682,23 @@ def verify_claim(body: VerifyBody, db: Session = Depends(get_db)):
     with keystore.share_guard(sid):
         # Re-read share inside guard so otp_hash and otp_attempts reflect refreshed state
         share = _active_share(db, body.token)
+        _check_share_lockout(sid)
 
-        # 1. Enforce share lockout from cumulative failed verification attempts
-        is_locked, remaining = keystore.is_share_locked(sid)
-        if is_locked:
-            raise HTTPException(
-                status.HTTP_429_TOO_MANY_REQUESTS,
-                "Too many failed verification attempts. Share is temporarily locked.",
-                headers={"Retry-After": str(remaining)},
-            )
-
-        # 2. Check current OTP code expiry and per-code attempt limit
-        if (
-            share["otp_hash"] is None
-            or share["otp_expires_at"] <= datetime.now(UTC)
-            or share["otp_attempts"] >= OTP_MAX_ATTEMPTS
-        ):
+        # Check current OTP code expiry and per-code attempt limit
+        if _is_otp_expired(share):
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Code expired, request a new one")
 
         if not secrets.compare_digest(share["otp_hash"], _otp_hash(share["share_id"], body.code)):
-            db.execute(
-                text(
-                    "UPDATE transfer_shares SET otp_attempts = otp_attempts + 1 "
-                    "WHERE share_id = :sid AND otp_attempts < :max_attempts"
-                ),
-                {"sid": share["share_id"], "max_attempts": OTP_MAX_ATTEMPTS},
-            )
-            db.commit()
-            _, locked_now = keystore.record_share_failure(sid)
-            if locked_now:
-                _, lock_rem = keystore.is_share_locked(sid)
-                raise HTTPException(
-                    status.HTTP_429_TOO_MANY_REQUESTS,
-                    "Too many failed verification attempts. Share is temporarily locked.",
-                    headers={"Retry-After": str(lock_rem)},
-                )
-            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid code")
+            _handle_invalid_otp(db, sid, share["share_id"])
 
-        # 3. Successful verification: clear OTP code in DB and clear cumulative failures in Redis
-        res = db.execute(
-            text(
-                "UPDATE transfer_shares SET otp_hash = NULL, otp_expires_at = NULL "
-                "WHERE share_id = :sid AND otp_hash = :expected_hash"
-            ),
-            {"sid": share["share_id"], "expected_hash": share["otp_hash"]},
-        )
-        if res.rowcount != 1:
-            db.rollback()
-            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Code expired or already used")
-        db.commit()
-        keystore.clear_share_failures(sid)
+        # Successful verification: clear OTP code in DB and clear cumulative failures in Redis
+        _consume_verified_otp(db, sid, share["share_id"], share["otp_hash"])
 
         # Proofs are rendered on first download, not here: pre-rendering would log a delivery
         # (watermark_log) for files the recipient never downloads. Originals are prepared when
         # the share is created or released, since full resolution takes a while.
         download_token, _ = issue(share["share_id"], "download", DOWNLOAD_TOKEN_TTL)
         return {"download_token": download_token, "expires_in": int(DOWNLOAD_TOKEN_TTL.total_seconds())}
-
-
 
 
 @router.post("/items")
@@ -651,7 +729,7 @@ def preview_item(body: ItemBody, db: Session = Depends(get_db)):
     # Only the stored 480 px thumbnail (encrypted with the file's DEK) is ever decoded
     # here, never the uploaded original: see transfers.preview
     source = stored_thumbnail(item["package_id"], item["storage_uuid_path"],
-                              _unwrap(body.token, share["share_id"], item))
+                               _unwrap(body.token, share["share_id"], item))
     if source is None:
         raise no_preview()
     try:
@@ -677,16 +755,7 @@ def _worker_failed(db: Session, share: dict, item: dict, reason) -> HTTPExceptio
     return HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Your copy could not be prepared, try again")
 
 
-@router.post("/download")
-def download(body: ItemBody, db: Session = Depends(get_db)):
-    share = _verified_share(db, body)
-    item = _item(db, share, body.package_id)
-    dek = _unwrap(body.token, share["share_id"], item)
-    cache_key = cache_key_for(share["share_id"], item["package_id"])
-    ready = vault_object_exists(cache_key)
-
-    # Take one download off this file's quota atomically, so parallel requests can't overspend it.
-    # Refunded below if the copy can't be delivered.
+def _reserve_download_quota(db: Session, share: dict, package_id: UUID) -> None:
     taken = db.execute(
         text(
             "UPDATE share_items SET download_count = download_count + 1 "
@@ -696,31 +765,36 @@ def download(body: ItemBody, db: Session = Depends(get_db)):
             "              AND s.status = 'ACTIVE' AND s.expires_at > now()) "
             "RETURNING download_count"
         ),
-        {"sid": share["share_id"], "pid": item["package_id"], "max": share["max_downloads"]},
+        {"sid": share["share_id"], "pid": package_id, "max": share["max_downloads"]},
     ).first()
     if not taken:
         db.rollback()
         raise _gone()
     db.commit()
 
-    if not ready:  # a proof: quick, made from the 1600 px working copy
-        try:
-            res = run_delivery(share["share_id"], item["package_id"], dek)
-        except Exception as e:
-            raise _worker_failed(db, share, item, e) from e
-        if not isinstance(res, dict) or res.get("status") not in ("READY", "CACHED"):
-            raise _worker_failed(db, share, item, res.get("error") if isinstance(res, dict) else "no response")
 
-    # The copy is encrypted with the file's DEK, which this link just unwrapped
+def _ensure_delivery_cached(db: Session, ctx: DownloadItemContext) -> None:
     try:
-        blob, meta = read_vault_object_with_meta(cache_key)
-        data = decrypt(dek, blob, aad=share_item_aad(share["share_id"], item["package_id"]))
+        if vault_object_exists(ctx.cache_key):
+            return
+        res = run_delivery(ctx.share["share_id"], ctx.item["package_id"], ctx.dek)
     except Exception as e:
-        raise _worker_failed(db, share, item, e) from e
+        raise _worker_failed(db, ctx.share, ctx.item, e) from e
+    if not isinstance(res, dict) or res.get("status") not in ("READY", "CACHED"):
+        err = res.get("error") if isinstance(res, dict) else "no response"
+        raise _worker_failed(db, ctx.share, ctx.item, err)
 
-    media_type = mimetypes.guess_type(item["file_name"])[0] or "application/octet-stream"
-    proof = share["mode"] == "proof"
-    name = f"PROOF - {item['file_name']}" if proof else item["file_name"]
+
+def _build_delivery_response(db: Session, ctx: DownloadItemContext) -> Response:
+    try:
+        blob, meta = read_vault_object_with_meta(ctx.cache_key)
+        data = decrypt(ctx.dek, blob, aad=share_item_aad(ctx.share["share_id"], ctx.item["package_id"]))
+    except Exception as e:
+        raise _worker_failed(db, ctx.share, ctx.item, e) from e
+
+    media_type = mimetypes.guess_type(ctx.item["file_name"])[0] or "application/octet-stream"
+    proof = ctx.share["mode"] == "proof"
+    name = f"PROOF - {ctx.item['file_name']}" if proof else ctx.item["file_name"]
     return Response(data, media_type=media_type, headers={
         "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}",
         "Cache-Control": "private, no-store",
@@ -728,3 +802,18 @@ def download(body: ItemBody, db: Session = Depends(get_db)):
         "X-CST-Proof": "1" if proof else "0",
         "X-CST-Provenance": "c2pa" if meta.get("provenance") == "1" else "none",
     })
+
+
+@router.post("/download")
+def download(body: ItemBody, db: Session = Depends(get_db)):
+    share = _verified_share(db, body)
+    item = _item(db, share, body.package_id)
+    dek = _unwrap(body.token, share["share_id"], item)
+    cache_key = cache_key_for(share["share_id"], item["package_id"])
+    ctx = DownloadItemContext(share=share, item=item, dek=dek, cache_key=cache_key)
+
+    # Take one download off this file's quota atomically, so parallel requests can't overspend it.
+    # Refunded below if the copy can't be delivered.
+    _reserve_download_quota(db, share, item["package_id"])
+    _ensure_delivery_cached(db, ctx)
+    return _build_delivery_response(db, ctx)

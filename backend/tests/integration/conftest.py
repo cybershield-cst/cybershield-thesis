@@ -44,8 +44,11 @@ def pg_url():
 
     # Testcontainers starts Postgres on a free port, waits until it accepts connections,
     # and removes it afterwards (its Ryuk sidecar also cleans up if the run is killed)
-    from testcontainers.postgres import PostgresContainer
     try:
+        try:
+            from testcontainers.community.postgres import PostgresContainer
+        except ImportError:
+            from testcontainers.postgres import PostgresContainer
         container = PostgresContainer(PG_IMAGE, username="cst", password="cst", dbname="cst", driver=None)
         container.start()
     except Exception as e:  # noqa: BLE001  (no Docker daemon surfaces as several different errors)
@@ -65,8 +68,11 @@ def redis_url():
         yield url
         return
 
-    from testcontainers.redis import RedisContainer
     try:
+        try:
+            from testcontainers.community.redis import RedisContainer
+        except ImportError:
+            from testcontainers.redis import RedisContainer
         container = RedisContainer("redis:7-alpine")
         container.start()
     except Exception as e:  # noqa: BLE001

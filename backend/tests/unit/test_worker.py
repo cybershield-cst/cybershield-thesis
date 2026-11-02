@@ -132,3 +132,73 @@ def test_logs_are_json_with_job_context():
     out = json.loads(worker.JsonFormatter().format(record))
     assert out["msg"] == "Job done" and out["level"] == "INFO"
     assert (out["job"], out["job_id"], out["attempt"], out["outcome"]) == ("ingest", "m-1", 2, "done")
+
+
+def test_forensics_terminal_write_failure_requeues_below_max_attempts(monkeypatch, ch):
+    w = worker.Worker(concurrency=1)
+    w.unacked = 1
+    conn = MagicMock()
+    conn.add_callback_threadsafe.side_effect = lambda cb: cb()
+    monkeypatch.setattr(worker, "time", MagicMock(sleep=MagicMock(), monotonic=worker.time.monotonic))
+    monkeypatch.setitem(worker.HANDLERS, "forensics", lambda p: {"matched": True})
+    monkeypatch.setattr(worker, "_record_forensics_terminal", lambda *args: False)
+
+    body = json.dumps({"job_id": "test-job-1", "user_id": "u-1", "staging_key": "stg-1"}).encode()
+    props = MagicMock(headers={"attempt": 1}, reply_to=None, message_id="test-job-1", correlation_id=None)
+
+    w._work(conn, ch, "forensics", 1, props, body)
+
+    ch.basic_nack.assert_called_once_with(1, requeue=True)
+    ch.basic_ack.assert_not_called()
+    assert worker._terminal_write_attempts.get("test-job-1") == 1
+
+
+def test_forensics_terminal_write_failure_at_max_attempts_recovers_to_vault(monkeypatch, ch):
+    w = worker.Worker(concurrency=1)
+    w.unacked = 1
+    conn = MagicMock()
+    conn.add_callback_threadsafe.side_effect = lambda cb: cb()
+    monkeypatch.setattr(worker, "time", MagicMock(sleep=MagicMock(), monotonic=worker.time.monotonic))
+    monkeypatch.setitem(worker.HANDLERS, "forensics", lambda p: {"matched": True})
+    monkeypatch.setattr(worker, "_record_forensics_terminal", lambda *args: False)
+
+    vault_writes = {}
+    deleted_objects = []
+    monkeypatch.setattr(worker.storage, "write_vault_object", lambda k, d, metadata=None: vault_writes.setdefault(k, d))
+    monkeypatch.setattr(worker.storage, "delete_vault_object", lambda k: deleted_objects.append(k))
+
+    worker._terminal_write_attempts["test-job-recovery"] = worker.MAX_ATTEMPTS - 1
+
+    body = json.dumps({"job_id": "test-job-recovery", "user_id": "u-1", "staging_key": "stg-rec"}).encode()
+    props = MagicMock(headers={"attempt": 1}, reply_to=None, message_id="test-job-recovery", correlation_id=None)
+
+    w._work(conn, ch, "forensics", 2, props, body)
+
+    # Recovery record written to vault
+    assert "forensics-results/test-job-recovery.json" in vault_writes
+    rec_data = json.loads(vault_writes["forensics-results/test-job-recovery.json"].decode("utf-8"))
+    assert rec_data["status"] == "COMPLETED"
+    assert rec_data["result"] == {"matched": True}
+    assert rec_data["owner_id"] == "u-1"
+
+    # Message dead-lettered and acked, staged object deleted
+    ch.basic_publish.assert_called()
+    target_queue = ch.basic_publish.call_args[0][1]
+    assert target_queue == queue.DEAD_LETTER
+    ch.basic_ack.assert_called_once_with(2)
+    assert "stg-rec" in deleted_objects
+    assert "test-job-recovery" not in worker._terminal_write_attempts
+
+    # queue.get_job_status can retrieve it even when Redis returns stale PROCESSING
+    monkeypatch.setattr(worker.storage, "read_vault_object_if_exists", lambda k: vault_writes.get(k))
+    stale_blob = json.dumps({"status": "PROCESSING", "job_id": "test-job-recovery"}).encode("utf-8")
+    monkeypatch.setattr(queue, "_redis", MagicMock(get=MagicMock(return_value=stale_blob)))
+    info = queue.get_job_status("test-job-recovery")
+    assert info is not None
+    assert info["status"] == "COMPLETED"
+
+    # Also works when Redis key is missing
+    monkeypatch.setattr(queue, "_redis", MagicMock(get=MagicMock(return_value=None)))
+    info_none = queue.get_job_status("test-job-recovery")
+    assert info_none is not None
+    assert info_none["status"] == "COMPLETED"

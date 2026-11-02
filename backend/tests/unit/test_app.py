@@ -96,3 +96,57 @@ def test_request_validation_happens_before_any_work():
 def test_terms_version_is_a_date():
     from datetime import date
     date.fromisoformat(TERMS_VERSION)
+
+
+def test_renewed_cookie_propagated_to_direct_response():
+    import uuid
+    from datetime import timedelta
+    from unittest.mock import MagicMock
+    from fastapi import Depends, Response
+    from app.db import get_db
+    from app.modules.auth import tokens
+    from app.security import keystore
+
+    uid = uuid.uuid4()
+    # Expiring token (< 30m remaining of 60m TTL)
+    token, jti = tokens.issue(uid, "session", timedelta(minutes=10))
+    keystore.put(jti, b"private", 600, owner=str(uid))
+
+    mock_db = MagicMock()
+    mock_db.execute.return_value.mappings.return_value.first.return_value = {
+        "user_id": uid, "email": "renew@app.test", "is_admin": False, "suspended_by_admin": False
+    }
+    app.dependency_overrides[get_db] = lambda: mock_db
+
+    @app.get("/_test_direct_response_route")
+    def _test_route(u: dict = Depends(tokens.current_user)):
+        return Response(content="raw bytes", media_type="text/plain")
+
+    @app.delete("/_test_direct_204_route", status_code=204)
+    def _test_204_route(u: dict = Depends(tokens.current_user)):
+        return Response(status_code=204)
+
+    try:
+        # Expiring session accessing direct Response gets renewed cookie
+        r = TestClient(app, cookies={"cst_session": token}).get("/_test_direct_response_route")
+        assert r.status_code == 200
+        assert r.text == "raw bytes"
+        assert "set-cookie" in r.headers
+        assert "cst_session=" in r.headers["set-cookie"]
+
+        # Expiring session accessing direct 204 Response gets renewed cookie
+        r_204 = TestClient(app, cookies={"cst_session": token}).delete("/_test_direct_204_route")
+        assert r_204.status_code == 204
+        assert "set-cookie" in r_204.headers
+        assert "cst_session=" in r_204.headers["set-cookie"]
+
+        # Non-expiring session does not get set-cookie
+        fresh_token, fresh_jti = tokens.issue(uid, "session", timedelta(minutes=50))
+        keystore.put(fresh_jti, b"private", 3000, owner=str(uid))
+        r2 = TestClient(app, cookies={"cst_session": fresh_token}).get("/_test_direct_response_route")
+        assert r2.status_code == 200
+        assert "set-cookie" not in r2.headers
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        keystore.reset()
+

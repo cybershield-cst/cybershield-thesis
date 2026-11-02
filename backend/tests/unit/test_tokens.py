@@ -203,3 +203,25 @@ def test_current_user_sliding_renewal_not_expiring_does_not_set_cookie():
     assert user["user_id"] == uid
     assert "set-cookie" not in response.headers
 
+
+def test_current_user_sets_renewed_cookie_on_active_request_state():
+    from starlette.requests import Request
+    uid = uuid.uuid4()
+    token, jti = tokens.issue(uid, "session", timedelta(minutes=10))
+    keystore.put(jti, b"private", 600, owner=str(uid))
+    db = db_returning({"user_id": uid, "email": "renew@b.c"})
+
+    scope = {"type": "http", "state": {}}
+    req = Request(scope)
+    reset_tok = tokens.active_request.set(req)
+    try:
+        user = tokens.current_user(token, None, db)
+        assert user["user_id"] == uid
+        assert hasattr(req.state, "renewed_session_cookie")
+        cookie_params = req.state.renewed_session_cookie
+        assert cookie_params["key"] == "cst_session"
+        assert cookie_params["max_age"] == 3600
+    finally:
+        tokens.active_request.reset(reset_tok)
+
+

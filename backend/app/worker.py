@@ -145,6 +145,30 @@ def _record_forensics_terminal(job_id: str, owner_id: str | None, error: BaseExc
     return False
 
 
+def _persist_forensics_terminal_recovery(
+    job_id: str, owner_id: str | None, error: BaseException | None, result: Any
+) -> bool:
+    status_name = "COMPLETED" if error is None else "FAILED"
+    data = {
+        "job_id": job_id,
+        "owner_id": str(owner_id) if owner_id else None,
+        "status": status_name,
+        "result": result if error is None else None,
+        "error": str(error) if error is not None else None,
+        "updated_at": time.time(),
+    }
+    try:
+        storage.write_vault_object(
+            f"forensics-results/{job_id}.json",
+            json.dumps(data, default=str).encode("utf-8"),
+            "application/json",
+        )
+        return True
+    except Exception as e:
+        log.error("Failed to persist terminal recovery record for %s: %s", job_id, e)
+        return False
+
+
 def _log_job_outcome(ctx: dict, error: BaseException | None, action: tuple[str, float] | None) -> None:
     if error is None:
         log.info("Job done", extra={**ctx, "outcome": "done"})
@@ -316,15 +340,15 @@ class Worker:
         except AMQPError:
             log.warning("Connection lost before finish dispatch; RabbitMQ will redeliver", extra=ctx)
 
-    def _handle_terminal_write_failure(self, conn: Any, msg: MessageContext, ctx: dict) -> None:
+    def _handle_terminal_write_failure(
+        self,
+        conn: Any,
+        msg: MessageContext,
+        ctx: dict,
+        outcome: tuple[BaseException | None, Any],
+    ) -> None:
         log.error("Failed to record terminal status for %s after retries", ctx["job_id"])
-        err = RuntimeError("terminal job status could not be recorded")
-        if msg.job in queue.RETRYABLE:
-            retry = ("retry", backoff(ctx["attempt"])) if ctx["attempt"] < MAX_ATTEMPTS else ("dead", 0.0)
-            finish_res = FinishResult(reply=reply_for(err), attempt=ctx["attempt"], action=retry)
-            self._dispatch_finish(conn, msg, finish_res, ctx)
-            return
-
+        error, result = outcome
         job_key = ctx["job_id"] or str(msg.tag)
         with _terminal_write_lock:
             attempts = _terminal_write_attempts.get(job_key, 0) + 1
@@ -334,11 +358,27 @@ class Worker:
             time.sleep(backoff(attempts))
             nack_res = FinishResult(reply=None, attempt=attempts, action=None, nack=True)
             self._dispatch_finish(conn, msg, nack_res, ctx)
-        else:
-            with _terminal_write_lock:
-                _terminal_write_attempts.pop(job_key, None)
-            dead_res = FinishResult(reply=reply_for(err), attempt=attempts, action=("dead", 0.0))
-            self._dispatch_finish(conn, msg, dead_res, ctx)
+            return
+
+        # Recovery path at MAX_ATTEMPTS: persist terminal status and result independently of Redis
+        recovery_persisted = _persist_forensics_terminal_recovery(
+            ctx["job_id"], ctx["owner_id"], error, result
+        )
+        if not recovery_persisted:
+            log.critical(
+                "Could not persist terminal recovery for %s; retaining staged input and requeuing",
+                ctx["job_id"],
+            )
+            time.sleep(backoff(attempts))
+            nack_res = FinishResult(reply=None, attempt=attempts, action=None, nack=True)
+            self._dispatch_finish(conn, msg, nack_res, ctx)
+            return
+
+        with _terminal_write_lock:
+            _terminal_write_attempts.pop(job_key, None)
+        err = RuntimeError("terminal job status could not be recorded in Redis; recovered to vault")
+        dead_res = FinishResult(reply=reply_for(err), attempt=attempts, action=("dead", 0.0))
+        self._dispatch_finish(conn, msg, dead_res, ctx)
 
     def _work(self, conn: Any, ch: Any, *args) -> None:
         """Pool thread: run the job, then schedule the ack (and reply) on the main thread."""
@@ -353,7 +393,7 @@ class Worker:
         if ctx["is_async"] and msg.job == "forensics":
             written = _record_forensics_terminal(ctx["job_id"], ctx["owner_id"], error, result)
             if not written:
-                self._handle_terminal_write_failure(conn, msg, ctx)
+                self._handle_terminal_write_failure(conn, msg, ctx, (error, result))
                 return
             job_key = ctx["job_id"] or str(msg.tag)
             with _terminal_write_lock:

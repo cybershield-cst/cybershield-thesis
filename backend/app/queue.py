@@ -66,14 +66,28 @@ def set_job_status(
     _redis.set(f"job:{job_id}", json.dumps(data, default=str), ex=ttl)
 
 
+def _read_vault_job_status(job_id: str) -> dict | None:
+    try:
+        from app import storage
+        data = storage.read_vault_object(f"forensics-results/{job_id}.json")
+        if data:
+            return json.loads(data.decode("utf-8"))
+    except Exception:
+        pass
+    return None
+
+
 def get_job_status(job_id: str) -> dict | None:
-    """Retrieve job status strictly from Redis (no in-memory fallback)."""
+    """Retrieve job status from Redis with vault recovery fallback."""
     if not _redis:
         raise RuntimeError("Redis is required for job tracking but is not configured")
-    blob = _redis.get(f"job:{job_id}")
-    if blob:
-        return json.loads(blob)
-    return None
+    try:
+        blob = _redis.get(f"job:{job_id}")
+        if blob:
+            return json.loads(blob)
+    except Exception as e:
+        log.warning("Redis get_job_status failed for %s: %s", job_id, e)
+    return _read_vault_job_status(job_id)
 
 # Backlog limits; publishing beyond them is refused (QueueFull -> 503)
 MAX_QUEUED = {"ingest": 10_000, "delivery": 200, "prepare": 5_000, "forensics": 50}

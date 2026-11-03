@@ -199,7 +199,7 @@ def list_packages(
     rows = db.execute(
         text(
             PACKAGE_SELECT + "WHERE p.sender_id = :uid AND p.folder_id IS NOT DISTINCT FROM :f "
-            "ORDER BY p.created_at DESC LIMIT :limit OFFSET :offset"
+            "ORDER BY p.created_at DESC, p.package_id DESC LIMIT :limit OFFSET :offset"
         ),
         {"uid": user["user_id"], "f": folder_id, "limit": limit, "offset": offset},
     ).mappings().all()

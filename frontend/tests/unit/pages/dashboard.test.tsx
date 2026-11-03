@@ -319,5 +319,64 @@ describe("DashboardPage", () => {
       expect(await screen.findByText("next-0.jpg")).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: /Load more files/ })).not.toBeInTheDocument();
     });
+
+    it("preserves loaded pages when refreshing the folder", async () => {
+      const first50 = Array.from({ length: 50 }, (_, i) => file(`item-${i}`, { status: i === 0 ? "PROCESSING" : "READY" }));
+      const next10 = Array.from({ length: 10 }, (_, i) => file(`next-${i}`));
+      const all60Ready = [
+        file("item-0", { status: "READY" }),
+        ...first50.slice(1),
+        ...next10,
+      ];
+
+      const f = setup(first50, [], [
+        { path: /^\/transfers\?.*offset=50.*$/, body: next10 },
+        { path: /^\/transfers\?.*limit=60&offset=0.*$/, body: all60Ready },
+      ]);
+      render(<DashboardPage />);
+      expect(await screen.findByText("item-0.jpg")).toBeInTheDocument();
+
+      const loadMoreBtn = await screen.findByRole("button", { name: /Load more files/ });
+      await userEvent.click(loadMoreBtn);
+      expect(await screen.findByText("next-0.jpg")).toBeInTheDocument();
+
+      // Trigger file rename which calls refresh()
+      await userEvent.click(within(row("item-0.jpg")).getByRole("button", { name: "Rename" }));
+
+      await waitFor(() => {
+        expect(f.mock.calls.some(([u]) => u.includes("limit=60&offset=0"))).toBe(true);
+      });
+      // All 60 files remain visible after refresh
+      expect(screen.getByText("next-0.jpg")).toBeInTheDocument();
+    });
+
+    it("advances server offset independently when overlapping files are returned", async () => {
+      const first50 = Array.from({ length: 50 }, (_, i) => file(`item-${i}`));
+      const overlapping50 = [
+        ...first50.slice(25),
+        ...Array.from({ length: 25 }, (_, i) => file(`item-${50 + i}`)),
+      ];
+      const page3 = [file("item-75")];
+
+      const f = setup(first50, [], [
+        { path: /^\/transfers\?.*offset=50.*$/, body: overlapping50 },
+        { path: /^\/transfers\?.*offset=100.*$/, body: page3 },
+      ]);
+      render(<DashboardPage />);
+      expect(await screen.findByText("item-0.jpg")).toBeInTheDocument();
+
+      const loadMoreBtn = await screen.findByRole("button", { name: /Load more files/ });
+      await userEvent.click(loadMoreBtn);
+
+      expect(await screen.findByText("item-74.jpg")).toBeInTheDocument();
+
+      const loadMoreBtn2 = await screen.findByRole("button", { name: /Load more files/ });
+      await userEvent.click(loadMoreBtn2);
+
+      await waitFor(() => {
+        expect(f.mock.calls.some(([u]) => u.includes("offset=100"))).toBe(true);
+      });
+      expect(await screen.findByText("item-75.jpg")).toBeInTheDocument();
+    });
   });
 });

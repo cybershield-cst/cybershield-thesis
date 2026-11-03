@@ -316,7 +316,7 @@ def test_list_packages_supports_limit_and_offset():
     db = DummyDb()
     user = {"user_id": uuid.uuid4()}
     transfers.list_packages(folder_id=None, limit=25, offset=50, user=user, db=db)
-    assert "LIMIT :limit OFFSET :offset" in executed["query"]
+    assert "ORDER BY p.created_at DESC, p.package_id DESC LIMIT :limit OFFSET :offset" in executed["query"]
     assert executed["params"]["limit"] == 25
     assert executed["params"]["offset"] == 50
 

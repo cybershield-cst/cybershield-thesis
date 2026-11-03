@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import type { FileItem, Folder } from "./types";
 
@@ -30,41 +30,104 @@ function useProcessingPolling(files: FileItem[], refresh: () => void) {
   }, [files, refresh]);
 }
 
-function usePaginatedTransfers(folderId: string | null, guard: (err: unknown) => void) {
-  const [files, setFiles] = useState<FileItem[]>([]);
-  const [hasMore, setHasMore] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const folderParam = folderId ? `folder_id=${folderId}&` : "";
+function buildTransfersUrl(folderId: string | null, limit?: number, offset?: number): string {
+  const params = new URLSearchParams();
+  if (folderId) params.set("folder_id", folderId);
+  if (offset !== undefined && offset > 0) {
+    params.set("limit", String(limit ?? PAGE_SIZE));
+    params.set("offset", String(offset));
+  } else if (limit !== undefined && limit > PAGE_SIZE) {
+    params.set("limit", String(limit));
+    params.set("offset", "0");
+  }
+  const q = params.toString();
+  return `/transfers${q ? `?${q}` : ""}`;
+}
 
-  const refreshFiles = useCallback(() => {
-    const q = folderId ? `?folder_id=${folderId}` : "";
-    api<FileItem[]>(`/transfers${q}`)
-      .then((items) => {
-        setFiles(items);
-        setHasMore(items.length >= PAGE_SIZE);
-      })
-      .catch(guard);
-  }, [folderId, guard]);
+function mergeUniqueFiles(prev: FileItem[], more: FileItem[]): FileItem[] {
+  const existingIds = new Set(prev.map((f) => f.package_id));
+  return [...prev, ...more.filter((f) => !existingIds.has(f.package_id))];
+}
+
+interface LoadMoreContext {
+  folderId: string | null;
+  serverOffsetRef: React.MutableRefObject<number>;
+  activeFolderRef: React.MutableRefObject<string | null>;
+  setFiles: React.Dispatch<React.SetStateAction<FileItem[]>>;
+  hasMore: boolean;
+  setHasMore: React.Dispatch<React.SetStateAction<boolean>>;
+  guard: (err: unknown) => void;
+}
+
+function useLoadMoreTransfers(ctx: LoadMoreContext) {
+  const [loadingMore, setLoadingMore] = useState(false);
+  const { folderId, serverOffsetRef, activeFolderRef, setFiles, hasMore, setHasMore, guard } = ctx;
 
   const loadMore = useCallback(async () => {
     if (loadingMore || !hasMore) return;
     setLoadingMore(true);
+    const requestedFolder = folderId;
+    const url = buildTransfersUrl(requestedFolder, PAGE_SIZE, serverOffsetRef.current);
+
     try {
-      const more = await api<FileItem[]>(
-        `/transfers?${folderParam}limit=${PAGE_SIZE}&offset=${files.length}`
-      );
-      setFiles((prev) => {
-        const existingIds = new Set(prev.map((f) => f.package_id));
-        const uniqueMore = more.filter((f) => !existingIds.has(f.package_id));
-        return [...prev, ...uniqueMore];
-      });
+      const more = await api<FileItem[]>(url);
+      if (activeFolderRef.current !== requestedFolder) return;
+
+      serverOffsetRef.current += more.length;
+      setFiles((prev) => mergeUniqueFiles(prev, more));
       setHasMore(more.length >= PAGE_SIZE);
     } catch (err) {
-      guard(err);
+      if (activeFolderRef.current === requestedFolder) guard(err);
     } finally {
-      setLoadingMore(false);
+      if (activeFolderRef.current === requestedFolder) setLoadingMore(false);
     }
-  }, [files.length, folderParam, guard, hasMore, loadingMore]);
+  }, [activeFolderRef, folderId, guard, hasMore, loadingMore, serverOffsetRef, setFiles, setHasMore]);
+
+  return { loadingMore, loadMore };
+}
+
+function usePaginatedTransfers(folderId: string | null, guard: (err: unknown) => void) {
+  const [files, setFiles] = useState<FileItem[]>([]);
+  const [hasMore, setHasMore] = useState(false);
+
+  const activeFolderRef = useRef(folderId);
+  activeFolderRef.current = folderId;
+
+  const serverOffsetRef = useRef(PAGE_SIZE);
+  const lastFolderIdRef = useRef(folderId);
+
+  if (lastFolderIdRef.current !== folderId) {
+    lastFolderIdRef.current = folderId;
+    serverOffsetRef.current = PAGE_SIZE;
+  }
+
+  const { loadingMore, loadMore } = useLoadMoreTransfers({
+    folderId,
+    serverOffsetRef,
+    activeFolderRef,
+    setFiles,
+    hasMore,
+    setHasMore,
+    guard,
+  });
+
+  const refreshFiles = useCallback(() => {
+    const requestedFolder = folderId;
+    const countToFetch = Math.min(500, Math.max(PAGE_SIZE, serverOffsetRef.current));
+    const url = buildTransfersUrl(requestedFolder, countToFetch, 0);
+
+    api<FileItem[]>(url)
+      .then((items) => {
+        if (activeFolderRef.current !== requestedFolder) return;
+        setFiles(items);
+        serverOffsetRef.current = items.length;
+        setHasMore(items.length >= countToFetch);
+      })
+      .catch((err) => {
+        if (activeFolderRef.current !== requestedFolder) return;
+        guard(err);
+      });
+  }, [folderId, guard]);
 
   return { files, hasMore, loadingMore, loadMore, refreshFiles };
 }

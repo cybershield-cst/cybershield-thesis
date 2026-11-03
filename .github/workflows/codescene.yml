@@ -1,0 +1,65 @@
+name: CodeScene Code Health CI
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  codescene-gate:
+    name: CodeScene Delta Analysis & Quality Gate
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          # Full history is needed to compare the branch changes against the base branch
+          fetch-depth: 0
+
+      - name: Install CodeScene CLI
+        run: |
+          curl -sSL https://downloads.codescene.io/enterprise/cli/install-cs-tool.sh | sh -s -- -y
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Verify CodeScene CLI
+        run: cs version
+
+      - name: Check Access Token Availability
+        env:
+          CS_ACCESS_TOKEN: ${{ secrets.CS_ACCESS_TOKEN }}
+        run: |
+          if [ -z "$CS_ACCESS_TOKEN" ]; then
+            echo "::error::CS_ACCESS_TOKEN secret is not configured in this repository. Please configure CS_ACCESS_TOKEN under Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+
+      - name: Run CodeScene Delta Analysis (Pull Request)
+        if: github.event_name == 'pull_request'
+        env:
+          CS_ACCESS_TOKEN: ${{ secrets.CS_ACCESS_TOKEN }}
+        run: |
+          echo "Comparing changes against origin/${{ github.base_ref }}..."
+          cs delta origin/${{ github.base_ref }} --error-on-warnings
+
+      - name: Run CodeScene Delta Analysis (Push to main)
+        if: github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000'
+        env:
+          CS_ACCESS_TOKEN: ${{ secrets.CS_ACCESS_TOKEN }}
+        run: |
+          echo "Comparing push changes: ${{ github.event.before }} -> HEAD..."
+          cs delta ${{ github.event.before }} HEAD --error-on-warnings
+
+      - name: Run CodeScene Delta Analysis (Manual Run)
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          CS_ACCESS_TOKEN: ${{ secrets.CS_ACCESS_TOKEN }}
+        run: |
+          echo "Analyzing latest commit against HEAD~1..."
+          cs delta HEAD~1 HEAD

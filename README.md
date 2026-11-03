@@ -155,3 +155,41 @@ From the `frontend/` directory:
   ```bash
   npm test -- --run
   ```
+
+---
+
+## Remote Management & SSH Tunneling (Staged / Production)
+
+In staging (`docker-compose.staged.yml`) and production (`docker-compose.prod.yml`), administrative management interfaces are bound exclusively to `127.0.0.1` on the server host to prevent public exposure:
+
+- **RabbitMQ Management Dashboard**: `127.0.0.1:15672`
+- **RustFS Storage Console**: `127.0.0.1:9001`
+
+To access these dashboards securely from your local PC, use SSH local port forwarding:
+
+### 1. Tunnel Both Dashboards (Recommended)
+
+Run the following command in your local terminal (PowerShell, Command Prompt, or Terminal):
+
+```bash
+ssh -L 15672:127.0.0.1:15672 -L 9001:127.0.0.1:9001 user@your-server-ip
+```
+
+Then open your local web browser:
+- **RabbitMQ Management UI**: [http://localhost:15672](http://localhost:15672) (credentials from `RABBITMQ_USER` / `RABBITMQ_PASSWORD` in `.env`)
+- **RustFS Storage Console**: [http://localhost:9001](http://localhost:9001) (credentials from `RUSTFS_ACCESS_KEY` / `RUSTFS_SECRET_KEY` in `.env`)
+
+### 2. Tunnel Individual Services
+
+- **RabbitMQ only**:
+  ```bash
+  ssh -L 15672:127.0.0.1:15672 user@your-server-ip
+  ```
+- **RustFS Console only**:
+  ```bash
+  ssh -L 9001:127.0.0.1:9001 user@your-server-ip
+  ```
+
+> [!TIP]
+> Add the `-N` flag (for example `ssh -N -L 15672:127.0.0.1:15672 user@your-server-ip`) if you only need the tunnel open without executing an interactive shell session. Press `Ctrl + C` in the terminal when you are done to close the tunnel.
+

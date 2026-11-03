@@ -1,5 +1,5 @@
 import { api } from "@/lib/api";
-import type { Trace } from "./types";
+import type { ForensicsQueueStatus, Trace } from "./types";
 
 const MAX_POLL_ATTEMPTS = 180;
 const POLL_INTERVAL_MS = 1000;
@@ -24,40 +24,76 @@ async function uploadDirectToS3(file: File): Promise<string> {
   return staging_key;
 }
 
-async function pollForensicJob(jobId: string): Promise<Partial<Trace>> {
-  for (let attempt = 0; attempt < MAX_POLL_ATTEMPTS; attempt++) {
-    await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
-    const status = await api<{ status: string; result?: Partial<Trace>; error?: string }>(
-      `/forensics/jobs/${jobId}`
-    );
+type JobPollResponse = {
+  status: string;
+  result?: Partial<Trace>;
+  error?: string;
+  queue_position?: number | null;
+  estimated_wait_s?: number | null;
+};
 
-    if (status.status === "COMPLETED" && status.result) {
-      return status.result;
+function handlePollStatus(res: JobPollResponse): Partial<Trace> | null {
+  if (res.status === "COMPLETED" && res.result) {
+    return res.result;
+  }
+  if (res.status === "FAILED") {
+    throw new Error(res.error || "Forensic analysis failed");
+  }
+  return null;
+}
+
+export async function pollForensicJob(
+  jobId: string,
+  onProgress?: (status: ForensicsQueueStatus) => void,
+): Promise<Partial<Trace>> {
+  for (let attempt = 0; attempt < MAX_POLL_ATTEMPTS; attempt++) {
+    if (attempt > 0) {
+      await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
     }
-    if (status.status === "FAILED") {
-      throw new Error(status.error || "Forensic analysis failed");
-    }
+    const res = await api<JobPollResponse>(`/forensics/jobs/${jobId}`);
+    onProgress?.({
+      queue_position: res.queue_position,
+      estimated_wait_s: res.estimated_wait_s,
+      status: res.status,
+    });
+
+    const result = handlePollStatus(res);
+    if (result) return result;
   }
   throw new Error("Forensic analysis timed out waiting for worker");
 }
 
-export async function uploadAndTraceFile(file: File): Promise<Partial<Trace>> {
+export async function uploadAndTraceFile(
+  file: File,
+  onProgress?: (status: ForensicsQueueStatus) => void,
+): Promise<Partial<Trace>> {
   if (file.size > DIRECT_UPLOAD_THRESHOLD_BYTES) {
     const stagingKey = await uploadDirectToS3(file);
     const form = new FormData();
     form.append("staging_key", stagingKey);
     form.append("filename", file.name);
 
-    const job = await api<{ job_id: string; status: string }>(
+    const job = await api<{ job_id?: string; status?: string } | Partial<Trace>>(
       "/forensics/trace?async_run=true",
       { method: "POST", body: form }
     );
 
-    return pollForensicJob(job.job_id);
+    if ("job_id" in job && job.job_id) {
+      return pollForensicJob(job.job_id, onProgress);
+    }
+    return job as Partial<Trace>;
   }
 
   const body = new FormData();
   body.append("file", file);
-  return api<Partial<Trace>>("/forensics/trace", { method: "POST", body });
+  const res = await api<{ job_id?: string; status?: string } | Partial<Trace>>(
+    "/forensics/trace?async_run=true",
+    { method: "POST", body }
+  );
+
+  if ("job_id" in res && res.job_id) {
+    return pollForensicJob(res.job_id, onProgress);
+  }
+  return res as Partial<Trace>;
 }
 

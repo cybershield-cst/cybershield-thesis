@@ -119,6 +119,12 @@ export function describeChanges(t: NonNullable<Registration["transform"]>): stri
 
 export const viaText = (d: Redistribution) => `re-shared by ${d.via.join(", then ")}`;
 
+export type ForensicsQueueStatus = {
+  queue_position?: number | null;
+  estimated_wait_s?: number | null;
+  status?: string;
+};
+
 export { Facts } from "./Facts";
 
 export function normalize(r: Partial<Trace>): Trace {

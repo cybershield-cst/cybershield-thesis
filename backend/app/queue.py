@@ -39,6 +39,73 @@ log = logging.getLogger("cst.queue")
 
 _redis = redis.from_url(settings.redis_url) if getattr(settings, "redis_url", None) else None
 
+FORENSICS_PENDING_ZSET = "forensics:queue:pending"
+FORENSICS_ACTIVE_SET = "forensics:queue:active"
+FORENSICS_DURATIONS_LIST = "forensics:history:durations"
+DEFAULT_JOB_DURATION_S = 8.0
+
+
+def _calculate_forensics_eta(queue_pos: int) -> int:
+    durations = _redis.lrange(FORENSICS_DURATIONS_LIST, 0, 19) if _redis else []
+    if durations:
+        avg_dur = sum(float(d) for d in durations) / len(durations)
+    else:
+        avg_dur = DEFAULT_JOB_DURATION_S
+    active_count = (_redis.scard(FORENSICS_ACTIVE_SET) if _redis else 0) or 1
+    return max(5, int((queue_pos * avg_dur) / max(1, active_count)))
+
+
+def get_forensics_eta_and_position(job_id: str) -> tuple[int | None, int | None]:
+    """Calculate 1-based queue position and estimated remaining wait seconds."""
+    if not _redis:
+        return None, None
+    try:
+        rank = _redis.zrank(FORENSICS_PENDING_ZSET, job_id)
+        if rank is not None:
+            queue_pos = rank + 1
+            return queue_pos, _calculate_forensics_eta(queue_pos)
+        if _redis.sismember(FORENSICS_ACTIVE_SET, job_id):
+            return 0, 5
+    except Exception as e:
+        log.warning("Failed to compute ETA/position for %s: %s", job_id, e)
+    return None, None
+
+
+def mark_forensics_processing(job_id: str, owner_id: str | None = None) -> None:
+    set_job_status(job_id, "PROCESSING", owner_id=owner_id)
+    if not _redis:
+        return
+    try:
+        pipe = _redis.pipeline()
+        pipe.zrem(FORENSICS_PENDING_ZSET, job_id)
+        pipe.sadd(FORENSICS_ACTIVE_SET, job_id)
+        pipe.execute()
+    except Exception as e:
+        log.warning("Failed to update active forensics queue for %s: %s", job_id, e)
+
+
+def mark_forensics_finished(
+    job_id: str,
+    status: str,
+    result: Any = None,
+    error: str | None = None,
+    owner_id: str | None = None,
+    elapsed_s: float | None = None,
+) -> None:
+    set_job_status(job_id, status, result=result, error=error, owner_id=owner_id)
+    if not _redis:
+        return
+    try:
+        pipe = _redis.pipeline()
+        pipe.zrem(FORENSICS_PENDING_ZSET, job_id)
+        pipe.srem(FORENSICS_ACTIVE_SET, job_id)
+        if elapsed_s is not None and elapsed_s > 0:
+            pipe.lpush(FORENSICS_DURATIONS_LIST, elapsed_s)
+            pipe.ltrim(FORENSICS_DURATIONS_LIST, 0, 49)
+        pipe.execute()
+    except Exception as e:
+        log.warning("Failed to finalize forensics queue state for %s: %s", job_id, e)
+
 
 def set_job_status(
     job_id: str,
@@ -77,26 +144,40 @@ def _read_vault_job_status(job_id: str) -> dict | None:
     return None
 
 
+def _read_redis_job_blob(job_id: str) -> dict | None:
+    try:
+        blob = _redis.get(f"job:{job_id}")
+        if blob:
+            return json.loads(blob)
+    except Exception as e:
+        log.warning("Redis get_job_status failed for %s: %s", job_id, e)
+    return None
+
+
+def _attach_forensics_queue_telemetry(info: dict, job_id: str) -> None:
+    if info.get("status") in ("QUEUED", "PROCESSING"):
+        pos, eta = get_forensics_eta_and_position(job_id)
+        info["queue_position"] = pos
+        info["estimated_wait_s"] = eta
+
+
 def get_job_status(job_id: str) -> dict | None:
     """Retrieve job status from Redis with vault recovery fallback."""
     if not _redis:
         raise RuntimeError("Redis is required for job tracking but is not configured")
-    info = None
-    try:
-        blob = _redis.get(f"job:{job_id}")
-        if blob:
-            info = json.loads(blob)
-    except Exception as e:
-        log.warning("Redis get_job_status failed for %s: %s", job_id, e)
-
+    info = _read_redis_job_blob(job_id)
     if info is None or info.get("status") not in ("COMPLETED", "FAILED"):
         recovered = _read_vault_job_status(job_id)
         if recovered:
             return recovered
+
+    if info:
+        _attach_forensics_queue_telemetry(info, job_id)
+
     return info
 
 # Backlog limits; publishing beyond them is refused (QueueFull -> 503)
-MAX_QUEUED = {"ingest": 10_000, "delivery": 200, "prepare": 5_000, "forensics": 50}
+MAX_QUEUED = {"ingest": 10_000, "delivery": 200, "prepare": 5_000, "forensics": 200}
 RETRYABLE = ("ingest",)
 DEAD_LETTER = "cst.dead"
 REPLY_TO = "amq.rabbitmq.reply-to"
@@ -248,5 +329,10 @@ def enqueue_forensics(payload: dict) -> str:
     payload["job_id"] = job_id
     owner_id = payload.get("user_id")
     set_job_status(job_id, "QUEUED", owner_id=owner_id)
+    if _redis:
+        try:
+            _redis.zadd(FORENSICS_PENDING_ZSET, {job_id: time.time()})
+        except Exception as e:
+            log.warning("Failed to add forensics job %s to pending queue: %s", job_id, e)
     publish("forensics", payload, persistent=False)
     return job_id

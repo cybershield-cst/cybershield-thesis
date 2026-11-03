@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { api, apiRaw, ApiError, fileNameFrom, post, saveBlob } from "@/lib/api";
+import { AccountSkeleton } from "@/components/skeleton/Skeleton";
 
 type Account = { email: string; display_name: string | null; created_at: string; deactivated_at: string | null };
 
@@ -24,7 +25,7 @@ export default function AccountPage() {
 
   useEffect(() => { api<Account>("/account").then(setAcct).catch(guard); }, [guard]);
 
-  if (!acct) return <main><p className="muted">{error ?? "Loading…"}</p></main>;
+  if (!acct) return error ? <main><p className="muted">{error}</p></main> : <AccountSkeleton />;
 
   return (
     <main>

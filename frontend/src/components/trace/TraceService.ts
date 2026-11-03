@@ -1,7 +1,7 @@
 import { api } from "@/lib/api";
 import type { ForensicsQueueStatus, Trace } from "./types";
 
-const MAX_POLL_ATTEMPTS = 180;
+const MAX_POLL_ATTEMPTS = 600;
 const POLL_INTERVAL_MS = 1000;
 const DIRECT_UPLOAD_THRESHOLD_BYTES = 5 * 1024 * 1024;
 

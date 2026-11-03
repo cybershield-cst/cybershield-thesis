@@ -193,3 +193,49 @@ Then open your local web browser:
 > [!TIP]
 > Add the `-N` flag (for example `ssh -N -L 15672:127.0.0.1:15672 user@your-server-ip`) if you only need the tunnel open without executing an interactive shell session. Press `Ctrl + C` in the terminal when you are done to close the tunnel.
 
+---
+
+## Queue Depth Management & Tuning (RabbitMQ)
+
+CyberShield queues image processing, proof delivery, and forensic tracing tasks via RabbitMQ with backpressure protection (`x-max-length` and `x-overflow: reject-publish` configured in [`backend/app/queue.py`](file:///c:/Users/Vartotojas/Desktop/cybershield/Code/backend/app/queue.py)):
+
+- `cst.ingest`: Capacity 10,000 tasks
+- `cst.prepare`: Capacity 5,000 tasks
+- `cst.delivery`: Capacity 200 tasks
+- `cst.forensics`: Capacity 200 tasks (expanded from 50 to accommodate high concurrency load spikes)
+
+### Important: RabbitMQ Queue Argument Immutability
+
+In RabbitMQ, queue declaration arguments (`x-max-length`, `x-overflow`, `x-queue-type`) are **immutable**. If [`backend/app/queue.py`](file:///c:/Users/Vartotojas/Desktop/cybershield/Code/backend/app/queue.py) modifies a queue length (such as increasing `cst.forensics` from 50 to 200), RabbitMQ will reject redeclaration with a `406 PRECONDITION_FAILED` error until the existing queue is updated.
+
+### How to Update Queue Depth
+
+You have two supported ways to update queue limits:
+
+#### Option 1: RabbitMQ Policies (Recommended — Dynamic, Zero Downtime)
+RabbitMQ Policies dynamically override queue arguments without deleting the queue or disconnecting consumers:
+
+```bash
+docker compose exec rabbitmq rabbitmqctl set_policy forensics-depth "^cst\.forensics$" '{"max-length":200}' --apply-to queues
+```
+
+To verify the policy is active:
+```bash
+docker compose exec rabbitmq rabbitmqctl list_policies
+```
+
+#### Option 2: Delete and Recreate Queue (CLI or Web UI)
+If the queue is idle or messages can be cleared, delete the queue so the application can redeclare it with the new arguments:
+
+1. **Via `rabbitmqctl` CLI**:
+   ```bash
+   docker compose exec rabbitmq rabbitmqctl delete_queue cst.forensics
+   ```
+2. **Via RabbitMQ Management UI**:
+   - Access the dashboard (`http://localhost:15672` via SSH tunnel).
+   - Go to the **Queues** tab and click `cst.forensics`.
+   - Scroll down to the **Delete** panel and click **Delete Queue**.
+
+Once deleted, the backend API or background worker will automatically recreate the queue with the new `x-max-length` on the next restart or task publish.
+
+

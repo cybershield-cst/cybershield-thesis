@@ -389,8 +389,9 @@ describe("DashboardPage", () => {
       });
 
       let refreshTriggered = false;
-      const fn = vi.fn(async (input: RequestInfo | URL) => {
+      const fn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const path = String(input).replace("http://api.test", "");
+        if (init?.method === "PATCH") return json({});
         if (path === "/auth/me") return json({ email: "me@x.com" });
         if (path.startsWith("/folders")) return json([]);
         if (path.includes("offset=50")) return json(next10);
@@ -408,9 +409,14 @@ describe("DashboardPage", () => {
       render(<DashboardPage />);
       expect(await screen.findByText("item-0.jpg")).toBeInTheDocument();
 
-      // Trigger slow refresh in background
+      // Trigger slow refresh in background via rename action
       refreshTriggered = true;
-      // Start loadMore while slow refresh is pending
+      await userEvent.click(within(row("item-0.jpg")).getByRole("button", { name: "Rename" }));
+      await waitFor(() =>
+        expect(fn.mock.calls.filter(([u]) => String(u).endsWith("/transfers")).length).toBeGreaterThan(1),
+      );
+
+      // Start loadMore while the slow refresh is pending
       const loadMoreBtn = await screen.findByRole("button", { name: /Load more files/ });
       await userEvent.click(loadMoreBtn);
       expect(await screen.findByText("next-0.jpg")).toBeInTheDocument();

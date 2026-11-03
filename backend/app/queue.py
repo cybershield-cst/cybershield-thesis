@@ -44,14 +44,16 @@ FORENSICS_ACTIVE_ZSET = "forensics:queue:active"
 FORENSICS_DURATIONS_LIST = "forensics:history:durations"
 DEFAULT_JOB_DURATION_S = 8.0
 FORENSICS_TIMEOUT_S = 180
+FORENSICS_ACTIVE_PRUNE_S = 1800
+FORENSICS_PENDING_PRUNE_S = 3600
 
 
 def _prune_stale_forensics_queue(now: float) -> None:
     if not _redis:
         return
     try:
-        _redis.zremrangebyscore(FORENSICS_ACTIVE_ZSET, "-inf", now - FORENSICS_TIMEOUT_S)
-        _redis.zremrangebyscore(FORENSICS_PENDING_ZSET, "-inf", now - 3600)
+        _redis.zremrangebyscore(FORENSICS_ACTIVE_ZSET, "-inf", now - FORENSICS_ACTIVE_PRUNE_S)
+        _redis.zremrangebyscore(FORENSICS_PENDING_ZSET, "-inf", now - FORENSICS_PENDING_PRUNE_S)
     except Exception as e:
         log.warning("Failed to prune stale forensics queue: %s", e)
 
@@ -172,6 +174,8 @@ def _read_redis_job_blob(job_id: str) -> dict | None:
 def _attach_forensics_queue_telemetry(info: dict, job_id: str) -> None:
     if info.get("status") in ("QUEUED", "PROCESSING"):
         pos, eta = get_forensics_eta_and_position(job_id)
+        if pos is None and info.get("status") == "PROCESSING":
+            pos, eta = 0, 5
         info["queue_position"] = pos
         info["estimated_wait_s"] = eta
 

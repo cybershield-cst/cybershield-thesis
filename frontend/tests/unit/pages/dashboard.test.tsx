@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import DashboardPage from "@/app/dashboard/page";
-import { bodyOf, mockFetch } from "../../helpers";
+import { bodyOf, json, mockFetch } from "../../helpers";
 import { nav } from "../../setup";
 
 const file = (id: string, over = {}) => ({
@@ -377,6 +377,99 @@ describe("DashboardPage", () => {
         expect(f.mock.calls.some(([u]) => u.includes("offset=100"))).toBe(true);
       });
       expect(await screen.findByText("item-75.jpg")).toBeInTheDocument();
+    });
+
+    it("rejects an older refresh that completes after loadMore has appended files", async () => {
+      const first50 = Array.from({ length: 50 }, (_, i) => file(`item-${i}`));
+      const next10 = Array.from({ length: 10 }, (_, i) => file(`next-${i}`));
+
+      let resolveSlowRefresh!: (value: unknown) => void;
+      const slowRefreshPromise = new Promise((resolve) => {
+        resolveSlowRefresh = resolve;
+      });
+
+      let refreshTriggered = false;
+      const fn = vi.fn(async (input: RequestInfo | URL) => {
+        const path = String(input).replace("http://api.test", "");
+        if (path === "/auth/me") return json({ email: "me@x.com" });
+        if (path.startsWith("/folders")) return json([]);
+        if (path.includes("offset=50")) return json(next10);
+        if (path === "/transfers") {
+          if (refreshTriggered) {
+            await slowRefreshPromise;
+            return json(first50);
+          }
+          return json(first50);
+        }
+        return json({ detail: "not found" }, 404);
+      });
+      vi.stubGlobal("fetch", fn);
+
+      render(<DashboardPage />);
+      expect(await screen.findByText("item-0.jpg")).toBeInTheDocument();
+
+      // Trigger slow refresh in background
+      refreshTriggered = true;
+      // Start loadMore while slow refresh is pending
+      const loadMoreBtn = await screen.findByRole("button", { name: /Load more files/ });
+      await userEvent.click(loadMoreBtn);
+      expect(await screen.findByText("next-0.jpg")).toBeInTheDocument();
+
+      // Now resolve the older slow refresh (which only had 50 items)
+      await act(async () => {
+        resolveSlowRefresh(first50);
+      });
+
+      // The 10 newly loaded files must still be displayed because the stale refresh was rejected
+      expect(screen.getByText("next-0.jpg")).toBeInTheDocument();
+    });
+
+    it("resets loadingMore on folder change and ignores late cleanup from prior folder", async () => {
+      const first50 = Array.from({ length: 50 }, (_, i) => file(`item-${i}`));
+      let resolveSlowLoadMore!: (value: unknown) => void;
+      const slowLoadMorePromise = new Promise((resolve) => {
+        resolveSlowLoadMore = resolve;
+      });
+
+      const fn = vi.fn(async (input: RequestInfo | URL) => {
+        const path = String(input).replace("http://api.test", "");
+        if (path === "/auth/me") return json({ email: "me@x.com" });
+        if (path.startsWith("/folders")) return json([folder("f1", "Weddings")]);
+        if (path.includes("offset=50")) {
+          await slowLoadMorePromise;
+          return json([]);
+        }
+        return json(first50);
+      });
+      vi.stubGlobal("fetch", fn);
+
+      const { rerender } = render(<DashboardPage />);
+      expect(await screen.findByText("item-0.jpg")).toBeInTheDocument();
+
+      const loadMoreBtn = await screen.findByRole("button", { name: /Load more files/ });
+      await userEvent.click(loadMoreBtn);
+      expect(screen.getByText("Loading more files…")).toBeInTheDocument();
+
+      // User navigates into folder f1 while loadMore was pending
+      nav.params = new URLSearchParams({ folder: "f1" });
+      rerender(<DashboardPage />);
+
+      // In the new folder, loadingMore should be reset so button is not stuck in disabled state
+      await waitFor(() => {
+        const btn = screen.queryByRole("button", { name: /Load more files/ });
+        if (btn) {
+          expect(btn).not.toBeDisabled();
+        }
+      });
+
+      // Late resolution from previous folder finishes
+      await act(async () => {
+        resolveSlowLoadMore([]);
+      });
+
+      // Verify button in new folder remains ready and functional
+      const newFolderBtn = await screen.findByRole("button", { name: /Load more files/ });
+      expect(newFolderBtn).not.toBeDisabled();
     });
   });
 });

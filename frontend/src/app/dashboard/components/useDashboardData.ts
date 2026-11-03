@@ -49,10 +49,21 @@ function mergeUniqueFiles(prev: FileItem[], more: FileItem[]): FileItem[] {
   return [...prev, ...more.filter((f) => !existingIds.has(f.package_id))];
 }
 
+function isLatestRequest(
+  activeFolderRef: React.MutableRefObject<string | null>,
+  requestedFolder: string | null,
+  seqRef: React.MutableRefObject<number>,
+  reqSeq: number,
+): boolean {
+  return activeFolderRef.current === requestedFolder && seqRef.current === reqSeq;
+}
+
 interface LoadMoreContext {
   folderId: string | null;
   serverOffsetRef: React.MutableRefObject<number>;
   activeFolderRef: React.MutableRefObject<string | null>;
+  loadSeqRef: React.MutableRefObject<number>;
+  refreshSeqRef: React.MutableRefObject<number>;
   setFiles: React.Dispatch<React.SetStateAction<FileItem[]>>;
   hasMore: boolean;
   setHasMore: React.Dispatch<React.SetStateAction<boolean>>;
@@ -61,27 +72,44 @@ interface LoadMoreContext {
 
 function useLoadMoreTransfers(ctx: LoadMoreContext) {
   const [loadingMore, setLoadingMore] = useState(false);
-  const { folderId, serverOffsetRef, activeFolderRef, setFiles, hasMore, setHasMore, guard } = ctx;
+  const {
+    folderId,
+    serverOffsetRef,
+    activeFolderRef,
+    loadSeqRef,
+    refreshSeqRef,
+    setFiles,
+    hasMore,
+    setHasMore,
+    guard,
+  } = ctx;
+
+  useEffect(() => {
+    loadSeqRef.current++;
+    setLoadingMore(false);
+  }, [folderId, loadSeqRef]);
 
   const loadMore = useCallback(async () => {
     if (loadingMore || !hasMore) return;
     setLoadingMore(true);
     const requestedFolder = folderId;
+    const reqSeq = ++loadSeqRef.current;
     const url = buildTransfersUrl(requestedFolder, PAGE_SIZE, serverOffsetRef.current);
 
     try {
       const more = await api<FileItem[]>(url);
-      if (activeFolderRef.current !== requestedFolder) return;
+      if (!isLatestRequest(activeFolderRef, requestedFolder, loadSeqRef, reqSeq)) return;
 
+      refreshSeqRef.current++;
       serverOffsetRef.current += more.length;
       setFiles((prev) => mergeUniqueFiles(prev, more));
       setHasMore(more.length >= PAGE_SIZE);
     } catch (err) {
-      if (activeFolderRef.current === requestedFolder) guard(err);
+      if (isLatestRequest(activeFolderRef, requestedFolder, loadSeqRef, reqSeq)) guard(err);
     } finally {
-      if (activeFolderRef.current === requestedFolder) setLoadingMore(false);
+      if (loadSeqRef.current === reqSeq) setLoadingMore(false);
     }
-  }, [activeFolderRef, folderId, guard, hasMore, loadingMore, serverOffsetRef, setFiles, setHasMore]);
+  }, [activeFolderRef, folderId, guard, hasMore, loadSeqRef, loadingMore, refreshSeqRef, serverOffsetRef, setFiles, setHasMore]);
 
   return { loadingMore, loadMore };
 }
@@ -95,16 +123,22 @@ function usePaginatedTransfers(folderId: string | null, guard: (err: unknown) =>
 
   const serverOffsetRef = useRef(PAGE_SIZE);
   const lastFolderIdRef = useRef(folderId);
+  const loadSeqRef = useRef(0);
+  const refreshSeqRef = useRef(0);
 
   if (lastFolderIdRef.current !== folderId) {
     lastFolderIdRef.current = folderId;
     serverOffsetRef.current = PAGE_SIZE;
+    loadSeqRef.current++;
+    refreshSeqRef.current++;
   }
 
   const { loadingMore, loadMore } = useLoadMoreTransfers({
     folderId,
     serverOffsetRef,
     activeFolderRef,
+    loadSeqRef,
+    refreshSeqRef,
     setFiles,
     hasMore,
     setHasMore,
@@ -113,21 +147,21 @@ function usePaginatedTransfers(folderId: string | null, guard: (err: unknown) =>
 
   const refreshFiles = useCallback(() => {
     const requestedFolder = folderId;
+    const reqSeq = ++refreshSeqRef.current;
     const countToFetch = Math.min(500, Math.max(PAGE_SIZE, serverOffsetRef.current));
     const url = buildTransfersUrl(requestedFolder, countToFetch, 0);
 
     api<FileItem[]>(url)
       .then((items) => {
-        if (activeFolderRef.current !== requestedFolder) return;
+        if (!isLatestRequest(activeFolderRef, requestedFolder, refreshSeqRef, reqSeq)) return;
         setFiles(items);
         serverOffsetRef.current = items.length;
         setHasMore(items.length >= countToFetch);
       })
       .catch((err) => {
-        if (activeFolderRef.current !== requestedFolder) return;
-        guard(err);
+        if (isLatestRequest(activeFolderRef, requestedFolder, refreshSeqRef, reqSeq)) guard(err);
       });
-  }, [folderId, guard]);
+  }, [activeFolderRef, folderId, guard, refreshSeqRef]);
 
   return { files, hasMore, loadingMore, loadMore, refreshFiles };
 }

@@ -304,5 +304,20 @@ describe("DashboardPage", () => {
       await pick("slow.jpg");
       expect(await screen.findByText("25%")).toBeInTheDocument();
     });
+
+    it("paginates and loads more files on button click", async () => {
+      const first50 = Array.from({ length: 50 }, (_, i) => file(`item-${i}`));
+      const next10 = Array.from({ length: 10 }, (_, i) => file(`next-${i}`));
+      setup(first50, [], [
+        { path: /^\/transfers\?.*offset=50.*$/, body: next10 },
+      ]);
+      render(<DashboardPage />);
+      expect(await screen.findByText("item-0.jpg")).toBeInTheDocument();
+      const loadMoreBtn = await screen.findByRole("button", { name: /Load more files/ });
+      expect(loadMoreBtn).toBeInTheDocument();
+      await userEvent.click(loadMoreBtn);
+      expect(await screen.findByText("next-0.jpg")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Load more files/ })).not.toBeInTheDocument();
+    });
   });
 });

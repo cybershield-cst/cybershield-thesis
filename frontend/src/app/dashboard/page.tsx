@@ -25,7 +25,8 @@ export default function DashboardPage() {
 function FileBrowser() {
   const router = useRouter();
   const folderId = useSearchParams().get("folder");
-  const { email, folders, files, path, error, refresh, guard } = useDashboardData(folderId);
+  const { email, folders, files, hasMore, loadingMore, loadMore, path, error, refresh, guard } =
+    useDashboardData(folderId);
 
   const [dragging, setDragging] = useState(false);
   const [rightsOk, setRightsOk] = useState(false);
@@ -193,6 +194,18 @@ function FileBrowser() {
               />
             ))}
           </ul>
+        )}
+        {hasMore && (
+          <div style={{ padding: "16px", textAlign: "center", borderTop: "1px solid var(--border)" }}>
+            <button
+              type="button"
+              className="secondary small"
+              onClick={loadMore}
+              disabled={loadingMore}
+            >
+              {loadingMore ? "Loading more files…" : `Load more files (${files.length} loaded)`}
+            </button>
+          </div>
         )}
       </section>
 

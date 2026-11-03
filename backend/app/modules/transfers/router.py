@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from urllib.parse import quote
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import text
@@ -187,13 +187,21 @@ def complete_upload(
 
 
 @router.get("", response_model=list[PackageOut])
-def list_packages(folder_id: UUID | None = None, user: dict = Depends(current_user), db: Session = Depends(get_db)):
+def list_packages(
+    folder_id: UUID | None = None,
+    limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    user: dict = Depends(current_user),
+    db: Session = Depends(get_db),
+):
     """Files directly inside `folder_id` (omit it for the root)."""
     owned_folder(db, folder_id, user)
     rows = db.execute(
-        text(PACKAGE_SELECT + "WHERE p.sender_id = :uid AND p.folder_id IS NOT DISTINCT FROM :f "
-             "ORDER BY p.created_at DESC"),
-        {"uid": user["user_id"], "f": folder_id},
+        text(
+            PACKAGE_SELECT + "WHERE p.sender_id = :uid AND p.folder_id IS NOT DISTINCT FROM :f "
+            "ORDER BY p.created_at DESC LIMIT :limit OFFSET :offset"
+        ),
+        {"uid": user["user_id"], "f": folder_id, "limit": limit, "offset": offset},
     ).mappings().all()
     return [dict(r) for r in rows]
 

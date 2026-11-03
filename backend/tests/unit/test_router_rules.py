@@ -295,3 +295,28 @@ def test_save_report_title_limit():
     forensics.SaveReport(report_id=uuid.uuid4(), title="x" * 200)
     with pytest.raises(ValidationError):
         forensics.SaveReport(report_id=uuid.uuid4(), title="x" * 201)
+
+
+def test_list_packages_supports_limit_and_offset():
+    executed = {}
+
+    class DummyResult:
+        def mappings(self):
+            return self
+
+        def all(self):
+            return []
+
+    class DummyDb:
+        def execute(self, stmt, params):
+            executed["query"] = str(stmt)
+            executed["params"] = params
+            return DummyResult()
+
+    db = DummyDb()
+    user = {"user_id": uuid.uuid4()}
+    transfers.list_packages(folder_id=None, limit=25, offset=50, user=user, db=db)
+    assert "LIMIT :limit OFFSET :offset" in executed["query"]
+    assert executed["params"]["limit"] == 25
+    assert executed["params"]["offset"] == 50
+

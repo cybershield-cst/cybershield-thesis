@@ -6,7 +6,10 @@
 # accordance with the terms of the Adobe license agreement accompanying
 # it.
 
+from __future__ import annotations
+
 import functools
+import threading
 from copy import deepcopy
 from dataclasses import dataclass
 
@@ -204,24 +207,25 @@ class BCH:
         return bytearray(eccout[: self.ECCstate.ecc_bytes])
 
     def encode(self, data):
-        datalen = len(data)
-        l = self.ceilop(self.ECCstate.m * self.ECCstate.t, 32) - 1
-        ecc_max_words = self.ceilop(31 * 64, 32)
-        r = [0] * ecc_max_words
+        with self._lock:
+            datalen = len(data)
+            l = self.ceilop(self.ECCstate.m * self.ECCstate.t, 32) - 1
+            ecc_max_words = self.ceilop(31 * 64, 32)
+            r = [0] * ecc_max_words
 
-        offset = 0
-        mlen = datalen // 4
-        while mlen > 0:
-            w = self.load4bytes(data[offset : offset + 4])
-            self._encode_word_chunk(w, r, l)
-            offset += 4
-            mlen -= 1
+            offset = 0
+            mlen = datalen // 4
+            while mlen > 0:
+                w = self.load4bytes(data[offset : offset + 4])
+                self._encode_word_chunk(w, r, l)
+                offset += 4
+                mlen -= 1
 
-        for byte_val in data[offset:]:
-            self._encode_trailing_byte(byte_val, r, l)
+            for byte_val in data[offset:]:
+                self._encode_trailing_byte(byte_val, r, l)
 
-        self.ECCstate.ecc_buf = r
-        return self._serialize_ecc_words(r)
+            self.ECCstate.ecc_buf = r
+            return self._serialize_ecc_words(r)
 
     # DECODING HELPERS
 
@@ -354,24 +358,25 @@ class BCH:
         return nroots
 
     def decode(self, data, recvecc):
-        self.encode(data)
-        self.ECCstate.errloc = []
+        with self._lock:
+            self.encode(data)
+            self.ECCstate.errloc = []
 
-        eccbuf = self._load_ecc_words(recvecc)
-        syn = self._compute_syndromes(eccbuf)
-        if syn is None:
-            return 0
+            eccbuf = self._load_ecc_words(recvecc)
+            syn = self._compute_syndromes(eccbuf)
+            if syn is None:
+                return 0
 
-        elp = self._berlekamp_massey(syn)
-        if elp is None:
-            return -1
+            elp = self._berlekamp_massey(syn)
+            if elp is None:
+                return -1
 
-        self.ECCstate.elp = elp
-        nroots = self.getroots(len(data), elp)
-        if nroots < 0 or nroots != elp.deg:
-            return -1
+            self.ECCstate.elp = elp
+            nroots = self.getroots(len(data), elp)
+            if nroots < 0 or nroots != elp.deg:
+                return -1
 
-        return self._apply_bitflips(data, recvecc, nroots)
+            return self._apply_bitflips(data, recvecc, nroots)
 
     # CYCLIC TABLE GENERATION
 
@@ -490,6 +495,7 @@ class BCH:
             x += 1
 
     def __init__(self, t, poly):
+        self._lock = threading.RLock()
         tmp = poly
         m = 0
         while tmp >> 1:
@@ -521,8 +527,31 @@ class BCH:
         aexp = self._compute_affine_exp(m)
         self._precompute_elp(m, aexp)
 
+    def clone(self) -> BCH:
+        """Create a new BCH instance with separate working state sharing immutable tables."""
+        inst = BCH.__new__(BCH)
+        inst._lock = threading.RLock()
+        inst.ECCstate = self.params(m=self.ECCstate.m, t=self.ECCstate.t, poly=self.ECCstate.poly)
+        inst.ECCstate.n = self.ECCstate.n
+        inst.ECCstate.ecc_bytes = self.ECCstate.ecc_bytes
+        inst.ECCstate.ecc_bits = self.ECCstate.ecc_bits
+        inst.ECCstate.cyclic_tab = self.ECCstate.cyclic_tab
+        inst.ECCstate.exponents = self.ECCstate.exponents
+        inst.ECCstate.logarithms = self.ECCstate.logarithms
+        inst.ECCstate.elp_pre = self.ECCstate.elp_pre
+        inst.ECCstate.syn = [0] * (2 * self.ECCstate.t)
+        inst.ECCstate.elp = [0] * (self.ECCstate.t + 1)
+        inst.ECCstate.errloc = [0] * self.ECCstate.t
+        inst.ECCstate.ecc_buf = None
+        return inst
+
 
 @functools.lru_cache(maxsize=16)
-def get_bch(t: int, poly: int) -> BCH:
-    """Cached factory for BCH error correction instances with precomputed tables."""
+def _get_precomputed_bch(t: int, poly: int) -> BCH:
     return BCH(t, poly)
+
+
+def get_bch(t: int, poly: int) -> BCH:
+    """Factory for BCH instances: reuses cached precomputed tables with independent working state."""
+    proto = _get_precomputed_bch(t, poly)
+    return proto.clone()

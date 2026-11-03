@@ -146,6 +146,17 @@ def _lookup(db, mark: bytes | str, user_id: UUID) -> dict | None:
     return out
 
 
+def _retain_top_candidate_rgb(scored: list[tuple[int, dict]], score: int, c: dict, orig: np.ndarray) -> None:
+    scored.append((score, c))
+    scored.sort(key=lambda s: s[0], reverse=True)
+    top_candidates = {id(cand) for _, cand in scored[: registration.TOP_CANDIDATES]}
+    if id(c) in top_candidates:
+        c["_orig_rgb"] = orig
+    if len(scored) > registration.TOP_CANDIDATES:
+        demoted = scored[registration.TOP_CANDIDATES][1]
+        demoted.pop("_orig_rgb", None)
+
+
 def _screen_candidates(leak: registration.Leak, candidates: list[dict], deadline: float) -> tuple[list[tuple[int, dict]], int]:
     scored: list[tuple[int, dict]] = []
     checked = 0
@@ -158,9 +169,7 @@ def _screen_candidates(leak: registration.Leak, candidates: list[dict], deadline
             continue
         score = leak.screen(orig)
         if score >= registration.MIN_INLIERS_SCREEN:
-            c["_orig_rgb"] = orig
-            scored.append((score, c))
-    scored.sort(key=lambda s: s[0], reverse=True)
+            _retain_top_candidate_rgb(scored, score, c, orig)
     return scored, checked
 
 

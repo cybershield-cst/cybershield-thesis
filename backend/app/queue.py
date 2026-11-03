@@ -40,18 +40,31 @@ log = logging.getLogger("cst.queue")
 _redis = redis.from_url(settings.redis_url) if getattr(settings, "redis_url", None) else None
 
 FORENSICS_PENDING_ZSET = "forensics:queue:pending"
-FORENSICS_ACTIVE_SET = "forensics:queue:active"
+FORENSICS_ACTIVE_ZSET = "forensics:queue:active"
 FORENSICS_DURATIONS_LIST = "forensics:history:durations"
 DEFAULT_JOB_DURATION_S = 8.0
+FORENSICS_TIMEOUT_S = 180
+
+
+def _prune_stale_forensics_queue(now: float) -> None:
+    if not _redis:
+        return
+    try:
+        _redis.zremrangebyscore(FORENSICS_ACTIVE_ZSET, "-inf", now - FORENSICS_TIMEOUT_S)
+        _redis.zremrangebyscore(FORENSICS_PENDING_ZSET, "-inf", now - 3600)
+    except Exception as e:
+        log.warning("Failed to prune stale forensics queue: %s", e)
 
 
 def _calculate_forensics_eta(queue_pos: int) -> int:
+    now = time.time()
+    _prune_stale_forensics_queue(now)
     durations = _redis.lrange(FORENSICS_DURATIONS_LIST, 0, 19) if _redis else []
     if durations:
         avg_dur = sum(float(d) for d in durations) / len(durations)
     else:
         avg_dur = DEFAULT_JOB_DURATION_S
-    active_count = (_redis.scard(FORENSICS_ACTIVE_SET) if _redis else 0) or 1
+    active_count = (_redis.zcard(FORENSICS_ACTIVE_ZSET) if _redis else 0) or 1
     return max(5, int((queue_pos * avg_dur) / max(1, active_count)))
 
 
@@ -60,11 +73,13 @@ def get_forensics_eta_and_position(job_id: str) -> tuple[int | None, int | None]
     if not _redis:
         return None, None
     try:
+        now = time.time()
+        _prune_stale_forensics_queue(now)
         rank = _redis.zrank(FORENSICS_PENDING_ZSET, job_id)
         if rank is not None:
             queue_pos = rank + 1
             return queue_pos, _calculate_forensics_eta(queue_pos)
-        if _redis.sismember(FORENSICS_ACTIVE_SET, job_id):
+        if _redis.zscore(FORENSICS_ACTIVE_ZSET, job_id) is not None:
             return 0, 5
     except Exception as e:
         log.warning("Failed to compute ETA/position for %s: %s", job_id, e)
@@ -78,7 +93,7 @@ def mark_forensics_processing(job_id: str, owner_id: str | None = None) -> None:
     try:
         pipe = _redis.pipeline()
         pipe.zrem(FORENSICS_PENDING_ZSET, job_id)
-        pipe.sadd(FORENSICS_ACTIVE_SET, job_id)
+        pipe.zadd(FORENSICS_ACTIVE_ZSET, {job_id: time.time()})
         pipe.execute()
     except Exception as e:
         log.warning("Failed to update active forensics queue for %s: %s", job_id, e)
@@ -98,7 +113,7 @@ def mark_forensics_finished(
     try:
         pipe = _redis.pipeline()
         pipe.zrem(FORENSICS_PENDING_ZSET, job_id)
-        pipe.srem(FORENSICS_ACTIVE_SET, job_id)
+        pipe.zrem(FORENSICS_ACTIVE_ZSET, job_id)
         if elapsed_s is not None and elapsed_s > 0:
             pipe.lpush(FORENSICS_DURATIONS_LIST, elapsed_s)
             pipe.ltrim(FORENSICS_DURATIONS_LIST, 0, 49)
@@ -323,16 +338,33 @@ def run_forensics(payload: dict) -> dict:
     return call("forensics", payload, FORENSICS_TIMEOUT_S)
 
 
+def _register_pending_forensics(job_id: str) -> None:
+    if not _redis:
+        return
+    try:
+        _redis.zadd(FORENSICS_PENDING_ZSET, {job_id: time.time()})
+    except Exception as e:
+        log.warning("Failed to add forensics job %s to pending queue: %s", job_id, e)
+
+
+def _rollback_pending_forensics(job_id: str) -> None:
+    if not _redis:
+        return
+    try:
+        _redis.zrem(FORENSICS_PENDING_ZSET, job_id)
+    except Exception as e:
+        log.warning("Failed to roll back pending entry for %s: %s", job_id, e)
+
+
 def enqueue_forensics(payload: dict) -> str:
     """Queue an asynchronous forensics job and return its job_id."""
     job_id = payload.get("job_id") or str(uuid.uuid4())
     payload["job_id"] = job_id
-    owner_id = payload.get("user_id")
-    set_job_status(job_id, "QUEUED", owner_id=owner_id)
-    if _redis:
-        try:
-            _redis.zadd(FORENSICS_PENDING_ZSET, {job_id: time.time()})
-        except Exception as e:
-            log.warning("Failed to add forensics job %s to pending queue: %s", job_id, e)
-    publish("forensics", payload, persistent=False)
+    set_job_status(job_id, "QUEUED", owner_id=payload.get("user_id"))
+    _register_pending_forensics(job_id)
+    try:
+        publish("forensics", payload, persistent=False)
+    except Exception:
+        _rollback_pending_forensics(job_id)
+        raise
     return job_id

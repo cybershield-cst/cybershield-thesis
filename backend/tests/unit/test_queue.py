@@ -1,6 +1,7 @@
 """app/queue.py against a stand-in pika connection: what goes on the wire, and how
 replies, full queues and timeouts come back to the API."""
 import json
+import time
 from unittest.mock import MagicMock
 
 import pytest
@@ -114,9 +115,12 @@ def test_unwrap():
 class _FakeRedisForForensics:
     def __init__(self):
         self.fake_zset = {}
-        self.fake_set = set()
+        self.fake_active_zset = {}
         self.fake_list = [5.0, 7.0]
         self.fake_kv = {}
+
+    def _target(self, key):
+        return self.fake_zset if key == queue.FORENSICS_PENDING_ZSET else self.fake_active_zset
 
     def set(self, key, value, ex=None):
         self.fake_kv[key] = value
@@ -124,31 +128,35 @@ class _FakeRedisForForensics:
     def get(self, key):
         return self.fake_kv.get(key)
 
+    def zadd(self, key, mapping):
+        self._target(key).update(mapping)
+
     def zrank(self, key, member):
-        if member in self.fake_zset:
-            sorted_keys = sorted(self.fake_zset.keys(), key=lambda k: self.fake_zset[k])
+        t = self._target(key)
+        if member in t:
+            sorted_keys = sorted(t.keys(), key=lambda k: t[k])
             return sorted_keys.index(member)
         return None
 
-    def sismember(self, key, member):
-        return member in self.fake_set
+    def zcard(self, key):
+        return len(self._target(key))
+
+    def zscore(self, key, member):
+        return self._target(key).get(member)
+
+    def zrem(self, key, *members):
+        t = self._target(key)
+        for m in members:
+            t.pop(m, None)
+
+    def zremrangebyscore(self, key, min_score, max_score):
+        t = self._target(key)
+        max_val = float(max_score)
+        for k in [k for k, v in t.items() if v <= max_val]:
+            t.pop(k, None)
 
     def lrange(self, key, start, stop):
         return self.fake_list
-
-    def scard(self, key):
-        return len(self.fake_set)
-
-    def zrem(self, key, *members):
-        for m in members:
-            self.fake_zset.pop(m, None)
-
-    def sadd(self, key, *members):
-        self.fake_set.update(members)
-
-    def srem(self, key, *members):
-        for m in members:
-            self.fake_set.discard(m)
 
     def lpush(self, key, *values):
         for v in values:
@@ -164,12 +172,8 @@ class _FakeRedisForForensics:
                 outer.zrem(k, m)
                 return self
 
-            def sadd(self, k, m):
-                outer.sadd(k, m)
-                return self
-
-            def srem(self, k, m):
-                outer.srem(k, m)
+            def zadd(self, k, m):
+                outer.zadd(k, m)
                 return self
 
             def lpush(self, k, v):
@@ -189,8 +193,9 @@ class _FakeRedisForForensics:
 def test_forensics_queue_position_and_eta(monkeypatch):
     r = _FakeRedisForForensics()
     monkeypatch.setattr(queue, "_redis", r)
-    r.fake_zset["job-1"] = 100.0
-    r.fake_zset["job-2"] = 101.0
+    now = time.time()
+    r.fake_zset["job-1"] = now
+    r.fake_zset["job-2"] = now + 1.0
 
     pos, eta = queue.get_forensics_eta_and_position("job-1")
     assert pos == 1 and eta == 6
@@ -201,16 +206,28 @@ def test_forensics_queue_position_and_eta(monkeypatch):
 def test_forensics_lifecycle_tracking(monkeypatch):
     r = _FakeRedisForForensics()
     monkeypatch.setattr(queue, "_redis", r)
-    r.fake_zset["job-1"] = 100.0
+    r.fake_zset["job-1"] = time.time()
 
     queue.mark_forensics_processing("job-1", owner_id="user-1")
-    assert "job-1" not in r.fake_zset and "job-1" in r.fake_set
+    assert "job-1" not in r.fake_zset and "job-1" in r.fake_active_zset
 
     pos_proc, eta_proc = queue.get_forensics_eta_and_position("job-1")
     assert pos_proc == 0 and eta_proc == 5
 
     queue.mark_forensics_finished("job-1", "COMPLETED", elapsed_s=4.5)
-    assert "job-1" not in r.fake_set
+    assert "job-1" not in r.fake_active_zset
     assert r.fake_list[0] == 4.5
+
+
+def test_enqueue_forensics_rollback_on_publish_failure(monkeypatch):
+    r = _FakeRedisForForensics()
+    monkeypatch.setattr(queue, "_redis", r)
+    monkeypatch.setattr(queue, "publish", MagicMock(side_effect=RuntimeError("queue broker down")))
+
+    with pytest.raises(RuntimeError, match="queue broker down"):
+        queue.enqueue_forensics({"user_id": "u1", "job_id": "failed-job"})
+
+    assert "failed-job" not in r.fake_zset
+
 
 

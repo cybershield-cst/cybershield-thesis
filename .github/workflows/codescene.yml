@@ -1,0 +1,76 @@
+name: CodeScene Code Health CI
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  codescene-gate:
+    name: CodeScene Delta Analysis & Quality Gate
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          # Full history is needed to compare the branch changes against the base branch
+          fetch-depth: 0
+
+      - name: Install CodeScene CLI
+        run: |
+          curl -sSL https://downloads.codescene.io/enterprise/cli/install-cs-tool.sh | sh -s -- -y
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Verify CodeScene CLI
+        run: cs version
+
+      - name: Check Access Token Availability
+        id: check-token
+        env:
+          CS_ACCESS_TOKEN: ${{ secrets.CS_ACCESS_TOKEN }}
+          IS_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+        run: |
+          if [ -z "$CS_ACCESS_TOKEN" ]; then
+            if [ "$IS_FORK" = "true" ]; then
+              echo "has_token=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::Fork pull request detected without repository secrets. Skipping CodeScene delta analysis."
+            else
+              echo "::error::CS_ACCESS_TOKEN secret is not configured in this repository. Please configure CS_ACCESS_TOKEN under Settings > Secrets and variables > Actions."
+              exit 1
+            fi
+          else
+            echo "has_token=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run CodeScene Delta Analysis (Pull Request)
+        if: steps.check-token.outputs.has_token == 'true' && github.event_name == 'pull_request'
+        env:
+          CS_ACCESS_TOKEN: ${{ secrets.CS_ACCESS_TOKEN }}
+        run: |
+          BASE_SHA="$(git rev-parse HEAD^1)"
+          echo "Comparing changes against first parent base ${BASE_SHA}..."
+          cs delta "${BASE_SHA}" HEAD --error-on-warnings
+
+      - name: Run CodeScene Delta Analysis (Push to main)
+        if: steps.check-token.outputs.has_token == 'true' && github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000'
+        env:
+          CS_ACCESS_TOKEN: ${{ secrets.CS_ACCESS_TOKEN }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          echo "Comparing push changes: ${BEFORE_SHA} -> HEAD..."
+          cs delta "${BEFORE_SHA}" HEAD --error-on-warnings
+
+      - name: Run CodeScene Delta Analysis (Manual Run)
+        if: steps.check-token.outputs.has_token == 'true' && github.event_name == 'workflow_dispatch'
+        env:
+          CS_ACCESS_TOKEN: ${{ secrets.CS_ACCESS_TOKEN }}
+        run: |
+          echo "Analyzing latest commit against HEAD~1..."
+          cs delta HEAD~1 HEAD --error-on-warnings

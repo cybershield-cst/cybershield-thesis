@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from "react";
 import { normalize, TraceResult, type Trace } from "@/components/TracePanel";
 import { DEFAULT_PRIVACY, type ReportPrivacy } from "@/components/TraceReport";
 import { api, ApiError } from "@/lib/api";
+import { ReportsCardSkeleton } from "@/components/skeleton/Skeleton";
 
 type Saved = {
   report_id: string;
@@ -73,24 +74,7 @@ export default function ReportsPage() {
   }
 
   if (open) {
-    const i = open.info;
-    return (
-      <main className="wide">
-        <button className="crumb" onClick={() => setOpen(null)}>← All reports</button>
-        <span className="eyebrow" style={{ display: "block", marginTop: 12 }}>Saved report · {fmtDate(i.saved_at)}</span>
-        <h1>{i.title ?? i.file_name ?? "Untitled report"}</h1>
-        <p className="muted lead-narrow">
-          Traced {fmtDate(i.analysed_at)}. Stored encrypted; only you can open it.
-        </p>
-        {error && <p className="error">{error}</p>}
-        <TraceResult
-          result={open.result}
-          raw={open.raw}
-          privacy={privacy}
-          actions={<button className="danger small" onClick={() => remove(i)}>Delete report</button>}
-        />
-      </main>
-    );
+    return <OpenReportView open={open} privacy={privacy} error={error} onBack={() => setOpen(null)} onRemove={remove} />;
   }
 
   return (
@@ -102,47 +86,101 @@ export default function ReportsPage() {
       </p>
       {error && <p className="error">{error}</p>}
 
-      <section className="card">
-        {reports === null ? (
-          <p className="muted">Loading…</p>
-        ) : reports.length === 0 ? (
-          <div className="empty">
-            <p><b>No saved reports yet</b></p>
-            <p className="muted">Run a trace, then choose <b>Save to My reports</b>. <Link href="/trace">Trace an image →</Link></p>
-          </div>
-        ) : (
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr><th>Report</th><th>Result</th><th>Recipient</th><th>Traced</th><th /></tr>
-              </thead>
-              <tbody>
-                {reports.map((r) => (
-                  <tr key={r.report_id}>
-                    <td>
-                      <button className="file-name link-like" onClick={() => view(r)} title={r.file_name ?? ""}>
-                        {r.title ?? r.file_name ?? "Untitled report"}
-                      </button>
-                      {r.title && r.file_name && r.title !== r.file_name && <div className="muted" style={{ fontSize: 12 }}>{r.file_name}</div>}
-                    </td>
-                    <td><span className={`badge ${r.found ? "REVOKED" : "EXPIRED"}`}>{r.found ? "Match" : "No match"}</span></td>
-                    <td>{r.recipient_email ?? <span className="muted">—</span>}</td>
-                    <td>{fmtDate(r.analysed_at)}</td>
-                    <td style={{ textAlign: "right" }}>
-                      <div className="row" style={{ justifyContent: "flex-end" }}>
-                        <button className="secondary small" onClick={() => view(r)} disabled={loadingId === r.report_id}>
-                          {loadingId === r.report_id ? "Opening…" : "Open"}
-                        </button>
-                        <button className="danger small" onClick={() => remove(r)}>Delete</button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
+      {reports === null ? (
+        <>
+          <div role="status" className="sr-only">Loading reports…</div>
+          <ReportsCardSkeleton />
+        </>
+      ) : (
+        <section className="card">
+          {reports.length === 0 ? (
+            <div className="empty">
+              <p><b>No saved reports yet</b></p>
+              <p className="muted">Run a trace, then choose <b>Save to My reports</b>. <Link href="/trace">Trace an image →</Link></p>
+            </div>
+          ) : (
+            <ReportTable reports={reports} loadingId={loadingId} onView={view} onRemove={remove} />
+          )}
+        </section>
+      )}
     </main>
+  );
+}
+
+function OpenReportView({
+  open,
+  privacy,
+  error,
+  onBack,
+  onRemove,
+}: {
+  open: { info: Saved; result: Trace; raw: unknown };
+  privacy: ReportPrivacy;
+  error: string | null;
+  onBack: () => void;
+  onRemove: (r: Saved) => void;
+}) {
+  const i = open.info;
+  return (
+    <main className="wide">
+      <button className="crumb" onClick={onBack}>← All reports</button>
+      <span className="eyebrow" style={{ display: "block", marginTop: 12 }}>Saved report · {fmtDate(i.saved_at)}</span>
+      <h1>{i.title ?? i.file_name ?? "Untitled report"}</h1>
+      <p className="muted lead-narrow">
+        Traced {fmtDate(i.analysed_at)}. Stored encrypted; only you can open it.
+      </p>
+      {error && <p className="error">{error}</p>}
+      <TraceResult
+        result={open.result}
+        raw={open.raw}
+        privacy={privacy}
+        actions={<button className="danger small" onClick={() => onRemove(i)}>Delete report</button>}
+      />
+    </main>
+  );
+}
+
+function ReportTable({
+  reports,
+  loadingId,
+  onView,
+  onRemove,
+}: {
+  reports: Saved[];
+  loadingId: string | null;
+  onView: (r: Saved) => void;
+  onRemove: (r: Saved) => void;
+}) {
+  return (
+    <div className="table-wrap">
+      <table>
+        <thead>
+          <tr><th>Report</th><th>Result</th><th>Recipient</th><th>Traced</th><th /></tr>
+        </thead>
+        <tbody>
+          {reports.map((r) => (
+            <tr key={r.report_id}>
+              <td>
+                <button className="file-name link-like" onClick={() => onView(r)} title={r.file_name ?? ""}>
+                  {r.title ?? r.file_name ?? "Untitled report"}
+                </button>
+                {r.title && r.file_name && r.title !== r.file_name && <div className="muted" style={{ fontSize: 12 }}>{r.file_name}</div>}
+              </td>
+              <td><span className={`badge ${r.found ? "REVOKED" : "EXPIRED"}`}>{r.found ? "Match" : "No match"}</span></td>
+              <td>{r.recipient_email ?? <span className="muted">—</span>}</td>
+              <td>{fmtDate(r.analysed_at)}</td>
+              <td style={{ textAlign: "right" }}>
+                <div className="row" style={{ justifyContent: "flex-end" }}>
+                  <button className="secondary small" onClick={() => onView(r)} disabled={loadingId === r.report_id}>
+                    {loadingId === r.report_id ? "Opening…" : "Open"}
+                  </button>
+                  <button className="danger small" onClick={() => onRemove(r)}>Delete</button>
+                </div>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }

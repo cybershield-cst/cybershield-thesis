@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import TracePanel from "@/components/TracePanel";
+import { TraceSkeleton } from "@/components/skeleton/Skeleton";
 import { DEFAULT_PRIVACY, type ReportPrivacy } from "@/components/TraceReport";
 import { api, ApiError } from "@/lib/api";
 
@@ -35,7 +36,7 @@ export default function TracePage() {
       .catch(guard);
   }, [guard]);
 
-  if (!ready) return <main className="wide"><p className="muted">{error ?? "Loading…"}</p></main>;
+  if (!ready) return error ? <main className="wide"><p className="muted">{error}</p></main> : <TraceSkeleton />;
 
   return (
     <main className="wide">

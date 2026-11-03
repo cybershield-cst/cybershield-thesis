@@ -12,11 +12,12 @@ import type { FileItem, Folder } from "./components/types";
 import { UploadsList } from "./components/UploadsList";
 import { useDashboardData } from "./components/useDashboardData";
 import { useUploadManager } from "./components/useUploadManager";
+import { DashboardSkeleton } from "@/components/skeleton/Skeleton";
 
 export default function DashboardPage() {
   // useSearchParams needs a Suspense boundary for static rendering
   return (
-    <Suspense fallback={<main><p className="muted">Loading…</p></main>}>
+    <Suspense fallback={<DashboardSkeleton />}>
       <FileBrowser />
     </Suspense>
   );
@@ -97,7 +98,7 @@ function FileBrowser() {
 
   const empty = folders.length === 0 && files.length === 0;
 
-  if (email === null) return <main><p className="muted">Loading…</p></main>;
+  if (email === null) return <DashboardSkeleton />;
 
   return (
     <main

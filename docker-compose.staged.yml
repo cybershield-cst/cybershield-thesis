@@ -13,7 +13,8 @@ services:
       RUSTFS_CONSOLE_ENABLE: ${RUSTFS_CONSOLE_ENABLE}
     expose:
       - "9000"
-      - "9001"
+    ports:
+      - "127.0.0.1:9001:9001"
     volumes:
       - rustfs-data:/data
     networks:
@@ -43,7 +44,8 @@ services:
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD}
     expose:
       - "5672"
-      - "15672"
+    ports:
+      - "127.0.0.1:15672:15672"
     volumes:
       - rabbitmq-data:/var/lib/rabbitmq
       - ./rabbitmq.conf:/etc/rabbitmq/conf.d/10-logging.conf:ro

@@ -128,10 +128,10 @@ export function ReportsSkeleton() {
   );
 }
 
-export function AccountSkeleton() {
+export function AccountSkeleton({ loadingMessage = "Loading account…" }: { loadingMessage?: string } = {}) {
   return (
     <main data-testid="account-skeleton">
-      <div role="status" className="sr-only">Loading account…</div>
+      <div role="status" className="sr-only">{loadingMessage}</div>
       <div aria-hidden="true">
         <Skeleton width="80px" height="14px" style={{ marginBottom: 6 }} />
         <Skeleton width="200px" height="32px" style={{ marginBottom: 20 }} />

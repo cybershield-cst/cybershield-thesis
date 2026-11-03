@@ -94,7 +94,7 @@ export default function SettingsPage() {
 
 function SettingsFallback({ error }: { error: string | null }) {
   if (error) return <main><p className="muted">{error}</p></main>;
-  return <AccountSkeleton />;
+  return <AccountSkeleton loadingMessage="Loading settings…" />;
 }
 
 function CreditSection({

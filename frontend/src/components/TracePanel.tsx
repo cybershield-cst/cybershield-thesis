@@ -17,6 +17,7 @@ import {
   viaText,
   type Common,
   type Exif,
+  type ForensicsQueueStatus,
   type Provenance,
   type Redistribution,
   type Registration,
@@ -134,15 +135,45 @@ function getLoadingStatusMessage(elapsed: number): string {
   return "Running deep semantic neural decoding (Adobe TrustMark ONNX)…";
 }
 
-function TraceLoadingCard({ elapsed }: { elapsed: number }) {
+function TraceLoadingCard({
+  elapsed,
+  queueStatus,
+}: {
+  elapsed: number;
+  queueStatus?: ForensicsQueueStatus | null;
+}) {
+  const isQueued = queueStatus?.status === "QUEUED" && (queueStatus.queue_position ?? 0) > 0;
+  const queuePos = queueStatus?.queue_position;
+  const estWait = queueStatus?.estimated_wait_s;
+
+  let title: string;
+  let subtitle: string;
+  let pillText: string;
+  let pillClass: string;
+
+  if (isQueued) {
+    title = `Waiting in queue (Position #${queuePos})`;
+    subtitle = `Estimated wait: ~${estWait ?? (queuePos! * 8)}s · ${elapsed}s elapsed`;
+    pillText = `Queue #${queuePos}`;
+    pillClass = "badge PROCESSING";
+  } else {
+    title = getLoadingStatusMessage(elapsed);
+    subtitle = `Forensic pipeline active · ${elapsed}s elapsed (deep alignment may take up to 45s)`;
+    pillText = "Analyzing";
+    pillClass = "badge ACTIVE";
+  }
+
   return (
     <section className="card trace-loading-card" aria-live="polite" aria-busy="true">
       <div className="trace-loading-body">
         <div className="trace-spinner" aria-label="Loading spinner" />
         <div className="trace-loading-details">
-          <h3 className="trace-loading-title">{getLoadingStatusMessage(elapsed)}</h3>
-          <p className="muted small-print" style={{ margin: "4px 0 0" }}>
-            Forensic pipeline active · {elapsed}s elapsed (deep alignment may take up to 45s)
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "4px" }}>
+            <span className={pillClass}>{pillText}</span>
+            <h3 className="trace-loading-title" style={{ margin: 0 }}>{title}</h3>
+          </div>
+          <p className="muted small-print" style={{ margin: 0 }}>
+            {subtitle}
           </p>
         </div>
       </div>
@@ -167,6 +198,7 @@ export default function TracePanel({
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [elapsed, setElapsed] = useState(0);
+  const [queueStatus, setQueueStatus] = useState<ForensicsQueueStatus | null>(null);
 
   useEffect(() => {
     if (!busy) {
@@ -188,15 +220,17 @@ export default function TracePanel({
     setBusy(true);
     setResult(null);
     setSaved(false);
+    setQueueStatus(null);
 
     try {
-      const data = await uploadAndTraceFile(file);
+      const data = await uploadAndTraceFile(file, (qs) => setQueueStatus(qs));
       setRaw(data);
       setResult(normalize(data));
     } catch (err) {
       onError(err);
     } finally {
       setBusy(false);
+      setQueueStatus(null);
     }
   }
 
@@ -236,7 +270,7 @@ export default function TracePanel({
         </form>
       </section>
 
-      {busy && <TraceLoadingCard elapsed={elapsed} />}
+      {busy && <TraceLoadingCard elapsed={elapsed} queueStatus={queueStatus} />}
 
       {result && (
         <TraceResult

@@ -174,12 +174,12 @@ describe("TracePanel", () => {
   it("uploads the file, shows the result and saves it", async () => {
     vi.stubGlobal("prompt", vi.fn(() => "My title"));
     const f = mockFetch([
-      { method: "POST", path: "/forensics/trace", body: found },
+      { method: "POST", path: /^\/forensics\/trace/, body: found },
       { method: "POST", path: "/forensics/reports" },
     ]);
     render(<TracePanel onError={vi.fn()} />);
     await upload();
-    expect(await screen.findByText("Match found")).toBeInTheDocument();
+    expect(await screen.findByText("Match found", {}, { timeout: 3000 })).toBeInTheDocument();
     expect(f.mock.calls[0][1]!.body).toBeInstanceOf(FormData);
     await userEvent.click(screen.getByRole("button", { name: "Save to My reports" }));
     expect(prompt).toHaveBeenCalledWith("Name this report (optional)", "leak photo.jpg");
@@ -189,7 +189,7 @@ describe("TracePanel", () => {
 
   it("does not save when the prompt is cancelled", async () => {
     vi.stubGlobal("prompt", vi.fn(() => null));
-    const f = mockFetch([{ method: "POST", path: "/forensics/trace", body: found }]);
+    const f = mockFetch([{ method: "POST", path: /^\/forensics\/trace/, body: found }]);
     render(<TracePanel onError={vi.fn()} />);
     await upload();
     await userEvent.click(await screen.findByRole("button", { name: "Save to My reports" }));
@@ -198,18 +198,53 @@ describe("TracePanel", () => {
 
   it("reports trace and save errors", async () => {
     const onError = vi.fn();
-    mockFetch([{ method: "POST", path: "/forensics/trace", status: 400, body: { detail: "bad image" } }]);
+    mockFetch([{ method: "POST", path: /^\/forensics\/trace/, status: 400, body: { detail: "bad image" } }]);
     const { unmount } = render(<TracePanel onError={onError} />);
     await upload();
     await waitFor(() => expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: "bad image" })));
     unmount();
 
     vi.stubGlobal("prompt", vi.fn(() => ""));
-    mockFetch([{ method: "POST", path: "/forensics/trace", body: found }, { method: "POST", path: "/forensics/reports", status: 500 }]);
+    mockFetch([{ method: "POST", path: /^\/forensics\/trace/, body: found }, { method: "POST", path: "/forensics/reports", status: 500 }]);
     render(<TracePanel onError={onError} />);
     await upload();
     await userEvent.click(await screen.findByRole("button", { name: "Save to My reports" }));
     await waitFor(() => expect(onError).toHaveBeenCalledTimes(2));
     expect(screen.getByRole("button", { name: "Save to My reports" })).toBeEnabled();
+  });
+
+  it("renders live queue position and transitions to completed trace", async () => {
+    let pollCount = 0;
+    const fn = vi.fn(async (url: string) => {
+      if (url.includes("/forensics/trace")) {
+        return new Response(JSON.stringify({ job_id: "async-job-1", status: "QUEUED" }), {
+          status: 202,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/forensics/jobs/async-job-1")) {
+        pollCount++;
+        if (pollCount === 1) {
+          return new Response(
+            JSON.stringify({ status: "QUEUED", queue_position: 4, estimated_wait_s: 32 }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        return new Response(
+          JSON.stringify({ status: "COMPLETED", result: found }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    vi.stubGlobal("fetch", fn);
+
+    render(<TracePanel onError={vi.fn()} />);
+    await upload();
+
+    expect(await screen.findByText(/Waiting in queue \(Position #4\)/)).toBeInTheDocument();
+    expect(screen.getByText("Queue #4")).toBeInTheDocument();
+
+    expect(await screen.findByText("Match found", {}, { timeout: 3000 })).toBeInTheDocument();
   });
 });

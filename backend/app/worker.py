@@ -123,7 +123,7 @@ def _record_forensics_processing(is_async: bool, job: str, job_id: str, owner_id
     if not (is_async and job == "forensics"):
         return
     try:
-        queue.set_job_status(job_id, "PROCESSING", owner_id=owner_id)
+        queue.mark_forensics_processing(job_id, owner_id=owner_id)
     except Exception:
         log.warning("Failed to record PROCESSING status for %s", job_id, exc_info=True)
 
@@ -132,13 +132,26 @@ _terminal_write_attempts: dict[str, int] = {}
 _terminal_write_lock = threading.Lock()
 
 
-def _record_forensics_terminal(job_id: str, owner_id: str | None, error: BaseException | None, result: Any) -> bool:
+def _record_forensics_terminal(
+    job_id: str,
+    owner_id: str | None,
+    error: BaseException | None,
+    result: Any,
+    elapsed_s: float | None = None,
+) -> bool:
     status_name = "COMPLETED" if error is None else "FAILED"
     status_res = result if error is None else None
     status_err = str(error) if error is not None else None
     for retry_i in range(3):
         try:
-            queue.set_job_status(job_id, status_name, result=status_res, error=status_err, owner_id=owner_id)
+            queue.mark_forensics_finished(
+                job_id,
+                status_name,
+                result=status_res,
+                error=status_err,
+                owner_id=owner_id,
+                elapsed_s=elapsed_s,
+            )
             return True
         except Exception:
             time.sleep(0.5 * (retry_i + 1))
@@ -379,6 +392,26 @@ class Worker:
         dead_res = FinishResult(reply=reply_for(err), attempt=attempts, action=("dead", 0.0))
         self._dispatch_finish(conn, msg, dead_res, ctx)
 
+    def _handle_async_forensics_completion(
+        self,
+        conn: Any,
+        msg: MessageContext,
+        ctx: dict,
+        error: str | None,
+        result: dict | None,
+    ) -> bool:
+        if not (ctx["is_async"] and msg.job == "forensics"):
+            return True
+        dur = ctx.get("duration_ms")
+        elapsed_s = dur / 1000.0 if dur else None
+        if not _record_forensics_terminal(ctx["job_id"], ctx["owner_id"], error, result, elapsed_s):
+            self._handle_terminal_write_failure(conn, msg, ctx, (error, result))
+            return False
+        job_key = ctx["job_id"] or str(msg.tag)
+        with _terminal_write_lock:
+            _terminal_write_attempts.pop(job_key, None)
+        return True
+
     def _work(self, conn: Any, ch: Any, *args) -> None:
         """Pool thread: run the job, then schedule the ack (and reply) on the main thread."""
         if len(args) == 1 and isinstance(args[0], MessageContext):
@@ -388,15 +421,8 @@ class Worker:
             msg = MessageContext(ch=ch, job=job, tag=tag, props=props, body=body)
 
         ctx, error, result, action = self._execute_work(msg)
-
-        if ctx["is_async"] and msg.job == "forensics":
-            written = _record_forensics_terminal(ctx["job_id"], ctx["owner_id"], error, result)
-            if not written:
-                self._handle_terminal_write_failure(conn, msg, ctx, (error, result))
-                return
-            job_key = ctx["job_id"] or str(msg.tag)
-            with _terminal_write_lock:
-                _terminal_write_attempts.pop(job_key, None)
+        if not self._handle_async_forensics_completion(conn, msg, ctx, error, result):
+            return
 
         _log_job_outcome(ctx, error, action)
         finish_res = FinishResult(reply=reply_for(error, result), attempt=ctx["attempt"], action=action)

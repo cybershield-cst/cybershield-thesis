@@ -35,10 +35,16 @@ jobs:
         id: check-token
         env:
           CS_ACCESS_TOKEN: ${{ secrets.CS_ACCESS_TOKEN }}
+          IS_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
         run: |
           if [ -z "$CS_ACCESS_TOKEN" ]; then
-            echo "has_token=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::CS_ACCESS_TOKEN secret is not available (e.g. fork PR or unconfigured secret). Skipping CodeScene delta analysis."
+            if [ "$IS_FORK" = "true" ]; then
+              echo "has_token=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::Fork pull request detected without repository secrets. Skipping CodeScene delta analysis."
+            else
+              echo "::error::CS_ACCESS_TOKEN secret is not configured in this repository. Please configure CS_ACCESS_TOKEN under Settings > Secrets and variables > Actions."
+              exit 1
+            fi
           else
             echo "has_token=true" >> "$GITHUB_OUTPUT"
           fi
@@ -47,10 +53,10 @@ jobs:
         if: steps.check-token.outputs.has_token == 'true' && github.event_name == 'pull_request'
         env:
           CS_ACCESS_TOKEN: ${{ secrets.CS_ACCESS_TOKEN }}
-          BASE_REF: ${{ github.base_ref }}
         run: |
-          echo "Comparing changes against origin/${BASE_REF}..."
-          cs delta "origin/${BASE_REF}" --error-on-warnings
+          BASE_SHA="$(git rev-parse HEAD^1)"
+          echo "Comparing changes against first parent base ${BASE_SHA}..."
+          cs delta "${BASE_SHA}" HEAD --error-on-warnings
 
       - name: Run CodeScene Delta Analysis (Push to main)
         if: steps.check-token.outputs.has_token == 'true' && github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000'

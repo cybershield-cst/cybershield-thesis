@@ -160,12 +160,29 @@ class _FakeRedisForForensics:
     def pipeline(self):
         outer = self
         class Pipe:
-            def zrem(self, k, m): outer.zrem(k, m); return self
-            def sadd(self, k, m): outer.sadd(k, m); return self
-            def srem(self, k, m): outer.srem(k, m); return self
-            def lpush(self, k, v): outer.lpush(k, v); return self
-            def ltrim(self, k, a, b): outer.ltrim(k, a, b); return self
-            def execute(self): return True
+            def zrem(self, k, m):
+                outer.zrem(k, m)
+                return self
+
+            def sadd(self, k, m):
+                outer.sadd(k, m)
+                return self
+
+            def srem(self, k, m):
+                outer.srem(k, m)
+                return self
+
+            def lpush(self, k, v):
+                outer.lpush(k, v)
+                return self
+
+            def ltrim(self, k, a, b):
+                outer.ltrim(k, a, b)
+                return self
+
+            def execute(self):
+                return True
+
         return Pipe()
 
 

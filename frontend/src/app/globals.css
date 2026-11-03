@@ -1618,6 +1618,12 @@ main.auth-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0,
   border-radius: 6px;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-shimmer {
+    animation: none;
+  }
+}
+
 .skeleton-row {
   display: flex;
   align-items: center;
@@ -1628,6 +1634,18 @@ main.auth-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0,
 
 .skeleton-row:last-child {
   border-bottom: none;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border-width: 0;
 }
 
 

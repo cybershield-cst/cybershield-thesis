@@ -146,6 +146,17 @@ def _lookup(db, mark: bytes | str, user_id: UUID) -> dict | None:
     return out
 
 
+def _retain_top_candidate_rgb(scored: list[tuple[int, dict]], score: int, c: dict, orig: np.ndarray) -> None:
+    scored.append((score, c))
+    scored.sort(key=lambda s: s[0], reverse=True)
+    top_candidates = {id(cand) for _, cand in scored[: registration.TOP_CANDIDATES]}
+    if id(c) in top_candidates:
+        c["_orig_rgb"] = orig
+    if len(scored) > registration.TOP_CANDIDATES:
+        demoted = scored[registration.TOP_CANDIDATES][1]
+        demoted.pop("_orig_rgb", None)
+
+
 def _screen_candidates(leak: registration.Leak, candidates: list[dict], deadline: float) -> tuple[list[tuple[int, dict]], int]:
     scored: list[tuple[int, dict]] = []
     checked = 0
@@ -158,8 +169,7 @@ def _screen_candidates(leak: registration.Leak, candidates: list[dict], deadline
             continue
         score = leak.screen(orig)
         if score >= registration.MIN_INLIERS_SCREEN:
-            scored.append((score, c))
-    scored.sort(key=lambda s: s[0], reverse=True)
+            _retain_top_candidate_rgb(scored, score, c, orig)
     return scored, checked
 
 
@@ -178,7 +188,9 @@ def _probe_sizes(db, leak: registration.Leak, reg_meta: dict, user_id: UUID):
 
 
 def _align_candidate(leak: registration.Leak, c: dict, leak_shape: tuple[int, int]) -> dict | None:
-    orig = _original_rgb(c)
+    orig = c.pop("_orig_rgb", None)
+    if orig is None:
+        orig = _original_rgb(c)
     if orig is None:
         return None
     H, inliers = leak.register(orig)
@@ -205,6 +217,22 @@ def _evaluate_candidate(db, leak: registration.Leak, aligned: dict, user_id: UUI
     return (mark, layer, row) if row else None
 
 
+def _evaluate_top_candidates(db, leak: registration.Leak, scored: list[tuple[int, dict]],
+                             leak_shape: tuple[int, int], overall_deadline: float, user_id: UUID):
+    best_visual = None
+    for _, c in scored[: registration.TOP_CANDIDATES]:
+        if time.monotonic() > overall_deadline:
+            break
+        aligned = _align_candidate(leak, c, leak_shape)
+        if not aligned:
+            continue
+        best_visual = _update_best_visual(best_visual, aligned)
+        match = _evaluate_candidate(db, leak, aligned, user_id)
+        if match:
+            return match, aligned, best_visual
+    return None, None, best_visual
+
+
 def _register(db, leak_rgb: np.ndarray, user_id: UUID, candidates: list[dict]) -> dict:
     started = time.monotonic()
     result = {"attempted": True, "candidates_checked": 0, "matched": False}
@@ -215,36 +243,31 @@ def _register(db, leak_rgb: np.ndarray, user_id: UUID, candidates: list[dict]) -
     scored, checked = _screen_candidates(leak, candidates, started + (REGISTRATION_BUDGET_S / 2))
     result["candidates_checked"] = checked
 
-    best_visual = None
-    overall_deadline = started + REGISTRATION_BUDGET_S
     leak_shape = (leak_rgb.shape[1], leak_rgb.shape[0])
-
-    for _, c in scored[: registration.TOP_CANDIDATES]:
-        if time.monotonic() > overall_deadline:
-            break
-        aligned = _align_candidate(leak, c, leak_shape)
-        if not aligned:
-            continue
-
-        best_visual = _update_best_visual(best_visual, aligned)
-        match = _evaluate_candidate(db, leak, aligned, user_id)
-        if match:
+    try:
+        match, aligned, best_visual = _evaluate_top_candidates(
+            db, leak, scored, leak_shape, started + REGISTRATION_BUDGET_S, user_id
+        )
+        if match and aligned:
             mark, layer, row = match
             result.update({
                 "matched": True, "mark": mark, "row": row, "layer": layer,
                 "inliers": aligned["inliers"], "transform": aligned["transform"],
-                "_H": aligned["H"], "original_size": aligned["original_size"], "candidate": c,
+                "_H": aligned["H"], "original_size": aligned["original_size"], "candidate": aligned["candidate"],
             })
             return result
 
-    if best_visual and best_visual["inliers"] >= registration.MIN_INLIERS:
-        result.update({
-            "matched": True, "visual_only": True,
-            "inliers": best_visual["inliers"], "transform": best_visual["transform"],
-            "_H": best_visual["H"], "original_size": best_visual["original_size"],
-            "candidate": best_visual["candidate"],
-        })
-    return result
+        if best_visual and best_visual["inliers"] >= registration.MIN_INLIERS:
+            result.update({
+                "matched": True, "visual_only": True,
+                "inliers": best_visual["inliers"], "transform": best_visual["transform"],
+                "_H": best_visual["H"], "original_size": best_visual["original_size"],
+                "candidate": best_visual["candidate"],
+            })
+        return result
+    finally:
+        for _, c in scored:
+            c.pop("_orig_rgb", None)
 
 
 def _load_staged_image(staging_key: str) -> LoadedImage:

@@ -25,10 +25,22 @@ from app.storage import ensure_buckets
 from app.telemetry import init_telemetry
 
 
+def _warmup_security_runtime() -> None:
+    try:
+        from app.security.trustmark_bch.bchecc import get_bch
+        for t in (3, 4, 5, 8):
+            get_bch(t, 137)
+        from app.security.trustmark_onnx import get_deep_model
+        get_deep_model()
+    except Exception:
+        pass
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await asyncio.to_thread(run_migrations)
     await asyncio.to_thread(ensure_buckets)
+    await asyncio.to_thread(_warmup_security_runtime)
     cleanup = asyncio.create_task(cleanup_loop())
     yield
     cleanup.cancel()

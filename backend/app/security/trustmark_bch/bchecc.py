@@ -6,6 +6,10 @@
 # accordance with the terms of the Adobe license agreement accompanying
 # it.
 
+from __future__ import annotations
+
+import functools
+import threading
 from copy import deepcopy
 from dataclasses import dataclass
 
@@ -74,11 +78,7 @@ class BCH:
         return self.ECCstate.exponents[self.modn(i)]
 
     def deg(self, x):
-        count = 0
-        while x >> 1:
-            x = x >> 1
-            count += 1
-        return count
+        return (x.bit_length() - 1) if x > 0 else 0
 
     def ceilop(self, a, b):
         return int((a + b - 1) / b)
@@ -207,24 +207,25 @@ class BCH:
         return bytearray(eccout[: self.ECCstate.ecc_bytes])
 
     def encode(self, data):
-        datalen = len(data)
-        l = self.ceilop(self.ECCstate.m * self.ECCstate.t, 32) - 1
-        ecc_max_words = self.ceilop(31 * 64, 32)
-        r = [0] * ecc_max_words
+        with self._lock:
+            datalen = len(data)
+            l = self.ceilop(self.ECCstate.m * self.ECCstate.t, 32) - 1
+            ecc_max_words = self.ceilop(31 * 64, 32)
+            r = [0] * ecc_max_words
 
-        offset = 0
-        mlen = datalen // 4
-        while mlen > 0:
-            w = self.load4bytes(data[offset : offset + 4])
-            self._encode_word_chunk(w, r, l)
-            offset += 4
-            mlen -= 1
+            offset = 0
+            mlen = datalen // 4
+            while mlen > 0:
+                w = self.load4bytes(data[offset : offset + 4])
+                self._encode_word_chunk(w, r, l)
+                offset += 4
+                mlen -= 1
 
-        for byte_val in data[offset:]:
-            self._encode_trailing_byte(byte_val, r, l)
+            for byte_val in data[offset:]:
+                self._encode_trailing_byte(byte_val, r, l)
 
-        self.ECCstate.ecc_buf = r
-        return self._serialize_ecc_words(r)
+            self.ECCstate.ecc_buf = r
+            return self._serialize_ecc_words(r)
 
     # DECODING HELPERS
 
@@ -253,7 +254,7 @@ class BCH:
 
     def _accumulate_poly_syndromes(self, poly: int, s: int, syn: list[int], t: int) -> None:
         while poly:
-            i = self.deg(poly)
+            i = (poly.bit_length() - 1) if poly > 0 else 0
             for j in range(0, 2 * t, 2):
                 syn[j] ^= self.g_pow((j + 1) * (i + s))
             poly ^= 1 << i
@@ -357,24 +358,25 @@ class BCH:
         return nroots
 
     def decode(self, data, recvecc):
-        self.encode(data)
-        self.ECCstate.errloc = []
+        with self._lock:
+            self.encode(data)
+            self.ECCstate.errloc = []
 
-        eccbuf = self._load_ecc_words(recvecc)
-        syn = self._compute_syndromes(eccbuf)
-        if syn is None:
-            return 0
+            eccbuf = self._load_ecc_words(recvecc)
+            syn = self._compute_syndromes(eccbuf)
+            if syn is None:
+                return 0
 
-        elp = self._berlekamp_massey(syn)
-        if elp is None:
-            return -1
+            elp = self._berlekamp_massey(syn)
+            if elp is None:
+                return -1
 
-        self.ECCstate.elp = elp
-        nroots = self.getroots(len(data), elp)
-        if nroots < 0 or nroots != elp.deg:
-            return -1
+            self.ECCstate.elp = elp
+            nroots = self.getroots(len(data), elp)
+            if nroots < 0 or nroots != elp.deg:
+                return -1
 
-        return self._apply_bitflips(data, recvecc, nroots)
+            return self._apply_bitflips(data, recvecc, nroots)
 
     # CYCLIC TABLE GENERATION
 
@@ -384,11 +386,15 @@ class BCH:
         return hi | lo
 
     def _process_cyclic_step(self, ctx: CyclicContext, data: int, offset: int) -> int:
-        d = self.deg(data)
+        d = (data.bit_length() - 1) if data > 0 else 0
         next_data = data ^ (ctx.g[0] >> (31 - d))
+        g = ctx.g
+        plen = ctx.plen
+        tab = self.ECCstate.cyclic_tab
         for j in range(ctx.ecclen):
-            term = self._accumulate_cyclic_word(ctx.g, d, j, ctx.plen)
-            self.ECCstate.cyclic_tab[j + offset] ^= term
+            hi = ((g[j] << (d + 1)) & 0xFFFFFFFF) if d < 31 else 0
+            lo = (g[j + 1] >> (31 - d)) if (j + 1 < plen) else 0
+            tab[j + offset] ^= (hi | lo)
         return next_data
 
     def _build_cyclic_entry(self, ctx: CyclicContext, i: int, b: int) -> None:
@@ -489,6 +495,7 @@ class BCH:
             x += 1
 
     def __init__(self, t, poly):
+        self._lock = threading.RLock()
         tmp = poly
         m = 0
         while tmp >> 1:
@@ -519,3 +526,32 @@ class BCH:
 
         aexp = self._compute_affine_exp(m)
         self._precompute_elp(m, aexp)
+
+    def clone(self) -> BCH:
+        """Create a new BCH instance with separate working state sharing immutable tables."""
+        inst = BCH.__new__(BCH)
+        inst._lock = threading.RLock()
+        inst.ECCstate = self.params(m=self.ECCstate.m, t=self.ECCstate.t, poly=self.ECCstate.poly)
+        inst.ECCstate.n = self.ECCstate.n
+        inst.ECCstate.ecc_bytes = self.ECCstate.ecc_bytes
+        inst.ECCstate.ecc_bits = self.ECCstate.ecc_bits
+        inst.ECCstate.cyclic_tab = self.ECCstate.cyclic_tab
+        inst.ECCstate.exponents = self.ECCstate.exponents
+        inst.ECCstate.logarithms = self.ECCstate.logarithms
+        inst.ECCstate.elp_pre = self.ECCstate.elp_pre
+        inst.ECCstate.syn = [0] * (2 * self.ECCstate.t)
+        inst.ECCstate.elp = [0] * (self.ECCstate.t + 1)
+        inst.ECCstate.errloc = [0] * self.ECCstate.t
+        inst.ECCstate.ecc_buf = None
+        return inst
+
+
+@functools.lru_cache(maxsize=16)
+def _get_precomputed_bch(t: int, poly: int) -> BCH:
+    return BCH(t, poly)
+
+
+def get_bch(t: int, poly: int) -> BCH:
+    """Factory for BCH instances: reuses cached precomputed tables with independent working state."""
+    proto = _get_precomputed_bch(t, poly)
+    return proto.clone()

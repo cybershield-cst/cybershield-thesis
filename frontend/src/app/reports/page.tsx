@@ -87,7 +87,10 @@ export default function ReportsPage() {
       {error && <p className="error">{error}</p>}
 
       {reports === null ? (
-        <ReportsCardSkeleton />
+        <>
+          <div role="status" className="sr-only">Loading reports…</div>
+          <ReportsCardSkeleton />
+        </>
       ) : (
         <section className="card">
           {reports.length === 0 ? (

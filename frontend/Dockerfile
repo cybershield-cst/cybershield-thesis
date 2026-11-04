@@ -16,7 +16,9 @@ RUN npm run build
 FROM nginxinc/nginx-unprivileged:1.27-alpine
 
 USER 0
-RUN apk update && apk upgrade --no-cache
+RUN apk update && apk upgrade --no-cache \
+    && apk del --no-cache curl \
+    && rm -rf /lib/apk/db /var/cache/apk
 USER 101
 
 COPY nginx/default.conf /etc/nginx/conf.d/default.conf

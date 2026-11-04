@@ -12,7 +12,7 @@ from datetime import timedelta
 from sqlalchemy import text
 
 from app.db import SessionLocal
-from app.storage import delete_ingest_object, ingest_key_for
+from app.storage import cleanup_stale_forensics_staging, delete_ingest_object, ingest_key_for
 
 log = logging.getLogger("cst.maintenance")
 
@@ -53,8 +53,14 @@ def run_cleanup() -> dict:
     for package_id, sender_id in stale:
         delete_ingest_object(ingest_key_for(sender_id, package_id))
 
-    result = {"shares_expired": shares, "packages_failed": len(stale)}
-    if shares or stale:
+    forensics_cleaned = cleanup_stale_forensics_staging(int(STALE_PROCESSING.total_seconds()))
+
+    result = {
+        "shares_expired": shares,
+        "packages_failed": len(stale),
+        "forensics_staged_cleaned": forensics_cleaned,
+    }
+    if any((shares, stale, forensics_cleaned)):
         log.info("Cleanup: %s", result)
     return result
 

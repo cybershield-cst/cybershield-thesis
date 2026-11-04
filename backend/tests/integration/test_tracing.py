@@ -147,7 +147,7 @@ def test_cleanup_expires_shares_and_destroys_their_keys(engine, minio, outbox, d
                {"s": old["share_id"]})
     db.commit()
 
-    assert maintenance.run_cleanup() == {"shares_expired": 2, "packages_failed": 0}
+    assert maintenance.run_cleanup() == {"shares_expired": 2, "packages_failed": 0, "forensics_staged_cleaned": 0}
     status = dict(db.execute(text("SELECT share_id::text, status::text FROM transfer_shares")).all())
     assert status == {old["share_id"]: "EXPIRED", used["share_id"]: "EXPIRED", live["share_id"]: "ACTIVE"}
     keys = dict(db.execute(text("SELECT share_id::text, wrapped_dek IS NOT NULL FROM share_items")).all())

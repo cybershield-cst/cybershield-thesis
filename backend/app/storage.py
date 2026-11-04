@@ -7,7 +7,7 @@ presigned PUT; vault objects are decrypted and streamed by the API.
 """
 import io
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
 from minio import Minio
@@ -206,3 +206,20 @@ def invalidate_share_cache(share_id) -> None:
             _delete(settings.vault_bucket, obj.object_name)
     except Exception as e:
         log.warning("Failed to invalidate share cache for %s: %s", share_id, e)
+
+
+def cleanup_stale_forensics_staging(max_age_seconds: int = 3600) -> int:
+    """Removes orphaned forensics staging objects older than max_age_seconds."""
+    count = 0
+    now = datetime.now(timezone.utc)
+    try:
+        for obj in client.list_objects(bucket_name=settings.vault_bucket, prefix="forensics-staging/",
+                                       recursive=True):
+            last_mod = getattr(obj, "last_modified", None)
+            if last_mod is None or (now - last_mod).total_seconds() > max_age_seconds:
+                _delete(settings.vault_bucket, obj.object_name)
+                count += 1
+    except Exception as e:
+        log.warning("Forensics staging cleanup failed: %s", e)
+    return count
+

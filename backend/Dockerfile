@@ -34,12 +34,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PATH="/opt/venv/bin:$PATH"
 
-# Upgrade base packages to patch OS vulnerabilities, create unprivileged user, and prune package manager database & caches
+# Upgrade base packages to patch OS vulnerabilities, create unprivileged user, and prune package manager caches
 RUN apt-get update && apt-get upgrade -y \
     && useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin apiuser \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/* \
-              /var/lib/dpkg \
               /var/cache/apt \
               /usr/local/lib/python3.12/site-packages/pip* \
               /usr/local/bin/pip* \

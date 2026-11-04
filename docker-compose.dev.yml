@@ -32,7 +32,9 @@ services:
   # Job queue between the API and the worker (app/queue.py). Management UI: http://localhost:15672
   rabbitmq:
     image: rabbitmq:4-management-alpine
+    hostname: rabbitmq
     environment:
+      RABBITMQ_NODENAME: rabbit@rabbitmq
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD}
     ports:

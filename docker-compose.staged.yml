@@ -26,13 +26,6 @@ services:
       timeout: 5s
       retries: 10
       start_period: 5s
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.routers.rustfs-staged.rule=Host(`${RUSTFS_HOST}`)"
-      - "traefik.http.routers.rustfs-staged.entrypoints=websecure"
-      - "traefik.http.routers.rustfs-staged.tls.certresolver=letsencrypt"
-      - "traefik.http.routers.rustfs-staged.service=rustfs-staged"
-      - "traefik.http.services.rustfs-staged.loadbalancer.server.port=9000"
     restart: unless-stopped
 
   # RabbitMQ job queue
@@ -73,7 +66,7 @@ services:
       - "5432"
     volumes:
       # Postgres 18+ keeps data in a versioned subfolder; mount the parent (/var/lib/postgresql)
-      # For migrating existing PG 17 clusters, see docs/POSTGRES_18_UPGRADE_GUIDE.md
+      # For backup, restore, and upgrade procedures, see docs/Backup_and_restore_guide.md
       - pg-data:/var/lib/postgresql
     networks:
       - backend
@@ -159,13 +152,6 @@ services:
     networks:
       - frontend
       - dokploy-network
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.routers.web-staged.rule=Host(`${WEB_HOST}`)"
-      - "traefik.http.routers.web-staged.entrypoints=websecure"
-      - "traefik.http.routers.web-staged.tls.certresolver=letsencrypt"
-      - "traefik.http.routers.web-staged.service=web-staged"
-      - "traefik.http.services.web-staged.loadbalancer.server.port=8080"
     restart: unless-stopped
 
 networks:

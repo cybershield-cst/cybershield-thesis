@@ -44,10 +44,10 @@ def _fetch_storage_metrics(db: Session) -> dict:
     row = db.execute(text("""
         SELECT
             COUNT(*) AS total_files,
-            COALESCE(SUM(file_size_bytes), 0) AS total_bytes,
+            COALESCE(SUM(file_size_bytes) FILTER (WHERE status = 'READY'), 0) AS total_bytes,
             COUNT(*) FILTER (WHERE status = 'READY') AS ready_files,
             COUNT(*) FILTER (WHERE status = 'PROCESSING') AS processing_files,
-            COUNT(*) FILTER (WHERE watermark_enabled = TRUE) AS watermarked_files
+            COUNT(*) FILTER (WHERE watermark_enabled = TRUE AND status = 'READY') AS watermarked_files
         FROM transfer_packages;
     """)).mappings().first()
     return dict(row) if row else {}
@@ -96,7 +96,7 @@ def _fetch_timeline_metrics(db: Session) -> list[dict]:
             uploads AS (
                 SELECT DATE(created_at) AS day, COUNT(*) AS files, COALESCE(SUM(file_size_bytes), 0) AS bytes
                 FROM transfer_packages
-                WHERE created_at >= CURRENT_DATE - INTERVAL '6 days'
+                WHERE created_at >= CURRENT_DATE - INTERVAL '6 days' AND status = 'READY'
                 GROUP BY DATE(created_at)
             ),
             shares AS (
@@ -150,8 +150,8 @@ def get_admin_users(db: Session = Depends(get_db)):
         WITH pkg_agg AS (
             SELECT
                 sender_id,
-                COUNT(package_id) AS files_count,
-                COALESCE(SUM(file_size_bytes), 0) AS total_bytes
+                COUNT(package_id) FILTER (WHERE status = 'READY') AS files_count,
+                COALESCE(SUM(file_size_bytes) FILTER (WHERE status = 'READY'), 0) AS total_bytes
             FROM transfer_packages
             GROUP BY sender_id
         ),

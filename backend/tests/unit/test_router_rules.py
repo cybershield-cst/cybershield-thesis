@@ -188,6 +188,8 @@ def share(**kw):
 def test_share_create_defaults_and_limits():
     s = share()
     assert (s.max_downloads, s.mode, s.proof_px, s.email_link) == (3, "original", 1200, True)
+    for ok_px in (800, 1200, 1600, 2500, 5000):
+        assert share(proof_px=ok_px).proof_px == ok_px
     for bad in ({"max_downloads": 0}, {"max_downloads": 101}, {"proof_px": 1000}, {"mode": "thumbnail"},
                 {"recipient_email": "nope"}):
         with pytest.raises(ValidationError):

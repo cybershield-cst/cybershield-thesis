@@ -18,6 +18,7 @@ log = logging.getLogger("cst.maintenance")
 
 INTERVAL_SECONDS = 300
 STALE_PROCESSING = timedelta(hours=1)
+STALE_FORENSICS_STAGING = timedelta(minutes=10)
 
 
 def run_cleanup() -> dict:
@@ -53,7 +54,7 @@ def run_cleanup() -> dict:
     for package_id, sender_id in stale:
         delete_ingest_object(ingest_key_for(sender_id, package_id))
 
-    forensics_cleaned = cleanup_stale_forensics_staging(int(STALE_PROCESSING.total_seconds()))
+    forensics_cleaned = cleanup_stale_forensics_staging(int(STALE_FORENSICS_STAGING.total_seconds()))
 
     result = {
         "shares_expired": shares,

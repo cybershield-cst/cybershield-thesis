@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import { post } from "@/lib/api";
 
@@ -43,7 +44,12 @@ export function ConfirmRights({
       </label>
       <label className="check-row">
         <input type="checkbox" checked={terms} onChange={(e) => setTerms(e.target.checked)} />
-        <span>I agree to the terms of use</span>
+        <span>
+          I agree to the{" "}
+          <Link href="/terms" target="_blank" rel="noopener noreferrer" style={{ textDecoration: "underline", color: "inherit" }}>
+            terms of use
+          </Link>
+        </span>
       </label>
       <button
         className="small"

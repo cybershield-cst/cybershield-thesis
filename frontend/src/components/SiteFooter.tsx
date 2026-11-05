@@ -15,6 +15,10 @@ export default function SiteFooter() {
               <Link href="/login">Sign in</Link>
               <Link href="/register">Register</Link>
             </div>
+            <div>
+              <span className="eyebrow">Legal</span>
+              <Link href="/terms">Terms of Service</Link>
+            </div>
           </nav>
         </div>
 

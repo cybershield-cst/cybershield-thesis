@@ -306,7 +306,7 @@ def test_share_claim_resend_cooldown_enforced(engine, minio, outbox):
 
 
 def test_proof_px_check_constraint_accepts_expanded_range_and_rejects_out_of_bounds(db):
-    for ok_px in (2500, 5000):
+    for ok_px in (400, 2500, 5000):
         db.execute(
             text(
                 "INSERT INTO transfer_shares (recipient_email, access_token, expires_at, proof_px) "

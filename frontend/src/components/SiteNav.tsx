@@ -172,7 +172,8 @@ const PUBLIC_NAV_ITEMS: NavLinkItem[] = [
   { href: "/register", label: "Register", icon: <RegisterIcon /> },
 ];
 
-function getNavList(signedIn: boolean, isAdmin: boolean): NavLinkItem[] {
+function getNavList(signedIn: boolean | null, isAdmin: boolean): NavLinkItem[] {
+  if (signedIn === null) return [];
   if (!signedIn) return PUBLIC_NAV_ITEMS;
   return isAdmin ? [...APP_NAV_ITEMS, ADMIN_ITEM] : APP_NAV_ITEMS;
 }
@@ -212,16 +213,17 @@ interface SidebarLinkProps {
   item: NavLinkItem;
   active: boolean;
   collapsed: boolean;
+  pathname: string;
 }
 
-function SidebarLink({ item, active, collapsed }: SidebarLinkProps) {
+function SidebarLink({ item, active, collapsed, pathname }: SidebarLinkProps) {
   const className = `sidebar-nav-link ${active ? "active-link" : ""}`;
   return (
     <Link
       href={item.href}
       className={className}
       title={collapsed ? item.label : undefined}
-      aria-current={active ? "page" : undefined}
+      aria-current={pathname === item.href ? "page" : undefined}
     >
       {item.icon}
       {!collapsed && <span>{item.label}</span>}
@@ -230,7 +232,7 @@ function SidebarLink({ item, active, collapsed }: SidebarLinkProps) {
 }
 
 interface SidebarFooterProps {
-  signedIn: boolean;
+  signedIn: boolean | null;
   collapsed: boolean;
   onSignOut: () => void;
 }
@@ -240,7 +242,7 @@ function SidebarFooter({ signedIn, collapsed, onSignOut }: SidebarFooterProps) {
     <div className="sidebar-footer">
       <div className="sidebar-footer-tools">
         <ThemeToggle />
-        {signedIn && (
+        {signedIn === true && (
           <button
             type="button"
             className="sidebar-signout-btn"
@@ -258,7 +260,7 @@ function SidebarFooter({ signedIn, collapsed, onSignOut }: SidebarFooterProps) {
 }
 
 interface SidebarProps {
-  signedIn: boolean;
+  signedIn: boolean | null;
   isAdmin: boolean;
   pathname: string;
   collapsed: boolean;
@@ -305,6 +307,7 @@ function DesktopSidebar({
             item={item}
             active={isItemActive(item.href, pathname)}
             collapsed={collapsed}
+            pathname={pathname}
           />
         ))}
       </nav>
@@ -319,7 +322,7 @@ function DesktopSidebar({
 }
 
 interface MobileNavProps {
-  signedIn: boolean;
+  signedIn: boolean | null;
   isAdmin: boolean;
   pathname: string;
   open: boolean;
@@ -373,7 +376,9 @@ function MobileNavDrawer({
           >
             <div className="mobile-nav-header">
               <span className="eyebrow" style={{ margin: 0 }}>Menu</span>
-              <span className="mobile-nav-badge">{signedIn ? "Signed in" : "Guest"}</span>
+              <span className="mobile-nav-badge">
+                {signedIn === null ? "Loading" : signedIn ? "Signed in" : "Guest"}
+              </span>
             </div>
             <nav className="mobile-nav-list">
               {navList.map((item) => (
@@ -381,13 +386,14 @@ function MobileNavDrawer({
                   key={item.href}
                   href={item.href}
                   className={`mobile-nav-item ${isItemActive(item.href, pathname) ? "active" : ""}`}
+                  aria-current={pathname === item.href ? "page" : undefined}
                   onClick={onClose}
                 >
                   {item.icon}
                   <span>{item.label}</span>
                 </Link>
               ))}
-              {signedIn && (
+              {signedIn === true && (
                 <>
                   <div className="mobile-nav-divider" />
                   <button type="button" className="mobile-nav-signout" onClick={onSignOut}>
@@ -454,10 +460,6 @@ export default function SiteNav() {
     setSignedIn(false);
     setIsAdmin(false);
     router.push("/login");
-  }
-
-  if (signedIn === null) {
-    return <nav className="mono-links desktop-nav" aria-label="Main navigation" />;
   }
 
   return (

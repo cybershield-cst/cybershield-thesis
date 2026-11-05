@@ -41,7 +41,7 @@ export default function SiteFooter() {
         </div>
 
         <div className="footer-bottom muted">
-          © {new Date().getFullYear()} CyberShield · Thesis prototype
+          © {new Date().getFullYear()} CyberShield · Development build v2.0.1
         </div>
       </div>
     </footer>

@@ -339,25 +339,23 @@ function MobileNavDrawer({
   const navList = getNavList(signedIn, isAdmin);
 
   return (
-    <div className="mobile-nav-wrapper">
-      <header className="site mobile-header">
-        <Link href="/" className="brand" onClick={onClose}>
-          <Mark />
-          <span>CyberShield</span>
-        </Link>
-        <div className="header-right">
-          <ThemeToggle />
-          <button
-            type="button"
-            className={`mobile-menu-btn ${open ? "open" : ""}`}
-            onClick={onToggleOpen}
-            aria-label={open ? "Close navigation menu" : "Open navigation menu"}
-            aria-expanded={open}
-          >
-            <MenuToggleIcon open={open} />
-          </button>
-        </div>
-      </header>
+    <header className="site mobile-header">
+      <Link href="/" className="brand" onClick={onClose}>
+        <Mark />
+        <span>CyberShield</span>
+      </Link>
+      <div className="header-right">
+        <ThemeToggle />
+        <button
+          type="button"
+          className={`mobile-menu-btn ${open ? "open" : ""}`}
+          onClick={onToggleOpen}
+          aria-label={open ? "Close navigation menu" : "Open navigation menu"}
+          aria-expanded={open}
+        >
+          <MenuToggleIcon open={open} />
+        </button>
+      </div>
 
       {open && (
         <>
@@ -401,7 +399,7 @@ function MobileNavDrawer({
           </div>
         </>
       )}
-    </div>
+    </header>
   );
 }
 

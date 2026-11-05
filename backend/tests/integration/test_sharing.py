@@ -1,12 +1,14 @@
 import io
 from urllib.parse import unquote
 
+import pytest
 from harness import Client, Photographer, in_days
 
 # pyrefly: ignore [missing-import]
 from images import jpeg, png
 from PIL import Image
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
 from app.security import metadata, provenance, watermark
@@ -301,4 +303,34 @@ def test_share_claim_resend_cooldown_enforced(engine, minio, outbox):
     r_cooldown = client.claim()
     assert r_cooldown.status_code == 429
     assert "Retry-After" in r_cooldown.headers
+
+
+def test_proof_px_check_constraint_accepts_expanded_range_and_rejects_out_of_bounds(db):
+    for ok_px in (400, 2500, 5000):
+        db.execute(
+            text(
+                "INSERT INTO transfer_shares (recipient_email, access_token, expires_at, proof_px) "
+                "VALUES (:email, :token, now() + interval '1 day', :px)"
+            ),
+            {"email": "client@mail.com", "token": f"token_{ok_px}", "px": ok_px},
+        )
+        db.commit()
+        val = db.execute(
+            text("SELECT proof_px FROM transfer_shares WHERE access_token = :token"),
+            {"token": f"token_{ok_px}"},
+        ).scalar()
+        assert val == ok_px
+
+    for bad_px in (399, 5001):
+        with pytest.raises(IntegrityError) as exc_info:
+            db.execute(
+                text(
+                    "INSERT INTO transfer_shares (recipient_email, access_token, expires_at, proof_px) "
+                    "VALUES (:email, :token, now() + interval '1 day', :px)"
+                ),
+                {"email": "client@mail.com", "token": f"token_{bad_px}", "px": bad_px},
+            )
+            db.commit()
+        db.rollback()
+        assert "transfer_shares_proof_px_check" in str(exc_info.value)
 

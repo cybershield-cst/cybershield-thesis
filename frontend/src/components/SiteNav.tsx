@@ -221,6 +221,7 @@ function SidebarLink({ item, active, collapsed }: SidebarLinkProps) {
       href={item.href}
       className={className}
       title={collapsed ? item.label : undefined}
+      aria-current={active ? "page" : undefined}
     >
       {item.icon}
       {!collapsed && <span>{item.label}</span>}
@@ -379,7 +380,7 @@ function MobileNavDrawer({
                 <Link
                   key={item.href}
                   href={item.href}
-                  className={`mobile-nav-item ${pathname === item.href ? "active" : ""}`}
+                  className={`mobile-nav-item ${isItemActive(item.href, pathname) ? "active" : ""}`}
                   onClick={onClose}
                 >
                   {item.icon}
@@ -424,9 +425,9 @@ export default function SiteNav() {
   function toggleCollapse() {
     const next = !collapsed;
     setCollapsed(next);
+    document.documentElement.setAttribute("data-nav-collapsed", String(next));
     try {
       localStorage.setItem("cst-nav-collapsed", String(next));
-      document.documentElement.setAttribute("data-nav-collapsed", String(next));
     } catch {
       // storage unavailable
     }

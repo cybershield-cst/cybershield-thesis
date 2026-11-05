@@ -57,6 +57,40 @@ describe("SiteNav", () => {
     rerender(<SiteNav />);
     await waitFor(() => expect(f).toHaveBeenCalledTimes(2));
   });
+
+  it("marks active sidebar link with aria-current='page' and leaves inactive unset", async () => {
+    mockFetch([{ path: "/auth/me", body: { email: "a@b.c" } }]);
+    nav.pathname = "/dashboard";
+    render(<SiteNav />);
+    const activeLink = await screen.findByRole("link", { name: "My files" });
+    expect(activeLink).toHaveAttribute("aria-current", "page");
+    const inactiveLink = screen.getByRole("link", { name: "Trace" });
+    expect(inactiveLink).not.toHaveAttribute("aria-current");
+  });
+
+  it("marks active mobile navigation link including nested admin routes", async () => {
+    mockFetch([{ path: "/auth/me", body: { email: "a@b.c", is_admin: true } }]);
+    nav.pathname = "/admin/users";
+    const { container } = render(<SiteNav />);
+    await screen.findByRole("link", { name: "Admin" });
+    const toggleButton = screen.getByRole("button", { name: "Open navigation menu" });
+    await userEvent.click(toggleButton);
+    const mobileLinks = container.querySelectorAll(".mobile-nav-item");
+    const mobileAdmin = Array.from(mobileLinks).find((el) => el.textContent?.includes("Admin"));
+    expect(mobileAdmin).toHaveClass("active");
+  });
+
+  it("updates data-nav-collapsed attribute even if localStorage throws", async () => {
+    mockFetch([{ path: "/auth/me", body: { email: "a@b.c" } }]);
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("storage blocked");
+    });
+    render(<SiteNav />);
+    const collapseButton = await screen.findByRole("button", { name: "Collapse navigation" });
+    await userEvent.click(collapseButton);
+    expect(document.documentElement.getAttribute("data-nav-collapsed")).toBe("true");
+    vi.restoreAllMocks();
+  });
 });
 
 describe("RecoveryCodes", () => {

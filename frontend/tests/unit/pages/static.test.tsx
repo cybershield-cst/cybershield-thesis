@@ -1,9 +1,11 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import Home from "@/app/page";
+import TermsPage from "@/app/terms/page";
 
 describe.each([
   ["Home", Home, "The zero-knowledge photo vault. Store securely. Share safely. Trace leaks."],
+  ["Terms", TermsPage, "Terms of Service"],
 ])("%s page", (_, Page, heading) => {
   it("renders its heading", () => {
     render(<Page />);

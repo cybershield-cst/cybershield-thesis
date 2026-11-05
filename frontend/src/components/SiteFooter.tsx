@@ -15,6 +15,10 @@ export default function SiteFooter() {
               <Link href="/login">Sign in</Link>
               <Link href="/register">Register</Link>
             </div>
+            <div>
+              <span className="eyebrow">Legal</span>
+              <Link href="/terms">Terms of Service</Link>
+            </div>
           </nav>
         </div>
 
@@ -37,7 +41,7 @@ export default function SiteFooter() {
         </div>
 
         <div className="footer-bottom muted">
-          © {new Date().getFullYear()} CyberShield · Thesis prototype
+          © {new Date().getFullYear()} CyberShield · Development build v2.0.1
         </div>
       </div>
     </footer>

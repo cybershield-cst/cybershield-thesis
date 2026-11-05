@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+
 export function ConsentBanner({
   rightsOk,
   termsOk,
@@ -28,7 +30,12 @@ export function ConsentBanner({
           checked={termsOk}
           onChange={(e) => onTermsChange(e.target.checked)}
         />
-        <span>I agree to the terms of use</span>
+        <span>
+          I agree to the{" "}
+          <Link href="/terms" target="_blank" rel="noopener noreferrer" style={{ textDecoration: "underline", color: "inherit" }}>
+            terms of use
+          </Link>
+        </span>
       </label>
       {!isOk && (
         <span className="muted small-print">

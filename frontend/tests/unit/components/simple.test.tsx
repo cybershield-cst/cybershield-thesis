@@ -11,10 +11,11 @@ import { nav } from "../../setup";
 describe("SiteFooter", () => {
   it("renders platform links and the current year", () => {
     render(<SiteFooter />);
-    for (const [name, href] of [["Sign in", "/login"], ["Register", "/register"]]) {
+    for (const [name, href] of [["Sign in", "/login"], ["Register", "/register"], ["Terms of Service", "/terms"]]) {
       expect(screen.getByRole("link", { name })).toHaveAttribute("href", href);
     }
     expect(screen.getByText(new RegExp(`© ${new Date().getFullYear()}`))).toBeInTheDocument();
+    expect(screen.getByText(/Development build/i)).toBeInTheDocument();
   });
 });
 

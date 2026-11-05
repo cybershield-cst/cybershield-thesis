@@ -213,6 +213,23 @@ describe("TracePanel", () => {
     expect(screen.getByRole("button", { name: "Save to My reports" })).toBeEnabled();
   });
 
+  it("rejects non-image files before upload", async () => {
+    const onError = vi.fn();
+    const f = mockFetch([]);
+    render(<TracePanel onError={onError} />);
+    const input = document.querySelector("input[type=file]") as HTMLInputElement;
+    fireEvent.change(input, {
+      target: { files: [new File(["mock-file-content"], "mock-document.html", { type: "text/html" })] },
+    });
+    fireEvent.submit(input.form!);
+    await waitFor(() => {
+      expect(onError).toHaveBeenCalledWith(expect.objectContaining({
+        message: "Please upload a valid image file (JPEG, PNG, WebP, TIFF, or HEIC).",
+      }));
+    });
+    expect(f).not.toHaveBeenCalled();
+  });
+
   it("renders live queue position and transitions to completed trace", async () => {
     let pollCount = 0;
     const fn = vi.fn(async (url: string) => {

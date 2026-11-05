@@ -184,6 +184,28 @@ function TraceLoadingCard({
   );
 }
 
+const SUPPORTED_IMAGE_EXTS = new Set([
+  "jpg", "jpeg", "png", "webp", "tiff", "tif", "heic", "heif", "bmp", "avif",
+]);
+
+function isEmptyPlaceholderFile(file: File): boolean {
+  return !file.name && file.size === 0;
+}
+
+function extractUploadedFile(form: HTMLFormElement): File | null {
+  const input = form.querySelector<HTMLInputElement>("input[type=file][name=file]");
+  const candidate = input?.files?.[0] ?? (new FormData(form).get("file") as File | null);
+  if (!candidate) return null;
+  if (candidate instanceof File && isEmptyPlaceholderFile(candidate)) return null;
+  return candidate;
+}
+
+export function isValidImageFile(file: File): boolean {
+  if (file.type && file.type.startsWith("image/")) return true;
+  const ext = file.name.split(".").pop()?.toLowerCase();
+  return Boolean(ext && SUPPORTED_IMAGE_EXTS.has(ext));
+}
+
 /** Upload a leaked image, trace it, and optionally save the result to My reports. */
 export default function TracePanel({
   onError,
@@ -214,8 +236,13 @@ export default function TracePanel({
 
   async function trace(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    const file = new FormData(e.currentTarget).get("file") as File;
+    const file = extractUploadedFile(e.currentTarget);
     if (!file) return;
+
+    if (!isValidImageFile(file)) {
+      onError(new Error("Please upload a valid image file (JPEG, PNG, WebP, TIFF, or HEIC)."));
+      return;
+    }
 
     setBusy(true);
     setResult(null);

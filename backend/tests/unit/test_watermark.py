@@ -53,8 +53,10 @@ def test_capacity():
 # --- opening untrusted files ----------------------------------------------------
 
 def test_open_image_rejects_non_images():
-    with pytest.raises(wm.UnsupportedImage):
+    with pytest.raises(wm.UnsupportedImage) as exc_info:
         wm.open_image(b"this is not an image")
+    assert "Cannot identify image" in str(exc_info.value)
+    assert "BytesIO" not in str(exc_info.value)
 
 
 def test_open_image_only_uses_allowed_decoders():

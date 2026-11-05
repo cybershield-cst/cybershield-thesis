@@ -32,12 +32,25 @@ type JobPollResponse = {
   estimated_wait_s?: number | null;
 };
 
+function isUnsupportedImageError(msg: string): boolean {
+  const lower = msg.toLowerCase();
+  return lower.includes("cannot identify image") || lower.includes("unsupportedimage");
+}
+
+function cleanErrorMessage(rawError?: string): string {
+  if (!rawError) return "Forensic analysis failed";
+  if (isUnsupportedImageError(rawError)) {
+    return "The uploaded file is not a supported image format. Please upload a JPEG, PNG, WebP, or TIFF image.";
+  }
+  return rawError;
+}
+
 function handlePollStatus(res: JobPollResponse): Partial<Trace> | null {
   if (res.status === "COMPLETED" && res.result) {
     return res.result;
   }
   if (res.status === "FAILED") {
-    throw new Error(res.error || "Forensic analysis failed");
+    throw new Error(cleanErrorMessage(res.error));
   }
   return null;
 }

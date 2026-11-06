@@ -290,6 +290,29 @@ describe("TracePanel", () => {
     expect(f).not.toHaveBeenCalled();
   });
 
+  it("clears prior results when a subsequent upload is rejected", async () => {
+    const onError = vi.fn();
+    mockFetch([{ method: "POST", path: /^\/forensics\/trace/, body: found }]);
+    render(<TracePanel onError={onError} />);
+    await upload();
+    expect(await screen.findByText("Match found")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save to My reports" })).toBeInTheDocument();
+
+    const input = document.querySelector("input[type=file]") as HTMLInputElement;
+    fireEvent.change(input, {
+      target: { files: [new File(["not an image"], "document.pdf", { type: "application/pdf" })] },
+    });
+    fireEvent.submit(input.form!);
+
+    await waitFor(() => {
+      expect(onError).toHaveBeenCalledWith(expect.objectContaining({
+        message: "Please upload a valid image file (JPEG, PNG, WebP, TIFF, or HEIC).",
+      }));
+    });
+    expect(screen.queryByText("Match found")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Save to My reports" })).not.toBeInTheDocument();
+  });
+
   it("renders live queue position and transitions to completed trace", async () => {
     let pollCount = 0;
     const fn = vi.fn(async (url: string) => {

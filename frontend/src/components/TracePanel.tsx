@@ -279,14 +279,16 @@ export default function TracePanel({
     const file = extractUploadedFile(e.currentTarget);
     if (!file) return;
 
+    setResult(null);
+    setRaw(null);
+    setSaved(false);
+
     if (!isValidImageFile(file)) {
       onError(new Error("Please upload a valid image file (JPEG, PNG, WebP, TIFF, or HEIC)."));
       return;
     }
 
     setBusy(true);
-    setResult(null);
-    setSaved(false);
     setQueueStatus(null);
 
     try {

@@ -193,8 +193,10 @@ def open_image(image_bytes: bytes, formats=SUPPORTED_FORMATS, max_pixels: int | 
     allowed = _get_allowed_formats(formats)
     try:
         img = Image.open(io.BytesIO(image_bytes), formats=allowed)
-    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError) as e:
-        raise UnsupportedImage(str(e)) from e
+    except UnidentifiedImageError:
+        raise UnsupportedImage("Cannot identify image: unsupported format or not an image file") from None
+    except (OSError, ValueError, Image.DecompressionBombError) as e:
+        raise UnsupportedImage(f"Corrupted or invalid image: {e}") from e
     limit = MAX_PIXELS if max_pixels is None else max_pixels
     _validate_image_dimensions(img.size[0], img.size[1], limit)
     return img

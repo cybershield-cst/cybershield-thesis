@@ -184,6 +184,68 @@ function TraceLoadingCard({
   );
 }
 
+const SUPPORTED_IMAGE_EXTS = new Set([
+  "jpg", "jpeg", "png", "webp", "tiff", "tif", "bmp", "heic", "heif", "mpo",
+]);
+
+const SUPPORTED_IMAGE_MIMES = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/tiff",
+  "image/bmp",
+  "image/x-ms-bmp",
+  "image/heic",
+  "image/heif",
+  "image/mpo",
+  "image/x-mpo",
+]);
+
+/**
+ * Checks if a candidate file is an empty placeholder emitted by some browser implementations.
+ *
+ * @param file - The file to inspect.
+ * @returns True if the file has no name and zero bytes.
+ */
+function isEmptyPlaceholderFile(file: File): boolean {
+  return !file.name && file.size === 0;
+}
+
+/**
+ * Extracts the uploaded file from the HTML form element or its file input.
+ *
+ * @param form - The HTML form submitted by the user.
+ * @returns The File instance if present and valid, null otherwise.
+ */
+function extractUploadedFile(form: HTMLFormElement): File | null {
+  const input = form.querySelector<HTMLInputElement>("input[type=file][name=file]");
+  const candidate = input?.files?.[0] ?? (new FormData(form).get("file") as File | null);
+  if (!candidate) return null;
+  if (candidate instanceof File && isEmptyPlaceholderFile(candidate)) return null;
+  return candidate;
+}
+
+/**
+ * Validates that an uploaded file matches backend-supported image formats.
+ * Rejects unsupported image formats such as GIF, SVG, and AVIF.
+ *
+ * @param file - The file to validate.
+ * @returns True if the file is a supported image format, false otherwise.
+ */
+export function isValidImageFile(file: File): boolean {
+  const ext = file.name ? file.name.split(".").pop()?.toLowerCase() : undefined;
+  const isExtSupported = Boolean(ext && SUPPORTED_IMAGE_EXTS.has(ext));
+
+  if (file.type) {
+    if (!SUPPORTED_IMAGE_MIMES.has(file.type)) {
+      return false;
+    }
+    return true;
+  }
+
+  return isExtSupported;
+}
+
 /** Upload a leaked image, trace it, and optionally save the result to My reports. */
 export default function TracePanel({
   onError,
@@ -214,12 +276,19 @@ export default function TracePanel({
 
   async function trace(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    const file = new FormData(e.currentTarget).get("file") as File;
+    const file = extractUploadedFile(e.currentTarget);
     if (!file) return;
 
-    setBusy(true);
     setResult(null);
+    setRaw(null);
     setSaved(false);
+
+    if (!isValidImageFile(file)) {
+      onError(new Error("Please upload a valid image file (JPEG, PNG, WebP, TIFF, or HEIC)."));
+      return;
+    }
+
+    setBusy(true);
     setQueueStatus(null);
 
     try {
@@ -259,7 +328,7 @@ export default function TracePanel({
           <input
             name="file"
             type="file"
-            accept="image/*,.heic,.heif"
+            accept=".jpg,.jpeg,.png,.webp,.tiff,.tif,.bmp,.heic,.heif,.mpo,image/jpeg,image/png,image/webp,image/tiff,image/bmp,image/heic,image/heif"
             required
             style={{ flex: "1 1 auto", minWidth: 0 }}
           />

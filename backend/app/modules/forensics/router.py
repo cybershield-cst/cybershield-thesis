@@ -31,6 +31,7 @@ from app.db import get_db
 from app.jobs.forensics import MAX_TRACE_BYTES
 from app.modules.auth.tokens import current_private_key, current_user
 from app.queue import enqueue_forensics, get_job_status, run_forensics
+from app.security import watermark
 from app.security.kdf import base_key_for, decrypt, encrypt, new_dek, open_sealed, package_aad, report_aad, seal
 from app.storage import (
     delete_vault_object,
@@ -145,9 +146,17 @@ def _handle_provided_staging_key(staging_key: str, user_id: UUID | str) -> str:
 
 
 def _stage_uploaded_file(file: UploadFile, user_id: UUID | str) -> str:
+    """Validate uploaded file as a supported image and stage it into vault storage."""
     data = file.file.read(MAX_TRACE_BYTES + 1)
     if len(data) > MAX_TRACE_BYTES:
         raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "File too large")
+    try:
+        watermark.open_image(data)
+    except watermark.UnsupportedImage as e:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"The uploaded file is not a supported image format: {e}",
+        ) from e
     key = f"forensics-staging/{user_id}/{uuid.uuid4()}"
     write_vault_object(key, data)
     return key

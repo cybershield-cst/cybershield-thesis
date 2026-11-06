@@ -1,11 +1,54 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import TracePanel, { describeChanges, normalize, TraceResult, viaText } from "@/components/TracePanel";
+import TracePanel, { describeChanges, isValidImageFile, normalize, TraceResult, viaText } from "@/components/TracePanel";
+import { cleanErrorMessage } from "@/components/trace/TraceService";
 import { found, foundAligned, notFound, provenance } from "../../fixtures";
 import { bodyOf, mockFetch } from "../../helpers";
 
 const body = () => document.querySelector(".trace-body") as HTMLElement;
+
+describe("isValidImageFile", () => {
+  it("accepts supported formats including MPO and HEIC", () => {
+    expect(isValidImageFile(new File(["x"], "photo.jpg", { type: "image/jpeg" }))).toBe(true);
+    expect(isValidImageFile(new File(["x"], "photo.png", { type: "image/png" }))).toBe(true);
+    expect(isValidImageFile(new File(["x"], "photo.webp", { type: "image/webp" }))).toBe(true);
+    expect(isValidImageFile(new File(["x"], "photo.tiff", { type: "image/tiff" }))).toBe(true);
+    expect(isValidImageFile(new File(["x"], "photo.bmp", { type: "image/bmp" }))).toBe(true);
+    expect(isValidImageFile(new File(["x"], "photo.mpo", { type: "" }))).toBe(true);
+    expect(isValidImageFile(new File(["x"], "photo.heic", { type: "image/heic" }))).toBe(true);
+  });
+
+  it("rejects unsupported formats such as GIF, SVG, and AVIF", () => {
+    expect(isValidImageFile(new File(["x"], "anim.gif", { type: "image/gif" }))).toBe(false);
+    expect(isValidImageFile(new File(["x"], "vector.svg", { type: "image/svg+xml" }))).toBe(false);
+    expect(isValidImageFile(new File(["x"], "modern.avif", { type: "image/avif" }))).toBe(false);
+    expect(isValidImageFile(new File(["x"], "script.js", { type: "text/javascript" }))).toBe(false);
+  });
+});
+
+describe("cleanErrorMessage", () => {
+  it("normalizes corrupted image errors separately", () => {
+    const err = "Cannot trace file: Corrupted or invalid image: image file is truncated (45 bytes not processed)";
+    expect(cleanErrorMessage(err)).toBe(
+      "The uploaded image file is corrupted or invalid. Please check the file and try again."
+    );
+  });
+
+  it("normalizes unsupported format errors", () => {
+    const err = "Cannot trace file: Cannot identify image: unsupported format or not an image file";
+    expect(cleanErrorMessage(err)).toBe(
+      "The uploaded file is not a supported image format. Please upload a JPEG, PNG, WebP, or TIFF image."
+    );
+  });
+
+  it("preserves unrelated error messages and provides fallback for undefined", () => {
+    expect(cleanErrorMessage("Network timeout connecting to worker")).toBe(
+      "Network timeout connecting to worker"
+    );
+    expect(cleanErrorMessage()).toBe("Forensic analysis failed");
+  });
+});
 
 describe("describeChanges", () => {
   it("reports no change", () => {
@@ -211,6 +254,63 @@ describe("TracePanel", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Save to My reports" }));
     await waitFor(() => expect(onError).toHaveBeenCalledTimes(2));
     expect(screen.getByRole("button", { name: "Save to My reports" })).toBeEnabled();
+  });
+
+  it("rejects non-image files before upload", async () => {
+    const onError = vi.fn();
+    const f = mockFetch([]);
+    render(<TracePanel onError={onError} />);
+    const input = document.querySelector("input[type=file]") as HTMLInputElement;
+    fireEvent.change(input, {
+      target: { files: [new File(["mock-file-content"], "mock-document.html", { type: "text/html" })] },
+    });
+    fireEvent.submit(input.form!);
+    await waitFor(() => {
+      expect(onError).toHaveBeenCalledWith(expect.objectContaining({
+        message: "Please upload a valid image file (JPEG, PNG, WebP, TIFF, or HEIC).",
+      }));
+    });
+    expect(f).not.toHaveBeenCalled();
+  });
+
+  it("rejects unsupported image formats like GIF, SVG, and AVIF", async () => {
+    const onError = vi.fn();
+    const f = mockFetch([]);
+    render(<TracePanel onError={onError} />);
+    const input = document.querySelector("input[type=file]") as HTMLInputElement;
+    fireEvent.change(input, {
+      target: { files: [new File(["gif-bytes"], "animation.gif", { type: "image/gif" })] },
+    });
+    fireEvent.submit(input.form!);
+    await waitFor(() => {
+      expect(onError).toHaveBeenCalledWith(expect.objectContaining({
+        message: "Please upload a valid image file (JPEG, PNG, WebP, TIFF, or HEIC).",
+      }));
+    });
+    expect(f).not.toHaveBeenCalled();
+  });
+
+  it("clears prior results when a subsequent upload is rejected", async () => {
+    const onError = vi.fn();
+    mockFetch([{ method: "POST", path: /^\/forensics\/trace/, body: found }]);
+    render(<TracePanel onError={onError} />);
+    await upload();
+    expect(await screen.findByText("Match found")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save to My reports" })).toBeInTheDocument();
+
+    const input = document.querySelector("input[type=file]") as HTMLInputElement;
+    fireEvent.change(input, {
+      target: { files: [new File(["not an image"], "document.pdf", { type: "application/pdf" })] },
+    });
+    fireEvent.submit(input.form!);
+
+    await waitFor(() => {
+      expect(onError).toHaveBeenCalledWith(expect.objectContaining({
+        message: "Please upload a valid image file (JPEG, PNG, WebP, TIFF, or HEIC).",
+      }));
+    });
+    expect(screen.queryByText("Match found")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Save to My reports" })).not.toBeInTheDocument();
   });
 
   it("renders live queue position and transitions to completed trace", async () => {

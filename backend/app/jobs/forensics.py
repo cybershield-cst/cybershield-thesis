@@ -270,7 +270,8 @@ def _register(db, leak_rgb: np.ndarray, user_id: UUID, candidates: list[dict]) -
             c.pop("_orig_rgb", None)
 
 
-def _load_staged_image(staging_key: str) -> LoadedImage:
+def _fetch_bounded_staged_data(staging_key: str) -> bytes:
+    """Fetch staged file bytes from vault storage, verifying size bounds."""
     sz = vault_object_size(staging_key)
     if sz is None:
         raise ValueError(f"Staged file {staging_key} not found")
@@ -281,7 +282,17 @@ def _load_staged_image(staging_key: str) -> LoadedImage:
     if len(data) > MAX_TRACE_BYTES:
         delete_vault_object(staging_key)
         raise ValueError(f"Staged file exceeds {MAX_TRACE_BYTES} bytes")
-    img = watermark.load(data)
+    return data
+
+
+def _load_staged_image(staging_key: str) -> LoadedImage:
+    """Load and validate staged suspect image, translating unsupported errors cleanly."""
+    data = _fetch_bounded_staged_data(staging_key)
+    try:
+        img = watermark.load(data)
+    except watermark.UnsupportedImage as e:
+        delete_vault_object(staging_key)
+        raise ValueError(f"Cannot trace file: {e}") from e
     return LoadedImage(data=data, img=img, fmt=img.format)
 
 

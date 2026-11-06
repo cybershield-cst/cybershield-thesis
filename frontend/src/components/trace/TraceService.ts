@@ -32,13 +32,28 @@ type JobPollResponse = {
   estimated_wait_s?: number | null;
 };
 
-function isUnsupportedImageError(msg: string): boolean {
-  const lower = msg.toLowerCase();
-  return lower.includes("cannot identify image") || lower.includes("unsupportedimage");
+const UNSUPPORTED_PATTERNS = ["cannot identify image", "unsupportedimage", "unsupported format"];
+
+function isCorruptedImageError(msg: string): boolean {
+  return msg.toLowerCase().includes("corrupted or invalid image");
 }
 
-function cleanErrorMessage(rawError?: string): string {
+function isUnsupportedImageError(msg: string): boolean {
+  const lower = msg.toLowerCase();
+  return UNSUPPORTED_PATTERNS.some((pattern) => lower.includes(pattern));
+}
+
+/**
+ * Normalizes backend decoder and worker errors into user-friendly messages.
+ *
+ * @param rawError - The raw error string returned from the backend/worker.
+ * @returns A user-friendly error message.
+ */
+export function cleanErrorMessage(rawError?: string): string {
   if (!rawError) return "Forensic analysis failed";
+  if (isCorruptedImageError(rawError)) {
+    return "The uploaded image file is corrupted or invalid. Please check the file and try again.";
+  }
   if (isUnsupportedImageError(rawError)) {
     return "The uploaded file is not a supported image format. Please upload a JPEG, PNG, WebP, or TIFF image.";
   }

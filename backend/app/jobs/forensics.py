@@ -271,6 +271,7 @@ def _register(db, leak_rgb: np.ndarray, user_id: UUID, candidates: list[dict]) -
 
 
 def _fetch_bounded_staged_data(staging_key: str) -> bytes:
+    """Fetch staged file bytes from vault storage, verifying size bounds."""
     sz = vault_object_size(staging_key)
     if sz is None:
         raise ValueError(f"Staged file {staging_key} not found")
@@ -285,6 +286,7 @@ def _fetch_bounded_staged_data(staging_key: str) -> bytes:
 
 
 def _load_staged_image(staging_key: str) -> LoadedImage:
+    """Load and validate staged suspect image, translating unsupported errors cleanly."""
     data = _fetch_bounded_staged_data(staging_key)
     try:
         img = watermark.load(data)

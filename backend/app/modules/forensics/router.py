@@ -146,6 +146,7 @@ def _handle_provided_staging_key(staging_key: str, user_id: UUID | str) -> str:
 
 
 def _stage_uploaded_file(file: UploadFile, user_id: UUID | str) -> str:
+    """Validate uploaded file as a supported image and stage it into vault storage."""
     data = file.file.read(MAX_TRACE_BYTES + 1)
     if len(data) > MAX_TRACE_BYTES:
         raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "File too large")

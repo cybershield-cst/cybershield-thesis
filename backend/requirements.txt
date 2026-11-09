@@ -1,5 +1,5 @@
 fastapi
-uvicorn[standard]>=0.54  # forwarded-allow-ips accepts a subnet (docker-compose.yml)
+uvicorn[standard]>=0.54  # forwarded-allow-ips accepts a subnet (FORWARDED_ALLOW_IPS in Dockerfile)
 sqlalchemy>=2.0,<2.1.0
 psycopg[binary]
 pydantic-settings

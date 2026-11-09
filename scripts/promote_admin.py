@@ -1,21 +1,36 @@
 """CLI script to promote a user account to Administrator.
 
+The account must already exist: register it in the web app first (/register), so its
+key pair is created and wrapped.
+
 Usage:
     python scripts/promote_admin.py <email> [database_url]
+
+Inside the running backend container (no local Python packages needed; DATABASE_URL
+is already set there). Run from the repo root:
+    docker compose -f docker-compose.dev.yml exec -T backend python - admin@example.com < scripts/promote_admin.py
 
 Examples:
     python scripts/promote_admin.py admin@theconsortia.tech
     python scripts/promote_admin.py admin@theconsortia.tech "postgresql+psycopg://postgres:secret@host:5432/cybershield"
+
+The database URL is taken from, in order: the second argument, the DATABASE_URL
+environment variable, DATABASE_URL in a .env file (current directory, backend/, or
+next to this script), then the local dev default.
 """
 
 import os
-import sys
 import socket
+import sys
 from pathlib import Path
+
 from sqlalchemy import create_engine, text
+
+DEFAULT_DATABASE_URL = "postgresql+psycopg://postgres:postgres@localhost:5432/cybershield"
 
 
 def fix_host_if_outside_docker(url: str) -> str:
+    """Swap the compose host name `postgres` for localhost when it doesn't resolve here."""
     if "@postgres" in url:
         try:
             socket.gethostbyname("postgres")
@@ -24,61 +39,62 @@ def fix_host_if_outside_docker(url: str) -> str:
     return url
 
 
+def _env_file_candidates() -> list[Path]:
+    here = Path(sys.argv[0]).resolve().parent if sys.argv[0] not in ("", "-") else Path.cwd()
+    return [
+        Path.cwd() / ".env",
+        Path.cwd() / "backend" / ".env",
+        here.parent / "backend" / ".env",
+        here.parent / ".env",
+    ]
+
+
+def _database_url_from_env_file(path: Path) -> str | None:
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        line = line.strip()
+        if line.startswith("DATABASE_URL="):
+            value = line.split("=", 1)[1].strip().strip('"').strip("'")
+            if value:
+                return value
+    return None
+
+
 def resolve_database_url() -> str:
-    raw_url = None
-
-    # 1. Passed as second CLI argument
     if len(sys.argv) >= 3 and sys.argv[2].strip():
-        raw_url = sys.argv[2].strip()
+        return fix_host_if_outside_docker(sys.argv[2].strip())
+    if os.environ.get("DATABASE_URL", "").strip():
+        return fix_host_if_outside_docker(os.environ["DATABASE_URL"].strip())
+    for path in _env_file_candidates():
+        if path.is_file() and (value := _database_url_from_env_file(path)):
+            return fix_host_if_outside_docker(value)
+    return DEFAULT_DATABASE_URL
 
-    # 2. Set in environment variable
-    elif os.environ.get("DATABASE_URL"):
-        raw_url = os.environ["DATABASE_URL"].strip()
 
-    # 3. Look for DATABASE_URL in .env files
-    if not raw_url:
-        candidates = [
-            Path.cwd() / ".env",
-            Path.cwd() / "backend" / ".env",
-            Path(__file__).resolve().parent.parent / "backend" / ".env",
-            Path(__file__).resolve().parent.parent / ".env",
-        ]
-        for path in candidates:
-            if path.is_file():
-                try:
-                    for line in path.read_text(encoding="utf-8").splitlines():
-                        line = line.strip()
-                        if line.startswith("DATABASE_URL="):
-                            val = line.split("=", 1)[1].strip().strip('"').strip("'")
-                            if val:
-                                raw_url = val
-                                break
-                    if raw_url:
-                        break
-                except Exception:
-                    pass
-
-    # 4. Default to local dev postgres
-    if not raw_url:
-        raw_url = "postgresql+psycopg://postgres:postgres@localhost:5432/cybershield"
-
-    return fix_host_if_outside_docker(raw_url)
+def _print_connection_help(email: str) -> None:
+    print("\nTip: if you are connecting to a remote staging or production database, supply the connection string:")
+    print(f'    python scripts/promote_admin.py {email} "postgresql+psycopg://user:password@host:port/dbname"')
+    print("Or set the environment variable first:")
+    print('    bash:       export DATABASE_URL="postgresql+psycopg://user:password@host:port/dbname"')
+    print('    PowerShell: $env:DATABASE_URL="postgresql+psycopg://user:password@host:port/dbname"')
 
 
 def promote_user(email: str, db_url: str) -> None:
-    masked_url = db_url.split("@")[-1] if "@" in db_url else db_url
-    print(f"Connecting to database at '{masked_url}'...")
+    host_part = db_url.split("@")[-1] if "@" in db_url else db_url  # never print the password
+    print(f"Connecting to database at '{host_part}'...")
 
     try:
         engine = create_engine(db_url)
         with engine.begin() as conn:
             row = conn.execute(
-                text("SELECT user_id, is_admin FROM users WHERE email = :email;"),
+                text("SELECT user_id, is_admin FROM users WHERE email = :email"),
                 {"email": email},
             ).fetchone()
-
             if not row:
-                print(f"Error: User with email '{email}' does not exist in the database.")
+                print(f"Error: no user with email '{email}'. Register the account in the web app first.")
                 sys.exit(1)
 
             user_id, is_admin = row
@@ -87,25 +103,21 @@ def promote_user(email: str, db_url: str) -> None:
                 return
 
             conn.execute(
-                text("UPDATE users SET is_admin = TRUE WHERE user_id = :user_id;"),
+                text("UPDATE users SET is_admin = TRUE WHERE user_id = :user_id"),
                 {"user_id": user_id},
             )
-            print(f"Success: User '{email}' (ID: {user_id}) has been promoted to Administrator.")
+            print(f"Success: user '{email}' (ID: {user_id}) has been promoted to Administrator.")
     except Exception as exc:
         print(f"\nDatabase error: {exc}")
-        print("\nTip: If you are connecting to a remote staging or production database, supply the connection string:")
-        print(f"    python scripts/promote_admin.py {email} \"postgresql+psycopg://user:password@host:port/dbname\"")
-        print("Or set the environment variable:")
-        print("    $env:DATABASE_URL=\"postgresql+psycopg://user:password@host:port/dbname\"")
+        _print_connection_help(email)
         sys.exit(1)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2:
+    if len(sys.argv) < 2 or not sys.argv[1].strip():
         print("Usage: python scripts/promote_admin.py <email> [database_url]")
         sys.exit(1)
 
-    target_email = sys.argv[1].strip()
-    db_connection_url = resolve_database_url()
-    promote_user(target_email, db_connection_url)
-
+    # Sign-up stores emails lower-cased (auth/router.py), so match that here
+    target_email = sys.argv[1].strip().lower()
+    promote_user(target_email, resolve_database_url())

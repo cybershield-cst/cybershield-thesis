@@ -5,7 +5,9 @@ Secret A is the server env var and Secret B is something only a real user holds:
 
   * Sender:    Secret B = Argon2id(password). Unwraps the sender's X25519 private
                key at login; for the session it is kept in Redis, encrypted with
-               KEYSTORE_KEK and never persisted to disk (security.keystore).
+               KEYSTORE_KEK (security.keystore). It stays off disk only because the
+               compose files run Redis with --save "" --appendonly no; a Redis with
+               RDB/AOF enabled would write the encrypted blob to disk.
   * Recipient: Secret B = the share link token. The server stores only its hash.
 
 Package flow:

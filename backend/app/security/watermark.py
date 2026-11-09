@@ -116,8 +116,8 @@ _C = _dct_matrix().astype(np.float32)
 
 # Memory: the image is processed in horizontal strips of whole 8x8 block rows, in
 # float32. Blocks are independent (each carries the bit of its global block index), so
-# strips change nothing in the result; they only bound the working set. A 24 MP
-# delivery needed ~1.6 GB with whole-image float64 arrays.
+# strips change nothing in the result; they only bound the working set. With whole-image
+# float64 arrays, a 24 MP image needed ~1.6 GB (deliveries now reach ORIGINAL_MAX_PIXELS).
 STRIP_ROWS = 64 * BLOCK
 
 # MASK_RADIUS: this spans wide enough that the texture mask smoothly fades between areas

@@ -23,6 +23,11 @@ log = logging.getLogger("cst.storage")
 _MISSING = {"NoSuchKey", "NoSuchObject", "ResourceNotFound"}
 _META = "x-amz-meta-"
 CACHE_TTL_DAYS = 1
+# Raw uploads are unencrypted. The ingest job deletes them as soon as it finishes, but one
+# that is dead-lettered (or never picked up) would leave the plaintext behind, so the
+# whole ingest bucket expires after a day. Ingest retries stop within minutes
+# (worker.MAX_ATTEMPTS); a job that finds its upload already expired fails the package.
+INGEST_TTL_DAYS = 1
 
 
 def _client(endpoint: str) -> Minio:
@@ -44,7 +49,8 @@ _public = _client(settings.minio_public_endpoint) if settings.minio_public_endpo
 
 
 def ensure_buckets() -> None:
-    """Create both buckets if missing, and expire cached recipient copies after a day.
+    """Create both buckets if missing, and expire leftover raw uploads and cached
+    recipient copies after a day.
     Idempotent; run by the API and the worker at startup (either may start first)."""
     for bucket in (settings.ingest_bucket, settings.vault_bucket):
         if client.bucket_exists(bucket_name=bucket):
@@ -64,6 +70,14 @@ def ensure_buckets() -> None:
             Rule(ENABLED, rule_filter=Filter(prefix="forensics-staging/"),
                  rule_id="expire-forensics-staging",
                  expiration=Expiration(days=1)),
+        ]),
+    )
+    client.set_bucket_lifecycle(
+        bucket_name=settings.ingest_bucket,
+        config=LifecycleConfig([
+            Rule(ENABLED, rule_filter=Filter(prefix=""),
+                 rule_id="expire-leftover-raw-uploads",
+                 expiration=Expiration(days=INGEST_TTL_DAYS)),
         ]),
     )
 

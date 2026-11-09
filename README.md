@@ -1,6 +1,6 @@
 # CyberShield
 
-CyberShield is a secure photo vault and transfer platform. Encryption happens on the server, not in the browser. It encrypts high-resolution images at rest with split-secret envelope encryption (each file has its own key, and unlocking it needs both a server secret and the owner's password or the recipient's link), delivers watermarked proof copies to recipients, and logs provenance using C2PA credentials so leaked images can be traced back to their source.
+CyberShield is a secure photo vault and transfer platform. Encryption happens on the server, not in the browser. It encrypts high-resolution images at rest with split-secret envelope encryption (each file has its own key; unlocking it needs a server secret plus the owner's password or recovery key, or the recipient's link; while the owner is signed in, the server keeps their unlocked key for the session in Redis, encrypted with a server-held key, so it is not zero-knowledge), delivers watermarked proof copies to recipients, and logs provenance using C2PA credentials so leaked images can be traced back to their source.
 
 ---
 
@@ -39,7 +39,7 @@ The fastest way to get the entire stack running is using Docker Compose.
 Start all services (Database, Redis, RabbitMQ, RustFS object storage, Jaeger, Backend API, Worker, and Web frontend):
 
 ```bash
-docker compose -f docker-compose.local.yml up --build -d
+docker compose -f docker-compose.dev.yml up --build -d
 ```
 
 ### 3. Open Services in Your Browser
@@ -55,15 +55,22 @@ docker compose -f docker-compose.local.yml up --build -d
 
 Because each account's private key is generated on the server at sign-up and wrapped with split-secret keys (a server secret plus Argon2id of the password), and sign-in requires TOTP MFA, an administrator must first register an account via the web application (`/register`) so their cryptographic key pair is generated and wrapped properly.
 
-Once registered, promote the account to Administrator using SQL:
+Once registered, promote the account with `scripts/promote_admin.py`. It checks the account exists, matches the email the way sign-up stores it (lower case), and does nothing if the account is already an administrator.
 
-```sql
-UPDATE users SET is_admin = TRUE WHERE email = 'admin@example.com';
+Run it inside the backend container (from the repo root; `DATABASE_URL` is already set there):
+```bash
+docker compose -f docker-compose.dev.yml exec -T backend python - admin@example.com < scripts/promote_admin.py
 ```
 
-Or execute it directly via Docker:
+Or from your host (needs `sqlalchemy` and `psycopg` installed). It reads `DATABASE_URL` from the environment or `.env`, or takes it as a second argument:
 ```bash
-docker compose -f docker-compose.local.yml exec postgres psql -U cst -d cst -c "UPDATE users SET is_admin = TRUE WHERE email = 'admin@example.com';"
+python scripts/promote_admin.py admin@example.com
+python scripts/promote_admin.py admin@example.com "postgresql+psycopg://user:password@host:5432/dbname"
+```
+
+The equivalent SQL, if you prefer to run it yourself:
+```sql
+UPDATE users SET is_admin = TRUE WHERE email = 'admin@example.com';
 ```
 
 To verify the administrator status:
@@ -82,7 +89,7 @@ If you are developing backend or frontend code directly on your host machine:
 Run only the backing infrastructure in Docker:
 
 ```bash
-docker compose -f docker-compose.local.yml up postgres redis rabbitmq rustfs -d
+docker compose -f docker-compose.dev.yml up postgres redis rabbitmq rustfs -d
 ```
 
 Database migrations run automatically on the first start of the Postgres container. You can also manually apply them anytime:

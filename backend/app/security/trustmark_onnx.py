@@ -75,7 +75,7 @@ class TrustMarkONNX:
         scale = self.concentrate_wm_region
         width, height = in_image.size
         aspect_ratio = max(width / height, height / width)
-        out_im = in_image.copy()
+        out_im = in_image  # crop() returns a new image, so no full-size copy is needed
 
         if aspect_ratio > self.aspect_ratio_lim:
             square_size = min(width, height)
@@ -171,15 +171,20 @@ class TrustMarkONNX:
         residual = residual - residual_mean_c
 
         # Upscale residual to original patch dimensions using fast OpenCV bilinear interpolation
-        res_h_w = cv2.resize(residual[0].transpose(1, 2, 0), (w, h), interpolation=cv2.INTER_LINEAR)
+        stego_patch = cv2.resize(residual[0].transpose(1, 2, 0), (w, h), interpolation=cv2.INTER_LINEAR)
 
-        # Modulate cover patch by watermark strength and restore to [0, 255]
-        cover_np = np.array(cover_image, dtype=np.float32) / 127.5 - 1.0
-        stego_patch = np.clip(res_h_w * WM_STRENGTH + cover_np, -1.0, 1.0) * 127.5 + 127.5
+        # Add the scaled residual to the cover patch in [0, 255]. Same result as
+        # clip(res * s + cover / 127.5 - 1, -1, 1) * 127.5 + 127.5, but done in place in the
+        # one full-size float32 buffer: at 24 MP each such array is ~290 MB, and the
+        # expression form made five of them.
+        stego_patch *= 127.5 * WM_STRENGTH
+        np.add(stego_patch, np.asarray(cover_image), out=stego_patch)
+        np.clip(stego_patch, 0.0, 255.0, out=stego_patch)
+        del cover_image
 
-        # Feather blend back onto cover image
-        stego_final = self.put_the_image_after_processing(stego_patch, np.asarray(in_cover_image).astype(np.uint8))
-        return Image.fromarray(stego_final.astype(np.uint8))
+        # Feather blend back onto cover image (RGB, so the array is already uint8)
+        stego_final = self.put_the_image_after_processing(stego_patch, np.asarray(in_cover_image))
+        return Image.fromarray(stego_final)
 
     def decode(self, in_stego_image: Image.Image, MODE: str = "text", ROTATION: bool = False) -> tuple[str, bool, int]:
         """Decode payload bits and verify BCH forward error correction."""

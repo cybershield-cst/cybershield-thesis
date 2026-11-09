@@ -113,6 +113,11 @@ def _dct_matrix() -> np.ndarray:
 
 
 _C = _dct_matrix().astype(np.float32)
+# Basis pattern of each marked coefficient, flattened: a block's DCT coefficient (u, v) is
+# its dot product with outer(_C[u], _C[v]), and changing that coefficient by x changes the
+# block by x times the same pattern. Shape (64, len(COEFS)).
+_BASIS = np.stack([np.outer(_C[u], _C[v]).ravel() for u, v in COEFS], axis=1)
+_STEPS = tuple(COEF_WEIGHTS.get(c, 1.0) for c in COEFS)  # per-coefficient step weight
 
 # Memory: the image is processed in horizontal strips of whole 8x8 block rows, in
 # float32. Blocks are independent (each carries the bit of its global block index), so
@@ -320,34 +325,46 @@ def _texture_mask(y: np.ndarray) -> np.ndarray:
     """Compute a mask that is 1 in textured areas and down to MASK_FLOOR in flat ones.
     Local luma standard deviation over a (2r+1)^2 window, edge-padded with BORDER_REPLICATE.
     Accelerated via OpenCV SIMD boxFilter routines (~6x faster than manual cumulative sums).
+    In place in two full-size buffers (mean, then mean of squares -> std -> mask) rather
+    than one temporary per operation.
     """
     k = 2 * MASK_RADIUS + 1
     m = cv2.boxFilter(y, cv2.CV_32F, (k, k), borderType=cv2.BORDER_REPLICATE)
-    m2 = cv2.boxFilter(y * y, cv2.CV_32F, (k, k), borderType=cv2.BORDER_REPLICATE)
-    std = np.sqrt(np.maximum(m2 - m * m, 0))
-    return np.clip(std / MASK_TEXTURE, MASK_FLOOR, 1.0)
+    out = np.square(y, dtype=np.float32)
+    cv2.boxFilter(out, cv2.CV_32F, (k, k), dst=out, borderType=cv2.BORDER_REPLICATE)
+    np.multiply(m, m, out=m)
+    np.subtract(out, m, out=out)  # variance
+    np.maximum(out, 0, out=out)
+    np.sqrt(out, out=out)
+    out *= np.float32(1 / MASK_TEXTURE)
+    return np.clip(out, MASK_FLOOR, 1.0, out=out)
+
+
+def _coefs(blocks: np.ndarray) -> np.ndarray:
+    """The COEFS DCT coefficients of each block, shape (n_blocks, len(COEFS)): one matrix
+    product against _BASIS instead of a full 8x8 DCT, which computed all 64 and used 2."""
+    return blocks.reshape(len(blocks), BLOCK * BLOCK) @ _BASIS
 
 
 def _qim_blocks(y: np.ndarray, bits: np.ndarray, delta: float, mask: np.ndarray | None = None) -> None:
     """Quantise every block's COEFS to its payload bit, in place. `bits` holds one bit per
     block in global block order. With `mask`, only mask * change is applied (gentle).
     Adaptive quantization step scales delta per coefficient based on ITU-T T.81 JPEG table.
+    Only the change is added back (change @ _BASIS.T): the same result as a full inverse
+    DCT of the modified coefficients, since the DCT basis is orthonormal.
     """
     w = (y.shape[1] // BLOCK) * BLOCK
     bw = w // BLOCK
     for r0, r1 in _strips(y.shape[0]):
         strip = y[r0:r1, :w]
         blocks, _, _ = _blocks(strip)
-        d = _C @ blocks @ _C.T
+        c = _coefs(blocks)
         b = bits[(r0 // BLOCK) * bw:(r1 // BLOCK) * bw]
-        for u, v in COEFS:
-            step = delta * COEF_WEIGHTS.get((u, v), 1.0)
-            d[:, u, v] = _lattice(d[:, u, v], b, step)
-        marked = _unblock(_C.T @ d @ _C, r1 - r0, w)
-        if mask is None:
-            strip[...] = marked
-        else:
-            strip += mask[r0:r1, :w] * (marked - strip)
+        change = np.empty_like(c)
+        for i, step in enumerate(_STEPS):
+            change[:, i] = _lattice(c[:, i], b, delta * step) - c[:, i]
+        added = _unblock((change @ _BASIS.T).reshape(-1, BLOCK, BLOCK), r1 - r0, w)
+        strip += added if mask is None else mask[r0:r1, :w] * added
 
 
 def _vote(y: np.ndarray, key: bytes, delta: float, valid: np.ndarray | None = None) -> bytes | None:
@@ -366,10 +383,10 @@ def _vote(y: np.ndarray, key: bytes, delta: float, valid: np.ndarray | None = No
         else:
             vb, _, _ = _blocks(np.asarray(valid[r0:r1, :w], dtype=np.float32))
             weight = (vb.min(axis=(1, 2)) > 0.99).astype(np.float64)
-        d = _C @ blocks @ _C.T
-        for u, v in COEFS:
-            c = d[:, u, v]
-            step = delta * COEF_WEIGHTS.get((u, v), 1.0)
+        coefs = _coefs(blocks)
+        for i, weight_step in enumerate(_STEPS):
+            c = coefs[:, i]
+            step = delta * weight_step
             d1 = np.abs(c - _lattice(c, np.ones_like(c), step))
             d0 = np.abs(c - _lattice(c, np.zeros_like(c), step))
             # Soft confidence margin: positive if closer to bit 1, negative if closer to bit 0

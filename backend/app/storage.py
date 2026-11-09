@@ -23,9 +23,10 @@ log = logging.getLogger("cst.storage")
 _MISSING = {"NoSuchKey", "NoSuchObject", "ResourceNotFound"}
 _META = "x-amz-meta-"
 CACHE_TTL_DAYS = 1
-# Raw uploads are unencrypted. The ingest job deletes them as soon as it finishes, but one
-# that is dead-lettered (or never picked up) would leave the plaintext behind, so the
-# whole ingest bucket expires after a day. Ingest retries stop within minutes
+# Raw uploads are unencrypted. The ingest job deletes them when it finishes, and
+# maintenance.run_cleanup deletes those of packages stuck in PROCESSING for over an hour.
+# This expiry is the backstop for anything both miss (e.g. a failed delete call, which
+# cleanup does not retry once the package is FAILED). Ingest retries stop within minutes
 # (worker.MAX_ATTEMPTS); a job that finds its upload already expired fails the package.
 INGEST_TTL_DAYS = 1
 

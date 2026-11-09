@@ -160,7 +160,7 @@ function FileBrowser() {
         {empty ? (
           <div className="empty">
             <p><b>{dragging ? "Drop to upload" : "This folder is empty"}</b></p>
-            <p className="muted">Drag files here, or use Upload. Everything is encrypted before it&apos;s stored.</p>
+            <p className="muted">Drag files here, or use Upload. Every file is encrypted on our servers with its own key.</p>
           </div>
         ) : (
           <ul className="file-list">

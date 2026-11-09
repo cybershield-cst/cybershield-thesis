@@ -1,7 +1,7 @@
 import Link from "next/link";
 
 const BADGES = [
-  "Zero-Knowledge Vault",
+  "Per-File Encrypted Vault",
   "3-Layer Neural & DCT Watermarking",
   "Direct S3 Streaming & Async Forensics",
   "One-Time Passcode Delivery",
@@ -61,9 +61,9 @@ export default function Home() {
   return (
     <main className="landing">
       <section className="hero-section">
-        <span className="eyebrow">Zero-Knowledge Storage &amp; Leak Tracing</span>
+        <span className="eyebrow">Encrypted Storage &amp; Leak Tracing</span>
         <h1 className="hero">
-          <span className="hero-title-main">The zero-knowledge photo vault.</span>{" "}
+          <span className="hero-title-main">The encrypted photo vault.</span>{" "}
           <span className="hero-title-sub">Store securely. Share safely. Trace leaks.</span>
         </h1>
         <p className="lead">
@@ -103,7 +103,7 @@ export default function Home() {
         <span className="eyebrow">Multi-layer defense</span>
         <h2 className="section-title">Four layers of vault protection</h2>
         <p className="lead" style={{ marginBottom: 0 }}>
-          From zero-knowledge encryption to client delivery and leak attribution, every layer operates independently.
+          From per-file encryption to client delivery and leak attribution, every layer operates independently.
         </p>
         <ol className="layers">
           {LAYERS.map((l) => (
@@ -123,7 +123,7 @@ export default function Home() {
       <section className="band">
         <div>
           <h2>Store your photography with absolute security.</h2>
-          <p>Zero-knowledge storage vaults, granular client delivery, and forensic leak deterrence.</p>
+          <p>Encrypted storage vaults, granular client delivery, and forensic leak deterrence.</p>
         </div>
         <Link href="/register" className="button inverse">Create a free account</Link>
       </section>

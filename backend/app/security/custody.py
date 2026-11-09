@@ -1,4 +1,4 @@
-"""Chain of custody for re-shared deliveries (migration 018).
+"""Chain of custody for re-shared deliveries (watermark_log.parent_mark_id, 001_init.sql).
 
 A delivers a photo to B; B uploads it and shares it with C; C may do the same. All
 accounts share one watermark key, so each re-share's mark overwrites the previous one

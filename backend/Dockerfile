@@ -53,7 +53,9 @@ USER 10001
 
 EXPOSE 8000
 
-# --root-path /api: served under /api by nginx. Per-IP rate limits are nginx's job
-# (frontend/nginx/default.conf), so the API doesn't need the client's IP.
+# --root-path /api: served under /api by nginx. No per-IP rate limiting is configured in
+# this repo (frontend/nginx/default.conf has no limit_req); add it there or in the hosting
+# proxy. The API's own limits are per account and per share. Without --proxy-headers,
+# request.client.host is nginx's address, not the end user's.
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", \
     "--root-path", "/api"]

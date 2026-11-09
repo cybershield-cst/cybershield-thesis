@@ -9,7 +9,8 @@ No one is alerted or blocked.
 
 Runs in the worker's ingest job (jobs/ingest.py), the only place the raw upload is in
 hand. Reading the mark of a large photo takes ~1 GB of memory (24 MP), so it must not
-run in the API process, where it could exhaust memory and drop every in-RAM session.
+run in the API process, where it could exhaust memory and fail every in-flight request
+(including ones holding users' unlocked keys).
 """
 import logging
 
@@ -55,7 +56,7 @@ def _check(db, plaintext: bytes, package_id, uploader_id) -> bool:
     sender = db.execute(text("SELECT sender_id FROM watermark_log WHERE mark_id = :m"), {"m": mark.hex()}).scalar()
     if sender is None or str(sender) == str(uploader_id):
         return False  # not a platform delivery, or the owner re-uploading their own delivered copy
-    # The found mark links this upload into the custody chain (migration 018)
+    # The found mark links this upload into the custody chain (security/custody.py)
     db.execute(text("UPDATE transfer_packages SET foreign_origin = TRUE, origin_mark_id = :m WHERE package_id = :p"),
                {"m": mark.hex(), "p": package_id})
     return True

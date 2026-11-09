@@ -258,7 +258,7 @@ def _owner_plaintext(db: Session, package_id: UUID, user: dict, private_key: byt
     if row["status"] != "READY":
         raise HTTPException(status.HTTP_409_CONFLICT, f"File is {row['status']}")
     aad = package_aad(package_id)
-    # Owner path: the sealed DEK opens with the owner's in-RAM private key; no share involved
+    # Owner path: the sealed DEK opens with the owner's session private key; no share involved
     dek = open_sealed(private_key, bytes(row["sealed_dek"]), aad=aad)
     return decrypt(dek, read_vault_object(row["storage_uuid_path"]), aad=aad), row["file_name"]
 

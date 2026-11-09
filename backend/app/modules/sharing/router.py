@@ -124,7 +124,7 @@ def _share_kek(token: str) -> bytes:
 
 
 def _open_deks(private_key: bytes, packages) -> list[tuple]:
-    """(package_id, DEK) of each file, opened with the owner's in-RAM key."""
+    """(package_id, DEK) of each file, opened with the owner's session private key."""
     return [(p["package_id"], open_sealed(private_key, bytes(p["sealed_dek"]), aad=package_aad(p["package_id"])))
             for p in packages]
 

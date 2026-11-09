@@ -4,8 +4,8 @@ One durable queue per job:
   cst.ingest      fire-and-forget: encrypt a finished upload. The payload is only a
                   package id; persistent, so it survives a broker restart, and retried
                   with backoff on transient errors (cst.ingest.retry), then dead-lettered.
-  cst.delivery    request/reply: build a recipient's proof (the download waits; cheap,
-                  made from the 1600 px working copy)
+  cst.delivery    request/reply: build a recipient's proof (the download waits; made
+                  from the stored working copy, long edge <= BASE_PX)
   cst.prepare     fire-and-forget: build a recipient's full-resolution original in the
                   background, queued when originals are shared or released
   cst.forensics   request/reply: trace a leaked image (the trace request waits)

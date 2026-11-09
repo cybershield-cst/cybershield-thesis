@@ -8,7 +8,7 @@ Reading the mark, in order:
   1. blind:       as-is, then resynced to each size this sender delivered (undoes resizing)
   2. registered:  if that fails, align the leak against the sender's own originals
                   (security/registration.py), which undoes crops, rotations, flips,
-                  screenshots and some perspective. Needs the owner's in-RAM key to
+                  screenshots and some perspective. Needs the owner's session key to
                   open the candidates' DEKs, so it only runs in the owner's session;
                   the worker receives those per-file DEKs, never the private key.
 """
@@ -104,7 +104,7 @@ def _candidates(db: Session, user: dict, private_key: bytes) -> list[dict]:
     out = []
     for r in rows:
         dek = open_sealed(private_key, bytes(r["sealed_dek"]), aad=package_aad(r["package_id"]))
-        # Aligned against the 1600 px working copy, never the full original
+        # Aligned against the working copy (long edge <= BASE_PX), never the full original
         out.append({
             "package_id": str(r["package_id"]),
             "file_name": r["file_name"],

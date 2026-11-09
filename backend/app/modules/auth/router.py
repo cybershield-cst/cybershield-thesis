@@ -78,7 +78,7 @@ class MfaVerify(BaseModel):
         return self
 
 
-# --- Recovery codes (migration 019) ----------------------------------------------
+# --- Recovery codes (table recovery_codes, migrations_sql/001_init.sql) ----------
 
 RECOVERY_CODE_COUNT = 10
 # No 0/O, 1/I/L: easy to copy by hand. 31 symbols, so ~4.95 bits per character:
@@ -117,7 +117,7 @@ def use_recovery_code(db: Session, user_id, code: str) -> bool:
     return used is not None
 
 
-# --- Account recovery key (migration 020) --------------------------------------------
+# --- Account recovery key (users.recovery_wrapped_private_key, 001_init.sql) ----------
 # A second wrapping of the private key, under KEK(Secret A, recovery key). The recovery
 # key is random (30 characters, ~149 bits), shown once at sign-up and never stored, so
 # the server alone still can't unwrap anything. With it, a forgotten password can be

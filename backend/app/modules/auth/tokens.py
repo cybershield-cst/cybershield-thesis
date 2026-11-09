@@ -138,7 +138,8 @@ def current_user(
 
 
 def current_private_key(user: dict = Depends(current_user)) -> bytes:
-    """The sender's unwrapped private key, held in RAM for this session only."""
+    """The sender's unwrapped private key, from the session keystore (Redis, encrypted
+    with KEYSTORE_KEK, expires with the session; see security/keystore.py)."""
     key = keystore.get(user["session_jti"])
     if key is None:
         # Expired between current_user's check and here

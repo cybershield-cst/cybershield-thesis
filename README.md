@@ -1,6 +1,6 @@
 # CyberShield
 
-CyberShield is a secure photo vault and transfer platform. It protects high-resolution images with client-side encryption, delivers watermarked proof copies to recipients, and logs provenance using C2PA credentials so leaked images can be traced back to their source.
+CyberShield is a secure photo vault and transfer platform. Encryption happens on the server, not in the browser. It encrypts high-resolution images at rest with split-secret envelope encryption (each file has its own key, and unlocking it needs both a server secret and the owner's password or the recipient's link), delivers watermarked proof copies to recipients, and logs provenance using C2PA credentials so leaked images can be traced back to their source.
 
 ---
 
@@ -53,7 +53,7 @@ docker compose -f docker-compose.local.yml up --build -d
 
 ## Creating an Administrator Account
 
-Because CyberShield uses client-side encryption with split-secret Argon2id key wrapping and TOTP MFA, an administrator must first register an account via the web application (`/register`) so their cryptographic key pair is generated and wrapped properly.
+Because each account's private key is generated on the server at sign-up and wrapped with split-secret keys (a server secret plus Argon2id of the password), and sign-in requires TOTP MFA, an administrator must first register an account via the web application (`/register`) so their cryptographic key pair is generated and wrapped properly.
 
 Once registered, promote the account to Administrator using SQL:
 

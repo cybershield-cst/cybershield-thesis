@@ -13,7 +13,7 @@ export default function TermsPage() {
         <section>
           <h2>1. Overview and Scope</h2>
           <p>
-            CyberShield provides zero-knowledge encrypted storage, multi-layer forensic watermarking, and traceable one-time passcode delivery for professional photographers and visual artists. By accessing or using the platform, creating an account, uploading media, or downloading shared client galleries, you agree to be bound by these Terms of Service.
+            CyberShield provides encrypted storage, multi-layer forensic watermarking, and traceable one-time passcode delivery for professional photographers and visual artists. By accessing or using the platform, creating an account, uploading media, or downloading shared client galleries, you agree to be bound by these Terms of Service.
           </p>
         </section>
 
@@ -47,7 +47,7 @@ export default function TermsPage() {
         <section>
           <h2>4. Storage, Security, and Key Custody</h2>
           <p>
-            Assets uploaded to CyberShield are streamed directly to encrypted object storage sealed with per-file encryption keys under zero-knowledge split-secret principles.
+            Assets uploaded to CyberShield are streamed directly to object storage and encrypted on our servers with a separate key for each file. Opening a file requires both a server-held secret and your password (or, for a recipient, their share link). Because encryption happens on our servers rather than in your browser, CyberShield is not a zero-knowledge service: while you are signed in, or while a share link is in use, the service processes your files unencrypted to generate previews, watermarks and deliveries.
           </p>
           <ul>
             <li><b>Master Files</b>: CyberShield is designed as a secure transfer and forensic delivery gateway. While encrypted vault backups are maintained, you remain responsible for preserving primary offline backups of your master camera originals.</li>
@@ -93,7 +93,7 @@ export default function TermsPage() {
         <section>
           <h2>8. Limitations of Liability and Academic Notice</h2>
           <div className="callout">
-            CyberShield is developed as an advanced development build demonstrating end-to-end secure asset vaults and forensic steganography. While built to production-grade security and cryptographic specifications, services are provided on an &ldquo;as is&rdquo; and &ldquo;as available&rdquo; basis without warranties of uninterrupted uptime.
+            CyberShield is developed as an advanced development build demonstrating encrypted asset vaults and forensic steganography. While built to production-grade security and cryptographic specifications, services are provided on an &ldquo;as is&rdquo; and &ldquo;as available&rdquo; basis without warranties of uninterrupted uptime.
           </div>
           <p>
             While multi-layer forensics are designed to survive heavy cropping and recompression, severe adversarial tampering (such as heavy diffusion inpainting, extreme generative re-synthesis, or geometric distortion) may impact watermark recovery rates.

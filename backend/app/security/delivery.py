@@ -8,9 +8,10 @@ perturbation-removal tools like LightShed, because none of it is adversarial noi
   4. metadata        creator + copyright, "no TDM / AI training" notice (XMP, EXIF),
                      and a signed C2PA manifest
 
-Sources: the original is decoded once, at upload, to make a 1600 px working copy
-(working_copy). Proofs, previews and leak tracing only ever use that copy. The full
-original is read again only for a released original, delivered at most 24 MP.
+Sources: the original is decoded once, at upload, to make a working copy with its long
+edge at most BASE_PX (working_copy). Proofs, previews and leak tracing only ever use
+that copy. The full original is read again only for a released original, delivered
+at most ORIGINAL_MAX_DIM on the long edge and ORIGINAL_MAX_PIXELS in total.
 
 The owner's own downloads skip all of this and get the exact original bytes.
 """
@@ -91,7 +92,7 @@ def render_preview(thumbnail: bytes, label: str) -> bytes:
 
 
 def working_copy(original: bytes) -> tuple[bytes, Image.Image]:
-    """The upload's 1600 px working copy: (encoded bytes, decoded image). Same format and
+    """The upload's working copy, long edge <= BASE_PX: (encoded bytes, decoded image). Same format and
     colour profile as the original, plus its embedded credit (XMP, and only the Artist
     and Copyright EXIF tags), so a proof made from it is credited exactly like one made
     from the original. A large JPEG is decoded straight at reduced size.
@@ -146,7 +147,7 @@ def inherit_credit(creator: Creator, img: Image.Image) -> Creator:
 def recipient_copy(original: bytes, *, proof: bool, recipient: str, mark: bytes, key: bytes,
                    file_name: str, creator: Creator = Creator(), proof_px: int = DEFAULT_PROOF_PX,
                    foreign_origin: bool = False, max_pixels: int = ORIGINAL_MAX_PIXELS) -> RecipientCopy:
-    """`original`: the source image, i.e. the 1600 px working copy for a proof, the stored
+    """`original`: the source image, i.e. the working copy for a proof, the stored
     original for a released original. An original larger than `max_pixels` is scaled down
     to it. `foreign_origin`: the file is a re-shared delivery whose custody chain is gone,
     so the credit embedded in the file is kept (inherit_credit). When the chain exists the

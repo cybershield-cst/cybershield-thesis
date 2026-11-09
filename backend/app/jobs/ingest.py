@@ -1,7 +1,7 @@
 """Upload ingest job (plan.md 3.1 steps 3-4).
 
 ingest object -> size check -> encrypt with a fresh DEK -> vault
-(+ for images: a 1600 px working copy and a 480 px thumbnail, encrypted with the same DEK;
+(+ for images: a working copy (long edge <= BASE_PX) and a 480 px thumbnail, same DEK;
  the original is decoded only this once, everything later works from these copies)
 -> seal the DEK to the sender's public key -> package READY -> delete the raw upload
 -> re-upload check: does the file carry another account's forensic mark? (origin_check)
@@ -62,7 +62,7 @@ def _thumbnail(img: Image.Image) -> bytes:
 
 
 def _derived_copies(data: bytes) -> tuple[bytes, bytes] | None:
-    """(1600 px working copy, 480 px thumbnail), or None if it isn't a supported image
+    """(working copy, long edge <= BASE_PX; 480 px thumbnail), or None if not a supported image
     (PDF, GIF, over watermark.SOURCE_MAX_PIXELS, ...): stored, but no preview or proofs."""
     try:
         base, img = delivery.working_copy(data)

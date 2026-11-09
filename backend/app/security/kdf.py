@@ -4,13 +4,14 @@ Every stored key is wrapped by KEK = HKDF(salt=Secret A, ikm=Secret B), where
 Secret A is the server env var and Secret B is something only a real user holds:
 
   * Sender:    Secret B = Argon2id(password). Unwraps the sender's X25519 private
-               key at login; that key then lives only in RAM (security.keystore).
+               key at login; for the session it is kept in Redis, encrypted with
+               KEYSTORE_KEK and never persisted to disk (security.keystore).
   * Recipient: Secret B = the share link token. The server stores only its hash.
 
 Package flow:
   1. Upload worker makes a random DEK, encrypts the file, and seals the DEK to the
      sender's *public* key, so it needs no user secret while running.
-  2. Creating a share (sender logged in): open the DEK with the in-RAM private key,
+  2. Creating a share (sender logged in): open the DEK with the session private key,
      wrap it with KEK(A, share token) and store that on the share row.
   3. Download: the recipient presents the token -> KEK -> DEK -> decrypt.
 
@@ -88,13 +89,13 @@ def thumb_key_for(storage_path: str) -> str:
 
 
 def base_aad(package_id: str | int) -> bytes:
-    """AAD for a file's stored working copy (an image's 1600 px version, made at upload),
+    """AAD for a file's stored working copy (long edge <= delivery.BASE_PX, made at upload),
     encrypted with the file's own DEK like the thumbnail."""
     return f"package-base:{package_id}".encode()
 
 
 def base_key_for(storage_path: str) -> str:
-    """Vault object key of a file's encrypted 1600 px working copy."""
+    """Vault object key of a file's encrypted working copy."""
     return f"{storage_path}.base"
 
 

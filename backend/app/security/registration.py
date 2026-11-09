@@ -3,7 +3,7 @@ and (to a degree) photos of a screen, by aligning the leak against the owner's
 original, then reading the forensic mark at the delivered geometry.
 
 Blind watermark reading fails after these, because block positions move. But the
-platform holds a 1600 px working copy of every original (made at upload), so the tracer
+platform holds a working copy of every original (made at upload, long edge <= BASE_PX), so the tracer
 can register the leak against it (non-blind detection):
 
   1. screen:   cheap low-resolution feature match against each candidate original,

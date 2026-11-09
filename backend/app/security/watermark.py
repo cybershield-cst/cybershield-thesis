@@ -90,8 +90,9 @@ except ImportError:
 SUPPORTED_FORMATS = ("JPEG", "PNG", "WEBP", "TIFF", "BMP", "HEIF", "MPO")
 # Decoding caps, checked from the header before anything is decoded (open_image):
 #   MAX_PIXELS:        anything decoded at full size, e.g. a leaked copy being traced
-#   SOURCE_MAX_PIXELS: an uploaded original, which is only ever shrunk (to the 1600 px
-#                      working copy at upload, to at most 24 MP for a released original),
+#   SOURCE_MAX_PIXELS: an uploaded original, which is only ever shrunk (to the working
+#                      copy at upload, long edge <= delivery.BASE_PX; for a released
+#                      original, to ORIGINAL_MAX_DIM / ORIGINAL_MAX_PIXELS),
 #                      so medium-format files (~100 MP) still get proofs and protection.
 #                      Larger images are stored and shared as-is.
 MAX_PIXELS = 60_000_000

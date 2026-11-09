@@ -3,8 +3,8 @@
 Reads the forensic mark of a leaked copy and traces it back to a delivery in the
 watermark log. If the blind read fails, aligns the leak against the owner's own
 images (OpenCV SIFT + homography, security/registration.py) to undo crops,
-rotations, flips and screenshots, then reads again. Alignment uses each image's 1600 px
-working copy, never the full original.
+rotations, flips and screenshots, then reads again. Alignment uses each image's working
+copy (long edge <= delivery.BASE_PX), never the full original.
 
 Payload: {"staging_key", "user_id", "user_email", "filename", "sizes", "candidates"},
 where each candidate carries the per-file DEK the API opened for this trace; the
@@ -72,7 +72,7 @@ def _rgb(image) -> np.ndarray:
 
 
 def _original_rgb(c: dict) -> np.ndarray | None:
-    """One candidate's 1600 px working copy (made at upload), decrypted with the DEK the
+    """One candidate's working copy (made at upload, long edge <= BASE_PX), decrypted with the DEK the
     API opened for this trace. None if it has none (not a supported image)."""
     base_key = c.get("base_key") or (kdf.base_key_for(c["storage_key"]) if "storage_key" in c else None)
     ciphertext = read_vault_object_if_exists(base_key) if base_key else None

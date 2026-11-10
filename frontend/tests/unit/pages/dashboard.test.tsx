@@ -52,6 +52,9 @@ describe("DashboardPage", () => {
     setup();
     render(<DashboardPage />);
     expect(await screen.findByText("This folder is empty")).toBeInTheDocument();
+    // Encryption is server-side: the hint must not claim client-side / zero-knowledge encryption
+    const hint = screen.getByText(/Every file is encrypted on our servers with its own key\./);
+    expect(hint.textContent).not.toMatch(/before it|zero-knowledge|in your browser/i);
     expect(screen.getByText("me@x.com")).toBeInTheDocument();
     fireEvent.dragOver(screen.getByRole("main"));
     expect(screen.getByText("Drop to upload")).toBeInTheDocument();

@@ -8,7 +8,7 @@ re-sharer listed as distributor, and A can still trace leaks of B's deliveries.
 No one is alerted or blocked.
 
 Runs in the worker's ingest job (jobs/ingest.py), the only place the raw upload is in
-hand. Reading the mark of a large photo takes ~1 GB of memory (24 MP), so it must not
+hand. Reading the mark of a large photo can take a gigabyte or more of memory, so it must not
 run in the API process, where it could exhaust memory and fail every in-flight request
 (including ones holding users' unlocked keys).
 """

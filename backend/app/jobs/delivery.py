@@ -7,9 +7,10 @@ bound to this share (share_item_aad), to vault:cache/{share_id}/{package_id}. Th
 opens the DEK for the job: from the owner's session when a share is created or released,
 or from the recipient's link when they download. Idempotent: an existing copy is reused.
 
-  proof     made from the working copy stored at upload (long edge <= BASE_PX; built on request)
-  original  made from the stored original, at most delivery.ORIGINAL_MAX_PIXELS (the one
-            heavy job; prepared in the background when originals are shared or released)
+  proof     made from the working copy stored at upload (long edge <= BASE_PX; built on
+            request). At BASE_PX this is about as costly as an original, not a light job.
+  original  made from the stored original, at most delivery.ORIGINAL_MAX_PIXELS
+            (prepared in the background when originals are shared or released)
   non-image delivered unchanged
 """
 import logging

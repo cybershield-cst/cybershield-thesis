@@ -156,6 +156,13 @@ def test_ensure_buckets_creates_both_and_expires_the_cache(minio):
     assert rule.rule_filter.prefix == "cache/" and rule.expiration.days == 1
 
 
+def test_ensure_buckets_expires_leftover_raw_uploads(minio):
+    storage.ensure_buckets()
+    (rule,) = minio.lifecycle["test-ingest"].rules
+    # Whole bucket: every object in it is an unencrypted upload
+    assert rule.rule_filter.prefix == "" and rule.expiration.days == storage.INGEST_TTL_DAYS == 1
+
+
 def test_ensure_buckets_tolerates_losing_the_creation_race(minio, monkeypatch):
     def raced(**_):
         raise minio_error("BucketAlreadyOwnedByYou")

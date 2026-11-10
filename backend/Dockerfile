@@ -30,9 +30,12 @@ RUN find /opt/venv \( -name '*.rlib' -o -name '*.a' -o -name '*.c' -o -name '*.h
 
 # Stage 2: runtime. Only the venv and the app code; no pip, no build leftovers.
 FROM python:3.12-slim
+# FORWARDED_ALLOW_IPS: uvicorn reads X-Forwarded-For only from these (private Docker)
+# networks, i.e. from nginx and Traefik, so request.client is the real user's IP.
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PATH="/opt/venv/bin:$PATH"
+    PATH="/opt/venv/bin:$PATH" \
+    FORWARDED_ALLOW_IPS="172.16.0.0/12,10.0.0.0/8,192.168.0.0/16"
 
 # Upgrade base packages to patch OS vulnerabilities, create unprivileged user, and prune package manager caches
 RUN apt-get update && apt-get upgrade -y \
@@ -55,7 +58,8 @@ EXPOSE 8000
 
 # --root-path /api: served under /api by nginx. No per-IP rate limiting is configured in
 # this repo (frontend/nginx/default.conf has no limit_req); add it there or in the hosting
-# proxy. The API's own limits are per account and per share. Without --proxy-headers,
-# request.client.host is nginx's address, not the end user's.
+# proxy. The API's own limits are per account and per share. uvicorn's proxy headers are
+# on by default and FORWARDED_ALLOW_IPS (above) trusts nginx's X-Forwarded-For, so
+# request.client.host is the end user's address.
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", \
     "--root-path", "/api"]

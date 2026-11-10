@@ -164,7 +164,7 @@ export default function SharePage() {
         </div>
         <p className="muted" style={{ margin: 0, fontSize: 14 }}>
           {claim.proof
-            ? "These are preview proofs (reduced size, visibly marked). The photographer can release the full originals later."
+            ? "These are preview proofs (reduced size, visibly marked). The sender can release the full originals later."
             : "Every copy is uniquely watermarked to you."}{" "}
           Each file can be downloaded {claim.downloads_per_file} time{claim.downloads_per_file === 1 ? "" : "s"}.
         </p>

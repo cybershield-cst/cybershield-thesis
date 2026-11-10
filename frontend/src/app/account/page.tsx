@@ -200,7 +200,7 @@ function DeleteSection({ onDeleted }: { onDeleted: () => void }) {
       <p style={{ margin: 0 }}>This <b>permanently erases</b>, and can&apos;t be undone:</p>
       <ul className="erase-list">
         <li>all your files, and their encrypted copies in storage</li>
-        <li>every share and link (your clients&apos; links stop working)</li>
+        <li>every share and link (your recipients&apos; links stop working)</li>
         <li>your folders, saved trace reports and delivery records</li>
         <li>your account, profile and settings</li>
       </ul>

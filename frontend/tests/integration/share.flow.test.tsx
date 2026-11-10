@@ -43,7 +43,7 @@ async function openAsClient(link: string, code = EMAIL_CODE) {
 }
 
 describe("Upload and share", () => {
-  it("upload with rights → file becomes ready → share → client downloads → photographer sees the download", async () => {
+  it("upload with rights → file becomes ready → share → recipient downloads → sender sees the download", async () => {
     seedUser();
     // The page uploads with XHR straight to storage. MSW's XHR interceptor can't read
     // jsdom File objects, so this stand-in does the same PUT through fetch (still via MSW).

@@ -134,7 +134,7 @@ describe("SettingsPage", () => {
     expect(await screen.findByText("1 of 4 reserved")).toBeInTheDocument();
     expect(screen.getByText("c***@example.com")).toBeInTheDocument();
 
-    await userEvent.type(screen.getByLabelText(/Name \/ studio/), " Studio");
+    await userEvent.type(screen.getByLabelText(/Name or organisation/), " Studio");
     await userEvent.type(screen.getByLabelText("Website"), "https://a.com");
     await userEvent.type(screen.getByLabelText("Copyright notice"), "© Ana");
     await userEvent.type(screen.getByLabelText(/AI licensing page/), "https://a.com/ai");

@@ -7,7 +7,7 @@ export default function SiteFooter() {
         <div className="footer-top">
           <div className="footer-brand">
             <b>CyberShield</b>
-            <span className="muted">Encrypted storage and traceable delivery for photographers.</span>
+            <span className="muted">Encrypted storage and traceable file delivery.</span>
           </div>
           <nav className="footer-links" aria-label="Footer">
             <div>

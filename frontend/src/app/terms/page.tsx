@@ -6,14 +6,14 @@ export default function TermsPage() {
       <span className="eyebrow">Legal</span>
       <h1>Terms of Service</h1>
       <p className="lead">
-        Terms governing encrypted asset storage, forensic steganography, client gallery delivery, and intellectual property protection on CyberShield.
+        Terms governing encrypted asset storage, forensic steganography, secure file delivery, and intellectual property protection on CyberShield.
       </p>
 
       <div className="card" style={{ display: "flex", flexDirection: "column", gap: "28px" }}>
         <section>
           <h2>1. Overview and Scope</h2>
           <p>
-            CyberShield provides encrypted storage, multi-layer forensic watermarking, and traceable one-time passcode delivery for professional photographers and visual artists. By accessing or using the platform, creating an account, uploading media, or downloading shared client galleries, you agree to be bound by these Terms of Service.
+            CyberShield provides encrypted storage, multi-layer forensic watermarking, and traceable one-time passcode delivery for anyone who stores and shares files. By accessing or using the platform, creating an account, uploading files, or downloading shared files, you agree to be bound by these Terms of Service.
           </p>
         </section>
 
@@ -62,8 +62,8 @@ export default function TermsPage() {
           </p>
           <ul>
             <li><b>One-Time Passcodes (OTP)</b>: Clients must verify access using short-lived passcodes delivered via email or pre-agreed channels.</li>
-            <li><b>Download Quotas</b>: Delivery links enforce strict download quotas and expiration windows configured by the photographer. Once exhausted, links become invalid.</li>
-            <li><b>Revocation</b>: Photographers maintain the unilateral right to pause, reissue, or revoke share links at any time from the dashboard.</li>
+            <li><b>Download Quotas</b>: Delivery links enforce strict download quotas and expiration windows configured by the sender. Once exhausted, links become invalid.</li>
+            <li><b>Revocation</b>: Senders maintain the unilateral right to pause, reissue, or revoke share links at any time from the dashboard.</li>
           </ul>
         </section>
 
@@ -73,7 +73,7 @@ export default function TermsPage() {
             CyberShield strongly upholds creator sovereignty over artificial intelligence training and data harvesting:
           </p>
           <ul>
-            <li>CyberShield does not use, license, or sell any photographer uploads or metadata to train generative AI models or machine learning algorithms.</li>
+            <li>CyberShield does not use, license, or sell any user uploads or metadata to train generative AI models or machine learning algorithms.</li>
             <li>Each account can configure machine-readable AI reservation tags (IPTC assertion tags, and C2PA assertions on generated copies when C2PA signing succeeds) in their Profile settings to explicitly signal opt-out preferences across automated scrapers and web crawlers. Original-only deliveries do not add these tags.</li>
           </ul>
         </section>

@@ -112,8 +112,8 @@ function CreditSection({
     <section className="card stack form-grid">
       <h2 className="grid-full" style={{ margin: 0 }}>Your credit</h2>
       <label>
-        Name / studio (creator)
-        <input value={name} onChange={(e) => onChange("creator_name", e.target.value)} maxLength={200} placeholder="Ana Petrauskaitė Photography" />
+        Name or organisation (creator)
+        <input value={name} onChange={(e) => onChange("creator_name", e.target.value)} maxLength={200} placeholder="Ana Petrauskaitė" />
       </label>
       <label>
         Website

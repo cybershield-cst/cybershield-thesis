@@ -12,12 +12,12 @@ const STEPS = [
   {
     n: "1",
     title: "Store Securely",
-    body: "Upload full-resolution RAW, JPEG, or TIFF masters directly to an encrypted vault.",
+    body: "Upload photos, documents, and other files at full quality directly to an encrypted vault.",
   },
   {
     n: "2",
     title: "Share with Control",
-    body: "Send protected client galleries with one-time passcodes, custom download limits, and per-image forensic watermark toggles.",
+    body: "Send protected files and folders with one-time passcodes, custom download limits, and per-file forensic watermark toggles.",
   },
   {
     n: "3",
@@ -39,7 +39,7 @@ const LAYERS = [
     label: "Access",
     color: "var(--yellow)",
     title: "Verified Delivery",
-    body: "Clients verify access via short-lived passcodes with custom download quotas and automatic expiry.",
+    body: "Recipients verify access via short-lived passcodes with custom download quotas and automatic expiry.",
   },
   {
     n: "03",
@@ -63,12 +63,12 @@ export default function Home() {
       <section className="hero-section">
         <span className="eyebrow">Encrypted Storage &amp; Leak Tracing</span>
         <h1 className="hero">
-          <span className="hero-title-main">The encrypted photo vault.</span>{" "}
+          <span className="hero-title-main">The encrypted transfer vault.</span>{" "}
           <span className="hero-title-sub">Store securely. Share safely. Trace leaks.</span>
         </h1>
         <p className="lead">
-          Encrypted vault storage for professional photographers. Deliver protected client galleries
-          and trace unauthorized leaks with invisible forensic watermarks.
+          Encrypted storage and transfer for anyone who shares files that matter. Send protected files
+          and folders, and trace leaked images back to their recipient with invisible forensic watermarks.
         </p>
 
         <div className="pill-strip">

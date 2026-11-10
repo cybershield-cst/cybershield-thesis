@@ -106,10 +106,6 @@ def _source(item, proof: bool, dek: bytes) -> bytes | None:
 
 
 def process_delivery_item(share_id: UUID, package_id: UUID, dek: bytes) -> dict:
-    cache_key = cache_key_for(share_id, package_id)
-    if vault_object_exists(cache_key):
-        return {"status": "CACHED", "cache_key": cache_key}
-
     with SessionLocal() as db:
         share = db.execute(
             text("SELECT share_id, recipient_email, mode, proof_px FROM transfer_shares WHERE share_id = :sid"),
@@ -117,6 +113,9 @@ def process_delivery_item(share_id: UUID, package_id: UUID, dek: bytes) -> dict:
         ).mappings().first()
         if not share:
             return {"status": "SHARE_NOT_FOUND", "error": "Share not found"}
+        cache_key = cache_key_for(share_id, package_id, share["mode"])
+        if vault_object_exists(cache_key):
+            return {"status": "CACHED", "cache_key": cache_key}
 
         item = db.execute(
             text(

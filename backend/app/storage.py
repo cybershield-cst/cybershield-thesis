@@ -200,17 +200,24 @@ def delete_objects(key_ingest: str, key_vault: str) -> None:
 
 # --- recipient-copy cache (vault bucket, cache/) -----------------------------------------------
 
-def cache_key_for(share_id, package_id) -> str:
-    return f"cache/{share_id}/{package_id}"
+SHARE_MODES = ("original", "proof")
+
+
+def cache_key_for(share_id, package_id, mode: str) -> str:
+    """The share's mode is part of the key. Proofs are built in the background when a
+    share is created, so one can finish after the share was released as originals; it
+    then lands under the proof key and can never be served as the original."""
+    return f"cache/{share_id}/{mode}/{package_id}"
 
 
 def delete_cached_copies(pairs) -> None:
     """Remove cached recipient copies for (share_id, package_id) pairs, e.g. on file deletion."""
     for share_id, package_id in pairs:
-        try:
-            _delete(settings.vault_bucket, cache_key_for(share_id, package_id))
-        except Exception as e:
-            log.warning("Failed to delete cached copy %s/%s: %s", share_id, package_id, e)
+        for mode in SHARE_MODES:
+            try:
+                _delete(settings.vault_bucket, cache_key_for(share_id, package_id, mode))
+            except Exception as e:
+                log.warning("Failed to delete cached copy %s/%s: %s", share_id, package_id, e)
 
 
 def invalidate_share_cache(share_id) -> None:

@@ -134,9 +134,19 @@ services:
     env_file: .env
     environment:
       <<: *service-env
-      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY}
+      # Most jobs at once (worker.pool_sizes: one thread kept for downloads/traces). On the
+      # 2 vCPU / 4 GB VM, 3 measured best: ~35 uploads/min vs 24 with 2, traces never queued.
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-3}
     depends_on: *service-deps
     stop_grace_period: 130s
+    # Memory cap, so if a very large image pushes the worker past it only the worker is
+    # killed (Docker restarts it; RabbitMQ redelivers its unacknowledged jobs), not
+    # Postgres or RabbitMQ on the shared 4 GB VM. Measured peak with 3 jobs on 24 MP
+    # photos: ~1.4 GiB.
+    deploy:
+      resources:
+        limits:
+          memory: 2560M
     networks:
       - backend
     restart: unless-stopped

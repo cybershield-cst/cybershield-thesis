@@ -55,7 +55,7 @@ def test_full_delivery_each_copy_is_watermarked_to_its_recipient(engine, minio, 
     assert provenance.read(copy, "JPEG")["title"] == "bride.jpg"
     assert client.items().json()["items"][0]["downloads_left"] == 1
     # The cached copy is encrypted: the stored object isn't the delivered file
-    assert minio.data("test-vault", f"cache/{share['share_id']}/{pid}") != copy
+    assert minio.data("test-vault", f"cache/{share['share_id']}/original/{pid}") != copy
 
 
 def test_two_recipients_get_different_marks(engine, minio, outbox):
@@ -137,6 +137,31 @@ def test_proof_share_then_release_originals(engine, minio, outbox):
     assert r.headers["x-cst-proof"] == "0"
     assert Image.open(io.BytesIO(r.content)).size == (1600, 1200)
     assert delivered_mark(r.content)
+
+
+def test_a_proof_share_queues_its_proofs_in_the_background(engine, minio, outbox):
+    ana = Photographer(engine, minio).signed_up()
+    pid = ana.upload("bride.png", png(1600, 1200))
+    share = ana.share(package_id=pid, mode="proof", proof_px=800)
+    queued = [p for job, p in minio.broker.published if job == "prepare"]
+    assert [(p["share_id"], p["package_id"]) for p in queued] == [(share["share_id"], pid)]
+
+
+def test_a_proof_built_after_release_is_never_served_as_the_original(engine, minio, outbox):
+    """The share-time proof job can finish after the photographer released originals.
+    Its proof lands under the proof cache key, so the download still builds the original."""
+    from app import worker
+    ana = Photographer(engine, minio).signed_up()
+    pid = ana.upload("bride.png", png(1600, 1200))
+    share = ana.share(package_id=pid, mode="proof", proof_px=800)
+    (late_proof_job,) = [p for job, p in minio.broker.published if job == "prepare"]
+    assert worker.execute("prepare", minio.broker._wire(late_proof_job))["status"] == "READY"  # still a proof share
+
+    assert ana.http.patch(f"/shares/{share['share_id']}", json={"mode": "original"}).json()["mode"] == "original"
+    worker.execute("prepare", minio.broker._wire(late_proof_job))  # a redelivered/late run after the release
+    r = Client(share["link"], outbox).open().download()
+    assert r.headers["x-cst-proof"] == "0"
+    assert Image.open(io.BytesIO(r.content)).size == (1600, 1200)
 
 
 def test_revoke_kills_the_link_and_its_keys(engine, minio, outbox, db):

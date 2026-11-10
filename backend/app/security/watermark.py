@@ -286,8 +286,23 @@ def _lattice(c: np.ndarray, bit: np.ndarray, delta: float = DELTA) -> np.ndarray
         return delta * np.round((c - d) / delta) + d
             This mathematically rounds (normalizes) the coefficient c relative to the lattice structure and shifts it back.  
     """
-    d = np.where(bit == 1, delta / 4, -delta / 4)
-    return delta * np.round((c - d) / delta) + d
+    # float32 scalars keep the whole calculation in c's float32 (Python floats promote to float64)
+    step = np.float32(delta)
+    quarter = np.float32(delta / 4)
+    d = np.where(bit == 1, quarter, -quarter)
+    return step * np.round((c - d) / step) + d
+
+
+def _margin(c: np.ndarray, delta: float) -> np.ndarray:
+    """Soft decision per coefficient: distance to the nearest bit-0 lattice point minus
+    distance to the nearest bit-1 point (positive means bit 1). Same as
+    |c - _lattice(c, 0)| - |c - _lattice(c, 1)|, without building either lattice: the two
+    lattices are offset by delta / 2, so with x = c / delta - 1/4 and dist the distance from
+    x to the nearest integer, the difference is delta * (1/2 - 2 * dist).
+    """
+    x = c / np.float32(delta) - np.float32(0.25)
+    dist = np.abs(x - np.rint(x))
+    return np.float32(delta) * (np.float32(0.5) - 2 * dist)
 
 
 def _enough_blocks(width: int, height: int) -> bool:
@@ -364,7 +379,9 @@ def _qim_blocks(y: np.ndarray, bits: np.ndarray, delta: float, mask: np.ndarray 
         for i, step in enumerate(_STEPS):
             change[:, i] = _lattice(c[:, i], b, delta * step) - c[:, i]
         added = _unblock((change @ _BASIS.T).reshape(-1, BLOCK, BLOCK), r1 - r0, w)
-        strip += added if mask is None else mask[r0:r1, :w] * added
+        if mask is not None:
+            added *= mask[r0:r1, :w]  # 'added' is a fresh array, so scale it in place
+        strip += added
 
 
 def _vote(y: np.ndarray, key: bytes, delta: float, valid: np.ndarray | None = None) -> bytes | None:
@@ -385,12 +402,9 @@ def _vote(y: np.ndarray, key: bytes, delta: float, valid: np.ndarray | None = No
             weight = (vb.min(axis=(1, 2)) > 0.99).astype(np.float64)
         coefs = _coefs(blocks)
         for i, weight_step in enumerate(_STEPS):
-            c = coefs[:, i]
-            step = delta * weight_step
-            d1 = np.abs(c - _lattice(c, np.ones_like(c), step))
-            d0 = np.abs(c - _lattice(c, np.zeros_like(c), step))
             # Soft confidence margin: positive if closer to bit 1, negative if closer to bit 0
-            scores += np.bincount(bb, weights=(d0 - d1) * weight, minlength=N_BITS)
+            margin = _margin(coefs[:, i], delta * weight_step)
+            scores += np.bincount(bb, weights=margin * weight, minlength=N_BITS)
             counts += np.bincount(bb, weights=weight, minlength=N_BITS)
     # Each block is counted once per coefficient, so len(COEFS) * covered blocks
     if valid is not None and counts.sum() < N_BITS * 2 * len(COEFS):  # too little of the image left to decide

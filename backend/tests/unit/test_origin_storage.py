@@ -161,6 +161,8 @@ def test_ensure_buckets_expires_leftover_raw_uploads(minio):
     (rule,) = minio.lifecycle["test-ingest"].rules
     # Whole bucket: every object in it is an unencrypted upload
     assert rule.rule_filter.prefix == "" and rule.expiration.days == storage.INGEST_TTL_DAYS == 1
+    # With versioning on, deleted or expired uploads linger as noncurrent versions
+    assert rule.noncurrent_version_expiration.noncurrent_days == storage.INGEST_TTL_DAYS
 
 
 def test_ensure_buckets_tolerates_losing_the_creation_race(minio, monkeypatch):

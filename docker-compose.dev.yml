@@ -120,6 +120,9 @@ services:
       C2PA_CERT_BASE64: ${C2PA_CERT_BASE64}
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
       OTEL_METRICS_EXPORTER: "none"
+      # Port 8000 is published, so anyone who can reach it connects from the Docker
+      # gateway: trust X-Forwarded-For only from nginx's fixed address (web, below).
+      FORWARDED_ALLOW_IPS: 172.28.80.10
     depends_on: &service-deps
       postgres:
         condition: service_healthy
@@ -169,12 +172,16 @@ services:
     depends_on:
       - backend
     networks:
-      - frontend
+      frontend:
+        ipv4_address: 172.28.80.10  # the one proxy the API trusts (FORWARDED_ALLOW_IPS)
     restart: unless-stopped
 
 networks:
   backend:
   frontend:
+    ipam:
+      config:
+        - subnet: 172.28.80.0/24
 
 volumes:
   rustfs-data:

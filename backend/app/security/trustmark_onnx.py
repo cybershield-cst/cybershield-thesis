@@ -75,26 +75,29 @@ class TrustMarkONNX:
         scale = self.concentrate_wm_region
         width, height = in_image.size
         aspect_ratio = max(width / height, height / width)
-        out_im = in_image  # crop() returns a new image, so no full-size copy is needed
 
         if aspect_ratio > self.aspect_ratio_lim:
             square_size = min(width, height)
             scaled_size = int(square_size * scale)
             left = (width - scaled_size) // 2
             top = (height - scaled_size) // 2
-            return out_im.crop((left, top, left + scaled_size, top + scaled_size))
+            return in_image.crop((left, top, left + scaled_size, top + scaled_size))
         else:
             scaled_w = int(width * scale)
             scaled_h = int(height * scale)
             left = (width - scaled_w) // 2
             top = (height - scaled_h) // 2
-            return out_im.crop((left, top, left + scaled_w, top + scaled_h))
+            return in_image.crop((left, top, left + scaled_w, top + scaled_h))
 
-    def put_the_image_after_processing(self, wm_image: np.ndarray, cover_im: np.ndarray, feather: bool = True) -> np.ndarray:
+    def paste_into_cover_in_place(self, wm_image: np.ndarray, out_im: np.ndarray, feather: bool = True) -> np.ndarray:
+        """Paste the watermarked patch back into the full cover `out_im`, which is
+        modified in place (no full-size copy) and returned. It must be a writable array
+        the caller owns, e.g. np.array(image), not np.asarray(image)."""
+        if not out_im.flags.writeable:
+            raise ValueError("paste_into_cover_in_place needs a writable cover array")
         scale = self.concentrate_wm_region
-        cover_h, cover_w, _ = cover_im.shape
+        cover_h, cover_w, _ = out_im.shape
         aspect_ratio = max(cover_w / cover_h, cover_h / cover_w)
-        out_im = cover_im  # modified in place: callers pass their own writable copy
 
         if aspect_ratio > self.aspect_ratio_lim:
             square_size = min(cover_w, cover_h)
@@ -131,8 +134,7 @@ class TrustMarkONNX:
         of the cover is saved first, not the whole image. Blended values are rounded."""
         top, bottom, left, right = box
         alpha_vals = [(i + 1) / feather_size for i in range(feather_size)]
-        feather_size = min(feather_size, (bottom - top), (right - left))
-        f = feather_size
+        f = min(feather_size, (bottom - top), (right - left))
         top_rows = out_im[top:top + f, left:right].copy()
         bottom_rows = out_im[bottom - f:bottom, left:right].copy()
         left_cols = out_im[top:bottom, left:left + f].copy()
@@ -194,7 +196,7 @@ class TrustMarkONNX:
         del cover_image
 
         # Feather blend back onto a writable uint8 copy of the cover, in place
-        stego_final = self.put_the_image_after_processing(stego_patch, np.array(in_cover_image))
+        stego_final = self.paste_into_cover_in_place(stego_patch, np.array(in_cover_image))
         return Image.fromarray(stego_final)
 
     def decode(self, in_stego_image: Image.Image, MODE: str = "text", ROTATION: bool = False) -> tuple[str, bool, int]:

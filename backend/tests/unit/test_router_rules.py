@@ -346,3 +346,33 @@ def test_code_email_uses_template(monkeypatch):
     sharing._send_code("c@mail.com", "654321", "bride.jpg")
     assert sent["subject"] == "654321 is your CyberShield verification code"
     assert "654321" in sent["html"] and "Verification code" in sent["html"]
+
+def test_email_logo_only_for_https_origins():
+    from app.modules.sharing import email_templates as tpl
+
+    email = tpl.Email(preheader="p", eyebrow="e", heading="h")
+    assert "/email/logo.png" in tpl.render(email, "https://app.example")
+    for origin in ("http://localhost:8080", "http://staging.internal"):
+        page = tpl.render(email, origin)
+        assert "<img" not in page and "/email/logo.png" not in page  # blue square only
+
+
+def test_email_heading_keeps_file_names_exact():
+    assert sharing._as_heading("iPhone_export.zip") == "iPhone_export.zip"
+    assert sharing._as_heading("eBook.pdf") == "eBook.pdf"
+    assert sharing._as_heading(sharing._describe("Holiday", 2, True)) == 'The folder "Holiday" (2 files)'
+
+
+def test_send_email_failure_does_not_log_the_subject(monkeypatch, caplog):
+    class Boom(sharing.resend.exceptions.ResendError):
+        def __init__(self):
+            Exception.__init__(self, "boom")
+
+    def fail(_payload):
+        raise Boom()
+
+    monkeypatch.setattr(sharing.settings, "resend_api_key", __import__("pydantic").SecretStr("re_test"))
+    monkeypatch.setattr(sharing.resend.Emails, "send", fail)
+    assert sharing._send_email("client@mail.com", "483920 is your CyberShield verification code", "t", "h") is False
+    assert "483920" not in caplog.text and "client@mail.com" not in caplog.text
+    assert "c***@mail.com" in caplog.text

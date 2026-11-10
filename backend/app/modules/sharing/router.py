@@ -326,9 +326,20 @@ def _link(token: str) -> str:
     return f"{settings.frontend_origin}/share/#{token}"
 
 
+FOLDER_PREFIX = "the folder "
+
+
 def _describe(title: str | None, count: int, gallery: bool) -> str:
     title = title or "files"
-    return f'the folder "{title}" ({count} file{"s" if count != 1 else ""})' if gallery else title
+    return f'{FOLDER_PREFIX}"{title}" ({count} file{"s" if count != 1 else ""})' if gallery else title
+
+
+def _as_heading(what: str) -> str:
+    """`what` as an email heading: capitalise our own 'the folder "…"' phrase, but never a
+    file name, which must stay exactly as it is ('iPhone_export.zip', 'eBook.pdf')."""
+    if what.startswith(FOLDER_PREFIX):
+        return "T" + what[1:]
+    return what
 
 
 SHARE_COLUMNS = (
@@ -529,7 +540,8 @@ def _send_email(to: str, subject: str, text_body: str, html_body: str, *, dev_lo
         })
         return True
     except resend.exceptions.ResendError:
-        log.exception("Resend failed: %s", subject)
+        # Not the subject: the code email's subject contains the one-time code
+        log.exception("Resend failed sending to %s", _mask(to))
         return False
 
 
@@ -574,7 +586,7 @@ def _email_link(to: str, link: str, sender_email: str, what: str, expires_at: da
         email_templates.render(email_templates.Email(
             preheader=f"{sender_email} shared {what} with you on CyberShield",
             eyebrow="Secure share",
-            heading=what[:1].upper() + what[1:],  # 'the folder "…"' starts lowercase
+            heading=_as_heading(what),
             paragraphs=[f"{sender_email} sent you this through CyberShield. Open the link to download. "
                         "You'll be emailed a one-time code to confirm it's you."],
             button=("Open secure download", link),

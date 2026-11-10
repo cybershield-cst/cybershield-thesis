@@ -76,7 +76,9 @@ def minio(monkeypatch):
 
 def test_key_layouts():
     assert storage.ingest_key_for("u", "p") == "u/p"
-    assert storage.cache_key_for("s", "p") == "cache/s/p"
+    # The share's mode is part of the key, so a late proof can't stand in for an original
+    assert storage.cache_key_for("s", "p", "original") == "cache/s/original/p"
+    assert storage.cache_key_for("s", "p", "proof") == "cache/s/proof/p"
 
 
 def test_clients_follow_the_endpoint_scheme():

@@ -136,7 +136,7 @@ def test_delivery_builds_once_then_reuses_the_cached_copy(engine, minio, outbox)
 
     first = delivery.run(job)
     assert first["status"] == "READY" and first["watermarked"] and first["provenance"]
-    cache_key = f"cache/{share['share_id']}/{a}"
+    cache_key = f"cache/{share['share_id']}/original/{a}"
     assert delivery.run(job) == {"status": "CACHED", "cache_key": cache_key}
     assert cache_key in minio.keys(settings.vault_bucket)
 

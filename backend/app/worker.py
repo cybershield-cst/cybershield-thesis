@@ -7,8 +7,16 @@ runs the jobs in app/jobs/. Image decoding, watermarking and OpenCV alignment al
 never in the API process, which holds every signed-in user's unlocked key.
 
 How it stays well-behaved:
-* Bounded concurrency: a pool of `worker_concurrency` threads, and RabbitMQ never
-  hands this process more unacknowledged jobs than that (prefetch = pool size).
+* Bounded concurrency, split by who is waiting: bulk jobs (ingest, prepare) and
+  interactive ones (delivery, forensics: a download or trace someone is waiting on)
+  run on separate thread pools (pool_sizes). An upload of hundreds of photos then
+  can't queue in front of a download: with one shared pool, a trace sent during an
+  8-photo burst waited behind the uploads and took ~7 s (1.2 s idle); with separate
+  pools ~4 s, the rest being CPU the two still share. The pools share
+  `worker_concurrency` between them, so memory use is bounded as before. Each
+  consumer's prefetch equals
+  its pool's size, so RabbitMQ hands this process no more unacknowledged jobs than
+  it can start.
 * Acknowledged after the job, not before: if the worker dies mid-job, RabbitMQ
   redelivers it. Every job is idempotent, so running one twice is safe.
 * Retries: a fire-and-forget job that hits a transient error (database or MinIO
@@ -50,6 +58,24 @@ log = logging.getLogger("cst.worker")
 
 # "prepare" is the same job as "delivery", queued in the background instead of awaited
 HANDLERS = {"ingest": ingest.run, "delivery": delivery.run, "prepare": delivery.run, "forensics": forensics.run}
+# Nobody waits on bulk jobs; someone is waiting on every interactive one
+BULK_JOBS = frozenset({"ingest", "prepare"})
+
+
+def pool_of(job: str) -> str:
+    return "bulk" if job in BULK_JOBS else "interactive"
+
+
+def pool_sizes(concurrency: int) -> dict[str, int]:
+    """Threads per pool: one reserved for interactive jobs, the rest for bulk, so at
+    most `concurrency` jobs run at once, as before the split. That bound is what keeps
+    memory safe on the production VM (2 vCPUs, 4 GB shared with Postgres, RabbitMQ,
+    RustFS and the API; one job on a large image can need 1-3 GB). Giving interactive
+    jobs extra threads on top raised dev upload throughput (~42 -> ~49 files/min on 4
+    CPUs) but means 1.5x the jobs, and memory. With concurrency 1 there is no spare
+    thread to reserve, so both pools get one (2 jobs at most)."""
+    return {"bulk": max(1, concurrency - 1), "interactive": 1}
+
 
 MAX_ATTEMPTS = 5
 BACKOFF_BASE_S = 1.0
@@ -243,7 +269,9 @@ def _cleanup_forensics_staging(msg: MessageContext, res: FinishResult) -> None:
 class Worker:
     def __init__(self, concurrency: int):
         self.concurrency = concurrency
-        self.pool = ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="job")
+        self.sizes = pool_sizes(concurrency)
+        self.pools = {name: ThreadPoolExecutor(max_workers=size, thread_name_prefix=f"{name}-job")
+                      for name, size in self.sizes.items()}
         self.unacked = 0  # main thread only
         self.stopping = False
         self.conn: pika.BlockingConnection | None = None
@@ -268,7 +296,8 @@ class Worker:
                 self._sleep(delay)
             else:
                 failures = 0
-        self.pool.shutdown(wait=False, cancel_futures=True)
+        for pool in self.pools.values():
+            pool.shutdown(wait=False, cancel_futures=True)
         log.info("Worker stopped")
 
     def stop(self, *_):
@@ -308,12 +337,13 @@ class Worker:
             ch = self.channel = self.conn.channel()
             queue.declare(ch)
             ch.confirm_delivery()  # retries and dead letters are confirmed stored before the ack
-            # At most `concurrency` unacked jobs on this channel
-            ch.basic_qos(prefetch_count=self.concurrency)
+            # basic_qos without global_qos sets the limit for each consumer created after it
+            # (RabbitMQ's per-consumer prefetch), so each queue gets its own pool's size
             for job in HANDLERS:
+                ch.basic_qos(prefetch_count=self.sizes[pool_of(job)])
                 ch.basic_consume(queue.queue_name(job), partial(self._on_message, job))
-            log.info("Worker ready: %s, concurrency %d", ", ".join(queue.queue_name(j) for j in HANDLERS),
-                     self.concurrency)
+            log.info("Worker ready: %s, threads %s", ", ".join(queue.queue_name(j) for j in HANDLERS),
+                     self.sizes)
             if self.stopping:  # a signal arrived while connecting
                 return
             ch.start_consuming()
@@ -328,7 +358,7 @@ class Worker:
         method, props, body = args
         self.unacked += 1
         msg = MessageContext(ch=ch, job=job, tag=method.delivery_tag, props=props, body=body)
-        self.pool.submit(self._work, self.conn, ch, msg)
+        self.pools[pool_of(job)].submit(self._work, self.conn, ch, msg)
 
     def _execute_work(self, msg: MessageContext) -> tuple[dict, BaseException | None, Any, tuple[str, float] | None]:
         attempt = int((msg.props.headers or {}).get("attempt", 1))

@@ -202,3 +202,38 @@ def test_forensics_terminal_write_failure_at_max_attempts_recovers_to_vault(monk
     info_none = queue.get_job_status("test-job-recovery")
     assert info_none is not None
     assert info_none["status"] == "COMPLETED"
+
+
+# --- bulk and interactive pools ------------------------------------------------------------
+
+def test_pool_sizes_leave_room_for_interactive_jobs():
+    assert worker.pool_sizes(2) == {"bulk": 1, "interactive": 1}  # production: same 2 jobs at most as before
+    assert worker.pool_sizes(4) == {"bulk": 3, "interactive": 1}
+    assert worker.pool_sizes(1) == {"bulk": 1, "interactive": 1}
+
+
+def test_jobs_run_on_their_own_pool(monkeypatch):
+    w = worker.Worker(concurrency=4)
+    w.pools = {"bulk": MagicMock(), "interactive": MagicMock()}
+    method = MagicMock(delivery_tag=1)
+    for job in ("ingest", "prepare", "delivery", "forensics"):
+        w._on_message(job, MagicMock(), method, MagicMock(), b"{}")
+    bulk = [c.args[3].job for c in w.pools["bulk"].submit.call_args_list]  # submit(_work, conn, ch, msg)
+    interactive = [c.args[3].job for c in w.pools["interactive"].submit.call_args_list]
+    # An upload burst can't queue in front of a download or a trace
+    assert bulk == ["ingest", "prepare"] and interactive == ["delivery", "forensics"]
+
+
+def test_each_queue_prefetches_its_own_pools_size(monkeypatch):
+    ch = MagicMock()
+    conn = MagicMock(channel=MagicMock(return_value=ch))
+    monkeypatch.setattr(queue, "connect", lambda: conn)
+    monkeypatch.setattr(queue, "declare", lambda channel: None)
+    calls = []
+    ch.basic_qos.side_effect = lambda prefetch_count: calls.append(("qos", prefetch_count))
+    ch.basic_consume.side_effect = lambda name, cb: calls.append(("consume", name))
+    w = worker.Worker(concurrency=4)
+    w._consume()
+    # basic_qos (per consumer) is set right before each consumer it applies to
+    assert calls == [("qos", 3), ("consume", "cst.ingest"), ("qos", 1), ("consume", "cst.delivery"),
+                     ("qos", 3), ("consume", "cst.prepare"), ("qos", 1), ("consume", "cst.forensics")]

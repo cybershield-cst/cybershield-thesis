@@ -149,16 +149,21 @@ class TrustMarkONNX:
             out_im[top:bottom, left + i] = blend(alpha, wm_image[:, i], left_cols[:, i])
             out_im[top:bottom, right - 1 - i] = blend(alpha, wm_image[:, -1 - i], right_cols[:, f - 1 - i])
 
+    @staticmethod
+    def _as_rgb(image: Image.Image) -> Image.Image:
+        """8-bit RGB, which encode's arithmetic assumes. No copy when it already is."""
+        return image if image.mode == "RGB" else image.convert("RGB")
+
+    def _secret_tensor(self, string_secret: str, MODE: str) -> np.ndarray:
+        """BCH-encoded payload bits as the encoder's float32 input."""
+        encode = self.ecc.encode_binary if MODE == "binary" else self.ecc.encode_text
+        return encode([string_secret]).astype(np.float32)
+
     def encode(self, in_cover_image: Image.Image, string_secret: str, MODE: str = "text",
                WM_STRENGTH: float = 1.0) -> Image.Image:
         """Embed payload into image using ONNX runtime and BCH forward error correction."""
-        if in_cover_image.mode != "RGB":  # the arithmetic below assumes 8-bit RGB
-            in_cover_image = in_cover_image.convert("RGB")
-        if MODE == "binary":
-            secret = self.ecc.encode_binary([string_secret])
-        else:
-            secret = self.ecc.encode_text([string_secret])
-        secret_tensor = secret.astype(np.float32)
+        in_cover_image = self._as_rgb(in_cover_image)
+        secret_tensor = self._secret_tensor(string_secret, MODE)
 
         cover_image = self.get_the_image_for_processing(in_cover_image)
         w, h = cover_image.size

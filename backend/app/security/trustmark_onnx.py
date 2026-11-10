@@ -75,7 +75,7 @@ class TrustMarkONNX:
         scale = self.concentrate_wm_region
         width, height = in_image.size
         aspect_ratio = max(width / height, height / width)
-        out_im = in_image.copy()
+        out_im = in_image  # crop() returns a new image, so no full-size copy is needed
 
         if aspect_ratio > self.aspect_ratio_lim:
             square_size = min(width, height)
@@ -94,7 +94,7 @@ class TrustMarkONNX:
         scale = self.concentrate_wm_region
         cover_h, cover_w, _ = cover_im.shape
         aspect_ratio = max(cover_w / cover_h, cover_h / cover_w)
-        out_im = cover_im.copy()
+        out_im = cover_im  # modified in place: callers pass their own writable copy
 
         if aspect_ratio > self.aspect_ratio_lim:
             square_size = min(cover_w, cover_h)
@@ -117,43 +117,53 @@ class TrustMarkONNX:
         if feather:
             feather_size = int(min(region_w, region_h) * FEATHERING_RESIDUAL)
             feather_size = max(1, min(feather_size, 50))
-            self.feather_paste(out_im, cover_im, wm_image, top, bottom, left, right, feather_size=feather_size)
+            self.feather_paste(out_im, wm_image, (top, bottom, left, right), feather_size=feather_size)
         else:
             out_im[top:bottom, left:right, :] = wm_image
 
         return out_im
 
     @staticmethod
-    def feather_paste(out_im: np.ndarray, cover_im: np.ndarray, wm_image: np.ndarray,
-                      top: int, bottom: int, left: int, right: int, feather_size: int = 9) -> None:
-        out_im[top:bottom, left:right, :] = wm_image
+    def feather_paste(out_im: np.ndarray, wm_image: np.ndarray,
+                      box: tuple[int, int, int, int], feather_size: int = 9) -> None:
+        """Paste wm_image into out_im[top:bottom, left:right] (box) in place, blending a band
+        feather_size wide at the edges with the cover pixels that were there. Only that band
+        of the cover is saved first, not the whole image. Blended values are rounded."""
+        top, bottom, left, right = box
         alpha_vals = [(i + 1) / feather_size for i in range(feather_size)]
         feather_size = min(feather_size, (bottom - top), (right - left))
+        f = feather_size
+        top_rows = out_im[top:top + f, left:right].copy()
+        bottom_rows = out_im[bottom - f:bottom, left:right].copy()
+        left_cols = out_im[top:bottom, left:left + f].copy()
+        right_cols = out_im[top:bottom, right - f:right].copy()
+        out_im[top:bottom, left:right, :] = wm_image
 
-        for i in range(feather_size):
+        def blend(alpha: float, wm: np.ndarray, cover: np.ndarray) -> np.ndarray:
+            return np.rint(alpha * wm + (1.0 - alpha) * cover)
+
+        for i in range(f):
             alpha = alpha_vals[i]
-            row_top = top + i
-            out_im[row_top, left:right, :] = alpha * wm_image[i, :, :] + (1.0 - alpha) * cover_im[row_top, left:right, :]
+            out_im[top + i, left:right] = blend(alpha, wm_image[i], top_rows[i])
+            out_im[bottom - 1 - i, left:right] = blend(alpha, wm_image[-1 - i], bottom_rows[f - 1 - i])
+            out_im[top:bottom, left + i] = blend(alpha, wm_image[:, i], left_cols[:, i])
+            out_im[top:bottom, right - 1 - i] = blend(alpha, wm_image[:, -1 - i], right_cols[:, f - 1 - i])
 
-            row_bottom = bottom - 1 - i
-            wm_row = (bottom - top - 1) - i
-            out_im[row_bottom, left:right, :] = alpha * wm_image[wm_row, :, :] + (1.0 - alpha) * cover_im[row_bottom, left:right, :]
+    @staticmethod
+    def _as_rgb(image: Image.Image) -> Image.Image:
+        """8-bit RGB, which encode's arithmetic assumes. No copy when it already is."""
+        return image if image.mode == "RGB" else image.convert("RGB")
 
-            col_left = left + i
-            out_im[top:bottom, col_left, :] = alpha * wm_image[:, i, :] + (1.0 - alpha) * cover_im[top:bottom, col_left, :]
-
-            col_right = right - 1 - i
-            wm_col = (right - left - 1) - i
-            out_im[top:bottom, col_right, :] = alpha * wm_image[:, wm_col, :] + (1.0 - alpha) * cover_im[top:bottom, col_right, :]
+    def _secret_tensor(self, string_secret: str, MODE: str) -> np.ndarray:
+        """BCH-encoded payload bits as the encoder's float32 input."""
+        encode = self.ecc.encode_binary if MODE == "binary" else self.ecc.encode_text
+        return encode([string_secret]).astype(np.float32)
 
     def encode(self, in_cover_image: Image.Image, string_secret: str, MODE: str = "text",
                WM_STRENGTH: float = 1.0) -> Image.Image:
         """Embed payload into image using ONNX runtime and BCH forward error correction."""
-        if MODE == "binary":
-            secret = self.ecc.encode_binary([string_secret])
-        else:
-            secret = self.ecc.encode_text([string_secret])
-        secret_tensor = secret.astype(np.float32)
+        in_cover_image = self._as_rgb(in_cover_image)
+        secret_tensor = self._secret_tensor(string_secret, MODE)
 
         cover_image = self.get_the_image_for_processing(in_cover_image)
         w, h = cover_image.size
@@ -171,15 +181,21 @@ class TrustMarkONNX:
         residual = residual - residual_mean_c
 
         # Upscale residual to original patch dimensions using fast OpenCV bilinear interpolation
-        res_h_w = cv2.resize(residual[0].transpose(1, 2, 0), (w, h), interpolation=cv2.INTER_LINEAR)
+        stego_patch = cv2.resize(residual[0].transpose(1, 2, 0), (w, h), interpolation=cv2.INTER_LINEAR)
 
-        # Modulate cover patch by watermark strength and restore to [0, 255]
-        cover_np = np.array(cover_image, dtype=np.float32) / 127.5 - 1.0
-        stego_patch = np.clip(res_h_w * WM_STRENGTH + cover_np, -1.0, 1.0) * 127.5 + 127.5
+        # Add the scaled residual to the cover patch in [0, 255]. Same result as
+        # clip(res * s + cover / 127.5 - 1, -1, 1) * 127.5 + 127.5, but done in place in the
+        # one full-size float32 buffer: at 24 MP each such array is ~290 MB, and the
+        # expression form made five of them.
+        stego_patch *= 127.5 * WM_STRENGTH
+        np.add(stego_patch, np.asarray(cover_image), out=stego_patch)
+        np.clip(stego_patch, 0.0, 255.0, out=stego_patch)
+        np.rint(stego_patch, out=stego_patch)  # round, don't truncate, when stored as uint8
+        del cover_image
 
-        # Feather blend back onto cover image
-        stego_final = self.put_the_image_after_processing(stego_patch, np.asarray(in_cover_image).astype(np.uint8))
-        return Image.fromarray(stego_final.astype(np.uint8))
+        # Feather blend back onto a writable uint8 copy of the cover, in place
+        stego_final = self.put_the_image_after_processing(stego_patch, np.array(in_cover_image))
+        return Image.fromarray(stego_final)
 
     def decode(self, in_stego_image: Image.Image, MODE: str = "text", ROTATION: bool = False) -> tuple[str, bool, int]:
         """Decode payload bits and verify BCH forward error correction."""

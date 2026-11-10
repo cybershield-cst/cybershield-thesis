@@ -113,6 +113,11 @@ def _dct_matrix() -> np.ndarray:
 
 
 _C = _dct_matrix().astype(np.float32)
+# Basis pattern of each marked coefficient, flattened: a block's DCT coefficient (u, v) is
+# its dot product with outer(_C[u], _C[v]), and changing that coefficient by x changes the
+# block by x times the same pattern. Shape (64, len(COEFS)).
+_BASIS = np.stack([np.outer(_C[u], _C[v]).ravel() for u, v in COEFS], axis=1)
+_STEPS = tuple(COEF_WEIGHTS.get(c, 1.0) for c in COEFS)  # per-coefficient step weight
 
 # Memory: the image is processed in horizontal strips of whole 8x8 block rows, in
 # float32. Blocks are independent (each carries the bit of its global block index), so
@@ -281,8 +286,23 @@ def _lattice(c: np.ndarray, bit: np.ndarray, delta: float = DELTA) -> np.ndarray
         return delta * np.round((c - d) / delta) + d
             This mathematically rounds (normalizes) the coefficient c relative to the lattice structure and shifts it back.  
     """
-    d = np.where(bit == 1, delta / 4, -delta / 4)
-    return delta * np.round((c - d) / delta) + d
+    # float32 scalars keep the whole calculation in c's float32 (Python floats promote to float64)
+    step = np.float32(delta)
+    quarter = np.float32(delta / 4)
+    d = np.where(bit == 1, quarter, -quarter)
+    return step * np.round((c - d) / step) + d
+
+
+def _margin(c: np.ndarray, delta: float) -> np.ndarray:
+    """Soft decision per coefficient: distance to the nearest bit-0 lattice point minus
+    distance to the nearest bit-1 point (positive means bit 1). Same as
+    |c - _lattice(c, 0)| - |c - _lattice(c, 1)|, without building either lattice: the two
+    lattices are offset by delta / 2, so with x = c / delta - 1/4 and dist the distance from
+    x to the nearest integer, the difference is delta * (1/2 - 2 * dist).
+    """
+    x = c / np.float32(delta) - np.float32(0.25)
+    dist = np.abs(x - np.rint(x))
+    return np.float32(delta) * (np.float32(0.5) - 2 * dist)
 
 
 def _enough_blocks(width: int, height: int) -> bool:
@@ -320,34 +340,48 @@ def _texture_mask(y: np.ndarray) -> np.ndarray:
     """Compute a mask that is 1 in textured areas and down to MASK_FLOOR in flat ones.
     Local luma standard deviation over a (2r+1)^2 window, edge-padded with BORDER_REPLICATE.
     Accelerated via OpenCV SIMD boxFilter routines (~6x faster than manual cumulative sums).
+    In place in two full-size buffers (mean, then mean of squares -> std -> mask) rather
+    than one temporary per operation.
     """
     k = 2 * MASK_RADIUS + 1
     m = cv2.boxFilter(y, cv2.CV_32F, (k, k), borderType=cv2.BORDER_REPLICATE)
-    m2 = cv2.boxFilter(y * y, cv2.CV_32F, (k, k), borderType=cv2.BORDER_REPLICATE)
-    std = np.sqrt(np.maximum(m2 - m * m, 0))
-    return np.clip(std / MASK_TEXTURE, MASK_FLOOR, 1.0)
+    out = np.square(y, dtype=np.float32)
+    cv2.boxFilter(out, cv2.CV_32F, (k, k), dst=out, borderType=cv2.BORDER_REPLICATE)
+    np.multiply(m, m, out=m)
+    np.subtract(out, m, out=out)  # variance
+    np.maximum(out, 0, out=out)
+    np.sqrt(out, out=out)
+    out *= np.float32(1 / MASK_TEXTURE)
+    return np.clip(out, MASK_FLOOR, 1.0, out=out)
+
+
+def _coefs(blocks: np.ndarray) -> np.ndarray:
+    """The COEFS DCT coefficients of each block, shape (n_blocks, len(COEFS)): one matrix
+    product against _BASIS instead of a full 8x8 DCT, which computed all 64 and used 2."""
+    return blocks.reshape(len(blocks), BLOCK * BLOCK) @ _BASIS
 
 
 def _qim_blocks(y: np.ndarray, bits: np.ndarray, delta: float, mask: np.ndarray | None = None) -> None:
     """Quantise every block's COEFS to its payload bit, in place. `bits` holds one bit per
     block in global block order. With `mask`, only mask * change is applied (gentle).
     Adaptive quantization step scales delta per coefficient based on ITU-T T.81 JPEG table.
+    Only the change is added back (change @ _BASIS.T): the same result as a full inverse
+    DCT of the modified coefficients, since the DCT basis is orthonormal.
     """
     w = (y.shape[1] // BLOCK) * BLOCK
     bw = w // BLOCK
     for r0, r1 in _strips(y.shape[0]):
         strip = y[r0:r1, :w]
         blocks, _, _ = _blocks(strip)
-        d = _C @ blocks @ _C.T
+        c = _coefs(blocks)
         b = bits[(r0 // BLOCK) * bw:(r1 // BLOCK) * bw]
-        for u, v in COEFS:
-            step = delta * COEF_WEIGHTS.get((u, v), 1.0)
-            d[:, u, v] = _lattice(d[:, u, v], b, step)
-        marked = _unblock(_C.T @ d @ _C, r1 - r0, w)
-        if mask is None:
-            strip[...] = marked
-        else:
-            strip += mask[r0:r1, :w] * (marked - strip)
+        change = np.empty_like(c)
+        for i, step in enumerate(_STEPS):
+            change[:, i] = _lattice(c[:, i], b, delta * step) - c[:, i]
+        added = _unblock((change @ _BASIS.T).reshape(-1, BLOCK, BLOCK), r1 - r0, w)
+        if mask is not None:
+            added *= mask[r0:r1, :w]  # 'added' is a fresh array, so scale it in place
+        strip += added
 
 
 def _vote(y: np.ndarray, key: bytes, delta: float, valid: np.ndarray | None = None) -> bytes | None:
@@ -366,14 +400,11 @@ def _vote(y: np.ndarray, key: bytes, delta: float, valid: np.ndarray | None = No
         else:
             vb, _, _ = _blocks(np.asarray(valid[r0:r1, :w], dtype=np.float32))
             weight = (vb.min(axis=(1, 2)) > 0.99).astype(np.float64)
-        d = _C @ blocks @ _C.T
-        for u, v in COEFS:
-            c = d[:, u, v]
-            step = delta * COEF_WEIGHTS.get((u, v), 1.0)
-            d1 = np.abs(c - _lattice(c, np.ones_like(c), step))
-            d0 = np.abs(c - _lattice(c, np.zeros_like(c), step))
+        coefs = _coefs(blocks)
+        for i, weight_step in enumerate(_STEPS):
             # Soft confidence margin: positive if closer to bit 1, negative if closer to bit 0
-            scores += np.bincount(bb, weights=(d0 - d1) * weight, minlength=N_BITS)
+            margin = _margin(coefs[:, i], delta * weight_step)
+            scores += np.bincount(bb, weights=margin * weight, minlength=N_BITS)
             counts += np.bincount(bb, weights=weight, minlength=N_BITS)
     # Each block is counted once per coefficient, so len(COEFS) * covered blocks
     if valid is not None and counts.sum() < N_BITS * 2 * len(COEFS):  # too little of the image left to decide

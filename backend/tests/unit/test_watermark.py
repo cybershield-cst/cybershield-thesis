@@ -1,5 +1,6 @@
 import io
 
+import cv2
 import numpy as np
 import pytest
 from images import encoded, jpeg, photo, png
@@ -161,13 +162,33 @@ def test_other_colour_modes_keep_their_mode_and_alpha(mode):
     assert wm.extract(encoded(out, "PNG"), KEY) == MARK
 
 
-def test_texture_mask_range_and_strips_match_whole_image(monkeypatch):
-    y = np.asarray(photo(300, 700).convert("L"), dtype=np.float32)
+def test_texture_mask_matches_reference_local_std():
+    y = np.asarray(photo(120, 90).convert("L"), dtype=np.float32)
     mask = wm._texture_mask(y)
     assert mask.shape == y.shape
     assert mask.min() >= wm.MASK_FLOOR and mask.max() <= 1.0
-    monkeypatch.setattr(wm, "STRIP_ROWS", 10_000)  # one strip = whole image
-    assert np.allclose(mask, wm._texture_mask(y), atol=1e-4)
+    # Independent reference: std over each (2r+1)^2 window of the edge-padded plane
+    r = wm.MASK_RADIUS
+    windows = np.lib.stride_tricks.sliding_window_view(np.pad(y.astype(np.float64), r, mode="edge"), (2 * r + 1,) * 2)
+    expected = np.clip(windows.std(axis=(-2, -1)) / wm.MASK_TEXTURE, wm.MASK_FLOOR, 1.0)
+    assert np.allclose(mask, expected, atol=1e-3)
+
+
+def test_coefs_match_full_2d_dct():
+    blocks = np.random.default_rng(0).uniform(0, 255, (50, wm.BLOCK, wm.BLOCK)).astype(np.float32)
+    full = wm._C @ blocks @ wm._C.T  # full 8x8 DCT of every block
+    coefs = wm._coefs(blocks)
+    for i, (u, v) in enumerate(wm.COEFS):
+        assert np.allclose(coefs[:, i], full[:, u, v], atol=1e-3)
+        assert np.allclose(full[:, u, v], [cv2.dct(b)[u, v] for b in blocks], atol=1e-3)
+
+
+def test_margin_matches_lattice_distances():
+    c = np.random.default_rng(0).uniform(-500, 500, 10_000).astype(np.float32)
+    for step in (7.3, 20.0):
+        d0 = np.abs(c - wm._lattice(c, np.zeros_like(c), step))
+        d1 = np.abs(c - wm._lattice(c, np.ones_like(c), step))
+        assert np.allclose(wm._margin(c, step), d0 - d1, atol=1e-3)
 
 
 # --- encoding -------------------------------------------------------------------
@@ -232,3 +253,40 @@ def test_get_deep_model_thread_safe(monkeypatch):
         results = [f.result() for f in futures]
 
     assert len(set(id(r) for r in results)) == 1
+
+
+class _StubEncoder:
+    """Stands in for the ONNX encoder: returns the cover plus small zero-mean noise."""
+
+    def run(self, _outputs, feeds):
+        cover = feeds["onnx::Concat_0"]
+        noise = np.random.default_rng(0).normal(0, 1.5 / 127.5, cover.shape).astype(np.float32)
+        return [cover + noise]
+
+
+def _stub_trustmark():
+    from app.security import trustmark_onnx
+    from app.security.trustmark_bch import DataLayer
+
+    tm = trustmark_onnx.TrustMarkONNX.__new__(trustmark_onnx.TrustMarkONNX)
+    tm.ecc = DataLayer(100, verbose=False, encoding_mode=0)
+    tm.enc_session = _StubEncoder()
+    tm.model_resolution_enc = 256
+    tm.aspect_ratio_lim = trustmark_onnx.ASPECT_RATIO_LIM
+    tm.concentrate_wm_region = trustmark_onnx.CONCENTRATE_WM_REGION
+    return tm
+
+
+def test_trustmark_encode_rounds_instead_of_truncating():
+    cover = Image.new("RGB", (400, 300), (128, 128, 128))
+    out = np.asarray(_stub_trustmark().encode(cover, "abcde"), dtype=np.float64)
+    # Zero-mean residual: rounding keeps the mean, truncation would darken it by ~0.5
+    assert abs(out.mean() - 128) < 0.1
+    assert out.std() > 0  # the residual did change pixels
+
+
+@pytest.mark.parametrize("mode", ["L", "RGBA", "I;16"])
+def test_trustmark_encode_accepts_non_rgb(mode):
+    cover = Image.new("RGB", (400, 300), (128, 128, 128)).convert(mode)
+    out = _stub_trustmark().encode(cover, "abcde")
+    assert out.mode == "RGB" and out.size == cover.size

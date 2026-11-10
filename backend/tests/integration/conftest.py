@@ -167,7 +167,7 @@ def minio(engine, monkeypatch):
 class Outbox(list):
     def last_code(self, to: str) -> str:
         for msg in reversed(self):
-            m = re.search(r"Your CyberShield code: (\d{6})", msg["subject"])
+            m = re.search(r"^(\d{6}) is your CyberShield verification code", msg["subject"])
             if m and msg["to"] == to:
                 return m.group(1)
         raise AssertionError(f"no code emailed to {to}")

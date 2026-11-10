@@ -136,10 +136,11 @@ def _wrap_items(share_id, token: str, deks: list[tuple]) -> list[dict]:
             for pid, dek in deks]
 
 
-def _prepare_originals(share_id, deks: list[tuple]) -> None:
-    """Queue the background build of these files' full-resolution copies, so a client's
-    download never waits for it. Best effort: a download that finds a copy missing
-    queues it again."""
+def _prepare_copies(share_id, deks: list[tuple]) -> None:
+    """Queue the background build of these files' recipient copies (originals or proofs,
+    as the share's mode says), so a client's first download doesn't wait for it: a proof
+    otherwise took ~1 s to watermark on the first click. Best effort: a download that
+    finds a copy missing builds it then."""
     try:
         prepare_copies(share_id, deks)
     except JobError as e:  # includes QueueFull
@@ -265,8 +266,7 @@ def create_share(
 
     ctx = NewShareContext(share_id=share_id, token=token, title=title, items=items)
     _insert_share_records(db, body, ctx)
-    if body.mode == "original":
-        _prepare_originals(share_id, deks)
+    _prepare_copies(share_id, deks)
 
     link = _link(token)
     emailed = body.email_link and _email_link(
@@ -380,7 +380,7 @@ def _handle_share_release(db: Session, share_id: UUID, private_key: bytes) -> No
              "ON p.package_id = i.package_id WHERE i.share_id = :sid AND i.wrapped_dek IS NOT NULL"),
         {"sid": share_id},
     ).mappings().all()
-    _prepare_originals(share_id, _open_deks(private_key, packages))
+    _prepare_copies(share_id, _open_deks(private_key, packages))
 
 
 def _update_share_record(db: Session, share_id: UUID, body: ShareUpdate) -> dict:
@@ -822,7 +822,7 @@ def download(body: ItemBody, db: Session = Depends(get_db)):
     share = _verified_share(db, body)
     item = _item(db, share, body.package_id)
     dek = _unwrap(body.token, share["share_id"], item)
-    cache_key = cache_key_for(share["share_id"], item["package_id"])
+    cache_key = cache_key_for(share["share_id"], item["package_id"], share["mode"])
     ctx = DownloadItemContext(share=share, item=item, dek=dek, cache_key=cache_key)
 
     # Take one download off this file's quota atomically, so parallel requests can't overspend it.

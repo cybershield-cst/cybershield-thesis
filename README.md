@@ -204,16 +204,23 @@ Then open your local web browser:
 
 ## Queue Depth Management & Tuning (RabbitMQ)
 
-CyberShield queues image processing, proof delivery, and forensic tracing tasks via RabbitMQ with backpressure protection (`x-max-length` and `x-overflow: reject-publish` configured in [`backend/app/queue.py`](file:///c:/Users/Vartotojas/Desktop/cybershield/Code/backend/app/queue.py)):
+CyberShield queues image processing, proof delivery, and forensic tracing tasks via RabbitMQ with backpressure protection (`x-max-length` and `x-overflow: reject-publish` configured in [`backend/app/queue.py`](backend/app/queue.py)):
 
 - `cst.ingest`: Capacity 10,000 tasks
 - `cst.prepare`: Capacity 5,000 tasks
 - `cst.delivery`: Capacity 200 tasks
 - `cst.forensics`: Capacity 200 tasks (expanded from 50 to accommodate high concurrency load spikes)
 
+### Worker Concurrency (`WORKER_CONCURRENCY`)
+
+`WORKER_CONCURRENCY` is the most jobs one worker runs at once. The worker splits it into two thread pools ([`backend/app/worker.py`](backend/app/worker.py), `pool_sizes`): one thread is kept for interactive jobs (`cst.delivery`, `cst.forensics`, where someone is waiting on a download or a trace), and the rest run bulk jobs (`cst.ingest`, `cst.prepare`). A large upload batch therefore never queues in front of a download or a trace, and peak memory stays bounded by `WORKER_CONCURRENCY`.
+
+- Production runs on a 2 vCPU / 4 GB VM shared with every other service, with `WORKER_CONCURRENCY=3` (2 uploads + 1 download/trace) and the worker capped at 2560 MB in `docker-compose.prod.yml`. Measured with the worker on 2 CPUs: about 35 uploads per minute, a trace during an upload burst in about 4 s, and a first proof download in about 0.05 s (proofs are prepared when the share is created).
+- Each job can need 1-3 GB for very large images, so raise `WORKER_CONCURRENCY` only with memory to match. To use more CPUs, add worker replicas (`docker compose up --scale worker=N`).
+
 ### Important: RabbitMQ Queue Argument Immutability
 
-In RabbitMQ, queue declaration arguments (`x-max-length`, `x-overflow`, `x-queue-type`) are **immutable**. If [`backend/app/queue.py`](file:///c:/Users/Vartotojas/Desktop/cybershield/Code/backend/app/queue.py) modifies a queue length (such as increasing `cst.forensics` from 50 to 200), RabbitMQ will reject redeclaration with a `406 PRECONDITION_FAILED` error until the existing queue is updated.
+In RabbitMQ, queue declaration arguments (`x-max-length`, `x-overflow`, `x-queue-type`) are **immutable**. If [`backend/app/queue.py`](backend/app/queue.py) modifies a queue length (such as increasing `cst.forensics` from 50 to 200), RabbitMQ will reject redeclaration with a `406 PRECONDITION_FAILED` error until the existing queue is updated.
 
 ### How to Update Queue Depth
 

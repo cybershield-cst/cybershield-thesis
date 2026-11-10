@@ -16,7 +16,6 @@ The link token travels in request bodies, never URL paths, so it stays out of
 server logs. It is also Secret B for this share's keys (security/kdf.py).
 """
 import hashlib
-import html
 import logging
 import mimetypes
 import re
@@ -38,6 +37,7 @@ from app.config import settings
 from app.db import get_db
 from app.modules.auth.tokens import current_private_key, current_user, decode, issue
 from app.modules.folders.router import owned_folder
+from app.modules.sharing import email_templates
 from app.modules.transfers.router import no_preview, stored_thumbnail
 from app.queue import JobError, prepare_copies, run_delivery
 from app.security import delivery, keystore, watermark
@@ -328,7 +328,7 @@ def _link(token: str) -> str:
 
 def _describe(title: str | None, count: int, gallery: bool) -> str:
     title = title or "files"
-    return f'the gallery "{title}" ({count} file{"s" if count != 1 else ""})' if gallery else title
+    return f'the folder "{title}" ({count} file{"s" if count != 1 else ""})' if gallery else title
 
 
 SHARE_COLUMNS = (
@@ -534,17 +534,26 @@ def _send_email(to: str, subject: str, text_body: str, html_body: str, *, dev_lo
 
 
 def _send_code(email: str, code: str, what: str) -> None:
+    """Email the one-time code. Mail apps (Gmail's "Copy code" button, Apple Mail's code
+    autofill) find codes heuristically, so the subject, preview line and first sentence all
+    say "verification code" next to the code, and the file name (which can hold other
+    numbers, e.g. 'the folder "Holiday 2026" (48 files)') is kept out of those sentences."""
     minutes = int(OTP_TTL.total_seconds() // 60)
     sent = _send_email(
         email,
-        f"Your CyberShield code: {code}",
-        f"Your code to open {what} is {code}.\n"
+        f"{code} is your CyberShield verification code",
+        f"Your verification code is {code}\n\n"
+        f"Use it to open {what}.\n"
         f"It expires in {minutes} minutes and works once.\n\n"
         "If you weren't expecting files, ignore this email.",
-        f"<p>Your code to open <b>{html.escape(what)}</b> is:</p>"
-        f"<p style=\"font-size:28px;letter-spacing:6px;font-family:monospace\"><b>{code}</b></p>"
-        f"<p>It expires in {minutes} minutes and works once.</p>"
-        "<p style=\"color:#666\">If you weren't expecting files, ignore this email.</p>",
+        email_templates.render(email_templates.Email(
+            preheader=f"Your verification code is {code}",
+            eyebrow="Verification code",
+            heading="Your verification code is",
+            code=code,
+            paragraphs=[f"Use it to open {what}. It expires in {minutes} minutes and works once."],
+            note="If you weren't expecting files, ignore this email.",
+        ), settings.frontend_origin),
         dev_log=f"recipient code for {email}: {code}",
     )
     if not sent:
@@ -562,12 +571,16 @@ def _email_link(to: str, link: str, sender_email: str, what: str, expires_at: da
         f"Open it here: {link}\n\n"
         f"The link expires {expires}. You'll be emailed a one-time code to confirm it's you.\n"
         "Your copies are watermarked to you. Don't forward this link.",
-        f"<p><b>{html.escape(sender_email)}</b> sent you:</p>"
-        f"<p style=\"font-size:18px\"><b>{html.escape(what)}</b></p>"
-        f"<p><a href=\"{html.escape(link)}\" style=\"display:inline-block;background:#0000ff;color:#fff;"
-        "padding:12px 20px;border-radius:8px;text-decoration:none;font-weight:600\">Open secure download</a></p>"
-        f"<p style=\"color:#666\">The link expires {expires}. You'll be emailed a one-time code to "
-        "confirm it's you. Your copies are watermarked to you, so please don't forward this link.</p>",
+        email_templates.render(email_templates.Email(
+            preheader=f"{sender_email} shared {what} with you on CyberShield",
+            eyebrow="Secure share",
+            heading=what[:1].upper() + what[1:],  # 'the folder "…"' starts lowercase
+            paragraphs=[f"{sender_email} sent you this through CyberShield. Open the link to download. "
+                        "You'll be emailed a one-time code to confirm it's you."],
+            button=("Open secure download", link),
+            details=[("Link expires", expires)],
+            note="Your copies are watermarked to you, so please don't forward this link.",
+        ), settings.frontend_origin),
         dev_log=f"share link for {to}: {link}",
     )
 

@@ -223,8 +223,8 @@ def test_recipient_request_bodies():
 def test_share_helpers():
     assert sharing._mask("client@mail.com") == "c***@mail.com"
     assert sharing._link("tok") == "http://frontend.test/share/#tok"
-    assert sharing._describe("Wedding", 1, True) == 'the gallery "Wedding" (1 file)'
-    assert sharing._describe(None, 3, True) == 'the gallery "files" (3 files)'
+    assert sharing._describe("Wedding", 1, True) == 'the folder "Wedding" (1 file)'
+    assert sharing._describe(None, 3, True) == 'the folder "files" (3 files)'
     assert sharing._describe("bride.jpg", 1, False) == "bride.jpg"
     assert sharing._otp_hash("s", "123456") != sharing._otp_hash("s2", "123456")
     assert sharing._gone().status_code == 410
@@ -322,3 +322,27 @@ def test_list_packages_supports_limit_and_offset():
     assert executed["params"]["limit"] == 25
     assert executed["params"]["offset"] == 50
 
+
+
+def test_email_template_uses_app_design_and_escapes_text():
+    from app.modules.sharing import email_templates as tpl
+
+    page = tpl.render(tpl.Email(
+        preheader="pre <x>", eyebrow="Secure share", heading="<b>ana</b> sent you a.jpg",
+        paragraphs=["p & q"], code="123456", button=("Open", 'https://x/s#t"><script>'),
+        details=[("From", "<ana>")], note="watermarked"), "https://app.example/")
+    assert page.startswith("<!doctype html>")
+    assert tpl.BLUE == "#0000ff" and tpl.BLUE in page and tpl.BORDER in page  # app accent + hairlines
+    assert 'src="https://app.example/email/logo.png"' in page  # shield mark as a hosted PNG
+    assert "123456" in page and "Open" in page and "watermarked" in page
+    assert "<script>" not in page and "<b>ana</b>" not in page and "<ana>" not in page
+    assert "&lt;b&gt;ana&lt;/b&gt;" in page and "p &amp; q" in page
+
+
+def test_code_email_uses_template(monkeypatch):
+    sent = {}
+    monkeypatch.setattr(sharing, "_send_email", lambda to, subject, text, html, dev_log: sent.update(
+        subject=subject, html=html) or True)
+    sharing._send_code("c@mail.com", "654321", "bride.jpg")
+    assert sent["subject"] == "654321 is your CyberShield verification code"
+    assert "654321" in sent["html"] and "Verification code" in sent["html"]

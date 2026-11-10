@@ -19,6 +19,7 @@ environment variable, DATABASE_URL in a .env file (current directory, backend/, 
 next to this script), then the local dev default.
 """
 
+import codecs
 import os
 import socket
 import sys
@@ -49,11 +50,27 @@ def _env_file_candidates() -> list[Path]:
     ]
 
 
-def _database_url_from_env_file(path: Path) -> str | None:
+def _read_env_text(path: Path) -> str | None:
+    """The file's text, or None if it is missing or unreadable. Windows PowerShell 5.1's
+    `echo ... > .env` writes UTF-16 with a BOM, so that is decoded too; anything else that
+    is not UTF-8 is skipped (with a note) rather than crashing the script."""
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        raw = path.read_bytes()
     except OSError:
         return None
+    encoding = "utf-16" if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) else "utf-8-sig"
+    try:
+        return raw.decode(encoding)
+    except UnicodeDecodeError:
+        print(f"Skipping {path}: not UTF-8 or UTF-16 text.", file=sys.stderr)
+        return None
+
+
+def _database_url_from_env_file(path: Path) -> str | None:
+    text = _read_env_text(path)
+    if text is None:
+        return None
+    lines = text.splitlines()
     for line in lines:
         line = line.strip()
         if line.startswith("DATABASE_URL="):

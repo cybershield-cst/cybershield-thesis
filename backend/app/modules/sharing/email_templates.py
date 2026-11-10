@@ -25,7 +25,9 @@ MONO = "'Geist Mono',ui-monospace,SFMono-Regular,Menlo,Consolas,monospace"
 BRAND = "CyberShield"
 # The app's shield mark (SiteNav Mark) as a PNG served by the frontend from public/email/.
 # Gmail strips inline SVG, so the mark has to be a hosted image. The cell behind it keeps
-# the blue square when a client blocks images.
+# the blue square when a client blocks images, and is all that shows when the origin is
+# not https (local dev, internal staging): mail clients and Gmail's image proxy can't
+# fetch localhost or private hosts, and some flag plain-http images.
 LOGO_PATH = "/email/logo.png"
 TAGLINE = "Encrypted storage &amp; leak tracing"
 # Long unbroken text (an email address, a file name) wraps instead of widening the card
@@ -61,9 +63,15 @@ def _e(text: str) -> str:
     return html.escape(text, quote=True)
 
 
-def _brand(origin: str) -> str:
-    logo = (f'<img src="{_e(origin.rstrip("/") + LOGO_PATH)}" width="22" height="22" alt="" '
+def _logo(origin: str) -> str:
+    if not origin.startswith("https://"):
+        return "&nbsp;"
+    return (f'<img src="{_e(origin.rstrip("/") + LOGO_PATH)}" width="22" height="22" alt="" '
             f'style="display:block;width:22px;height:22px;border:0;border-radius:5px">')
+
+
+def _brand(origin: str) -> str:
+    logo = _logo(origin)
     mark = (f'<td width="22" height="22" style="width:22px;height:22px;background:{BLUE};'
             f'border-radius:5px;font-size:0;line-height:0">{logo}</td>')
     name = (f'<td style="padding-left:10px;font:600 16px/22px {SANS};color:{TEXT};'

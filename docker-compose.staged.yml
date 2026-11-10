@@ -111,6 +111,10 @@ services:
       OTEL_METRICS_EXPORTER: ${OTEL_METRICS_EXPORTER}
       TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY}
       DAST_BYPASS_TOKEN: ${DAST_BYPASS_TOKEN}
+      # Trust X-Forwarded-For from the private Docker networks (Traefik -> nginx -> API).
+      # Safe only because the API is `expose`d, not published: nothing outside these
+      # networks can connect to it directly.
+      FORWARDED_ALLOW_IPS: "172.16.0.0/12,10.0.0.0/8,192.168.0.0/16"
     depends_on: &service-deps
       postgres:
         condition: service_healthy

@@ -466,7 +466,8 @@ def _embed_deep_layer(img: Image.Image, mark: bytes) -> Image.Image:
         alpha = img.getchannel("A") if "A" in img.getbands() else None
         # 5-char ASCII prefix provides maximum BCH_SUPER error-correction redundancy (8 bit flips)
         mark_tag = mark.hex()[:5]
-        encoded = tm.encode(img.convert("RGB"), mark_tag, MODE="text")
+        # encode converts to RGB only when needed (no full-size copy for RGB input)
+        encoded = tm.encode(img, mark_tag, MODE="text")
         if orig_mode in ("L", "LA"):
             out = encoded.convert("L")
         elif orig_mode == "RGBA":

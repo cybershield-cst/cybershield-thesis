@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 from minio import Minio
 from minio.commonconfig import ENABLED, Filter
 from minio.error import S3Error
-from minio.lifecycleconfig import Expiration, LifecycleConfig, Rule
+from minio.lifecycleconfig import Expiration, LifecycleConfig, NoncurrentVersionExpiration, Rule
 
 from app.config import settings
 
@@ -28,6 +28,8 @@ CACHE_TTL_DAYS = 1
 # This expiry is the backstop for anything both miss (e.g. a failed delete call, which
 # cleanup does not retry once the package is FAILED). Ingest retries stop within minutes
 # (worker.MAX_ATTEMPTS); a job that finds its upload already expired fails the package.
+# If versioning is ever turned on for the bucket, a delete or an expiry only adds a delete
+# marker and keeps the plaintext as a noncurrent version, so those expire too.
 INGEST_TTL_DAYS = 1
 
 
@@ -78,7 +80,8 @@ def ensure_buckets() -> None:
         config=LifecycleConfig([
             Rule(ENABLED, rule_filter=Filter(prefix=""),
                  rule_id="expire-leftover-raw-uploads",
-                 expiration=Expiration(days=INGEST_TTL_DAYS)),
+                 expiration=Expiration(days=INGEST_TTL_DAYS),
+                 noncurrent_version_expiration=NoncurrentVersionExpiration(noncurrent_days=INGEST_TTL_DAYS)),
         ]),
     )
 

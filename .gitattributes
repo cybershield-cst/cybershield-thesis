@@ -1,0 +1,15 @@
+# Store and check out text files with LF line endings on every OS, so a Windows
+# checkout (or an editor) cannot silently flip whole files to CRLF and bury real
+# changes in whitespace diffs. Git detects binary files itself; these are listed
+# so they are never touched.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.onnx binary
+*.woff binary
+*.woff2 binary

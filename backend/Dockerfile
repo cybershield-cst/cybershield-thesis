@@ -30,12 +30,15 @@ RUN find /opt/venv \( -name '*.rlib' -o -name '*.a' -o -name '*.c' -o -name '*.h
 
 # Stage 2: runtime. Only the venv and the app code; no pip, no build leftovers.
 FROM python:3.12-slim
-# FORWARDED_ALLOW_IPS: uvicorn reads X-Forwarded-For only from these (private Docker)
-# networks, i.e. from nginx and Traefik, so request.client is the real user's IP.
+# FORWARDED_ALLOW_IPS: the hosts whose X-Forwarded-For uvicorn believes. The image
+# default trusts only localhost; each docker-compose file sets it to its proxies (dev:
+# nginx's pinned address; prod/staged: the private Docker networks, since the API is
+# reachable only from inside them there). Trusting a network a client can connect from
+# would let that client choose its own request.client.host.
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PATH="/opt/venv/bin:$PATH" \
-    FORWARDED_ALLOW_IPS="172.16.0.0/12,10.0.0.0/8,192.168.0.0/16"
+    FORWARDED_ALLOW_IPS="127.0.0.1"
 
 # Upgrade base packages to patch OS vulnerabilities, create unprivileged user, and prune package manager caches
 RUN apt-get update && apt-get upgrade -y \
@@ -59,7 +62,7 @@ EXPOSE 8000
 # --root-path /api: served under /api by nginx. No per-IP rate limiting is configured in
 # this repo (frontend/nginx/default.conf has no limit_req); add it there or in the hosting
 # proxy. The API's own limits are per account and per share. uvicorn's proxy headers are
-# on by default and FORWARDED_ALLOW_IPS (above) trusts nginx's X-Forwarded-For, so
-# request.client.host is the end user's address.
+# on by default and FORWARDED_ALLOW_IPS (set per compose file) trusts the proxies'
+# X-Forwarded-For, so request.client.host is the end user's address.
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", \
     "--root-path", "/api"]

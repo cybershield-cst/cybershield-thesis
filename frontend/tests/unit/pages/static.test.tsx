@@ -4,7 +4,7 @@ import Home from "@/app/page";
 import TermsPage from "@/app/terms/page";
 
 describe.each([
-  ["Home", Home, "The encrypted photo vault. Store securely. Share safely. Trace leaks."],
+  ["Home", Home, "The encrypted transfer vault. Store securely. Share safely. Trace leaks."],
   ["Terms", TermsPage, "Terms of Service"],
 ])("%s page", (_, Page, heading) => {
   it("renders its heading", () => {

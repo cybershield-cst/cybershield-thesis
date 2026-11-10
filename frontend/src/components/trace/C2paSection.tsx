@@ -36,8 +36,8 @@ function C2paEarlierHistory({
     <>
       <h4>Earlier history</h4>
       <p className="muted small-print" style={{ marginTop: 0 }}>
-        This copy was made from a file that already carried Content Credentials, e.g. a photo licensed from
-        another photographer and re-shared.
+        This copy was made from a file that already carried Content Credentials, e.g. an image licensed from
+        someone else and re-shared.
       </p>
       <ol className="timeline">
         {items.map((h, i) => {

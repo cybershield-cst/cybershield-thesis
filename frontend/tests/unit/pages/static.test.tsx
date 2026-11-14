@@ -1,11 +1,13 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import NotFound from "@/app/not-found";
 import Home from "@/app/page";
 import TermsPage from "@/app/terms/page";
 
 describe.each([
   ["Home", Home, "The encrypted transfer vault. Store securely. Share safely. Trace leaks."],
   ["Terms", TermsPage, "Terms of Service"],
+  ["Not found", NotFound, "Page not found"],
 ])("%s page", (_, Page, heading) => {
   it("renders its heading", () => {
     render(<Page />);

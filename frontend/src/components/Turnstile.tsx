@@ -55,28 +55,36 @@ export function getTurnstileSiteKey(): string {
 
 let scriptPromise: Promise<void> | null = null;
 
+function appendScriptTag(): HTMLScriptElement {
+  const script = document.createElement("script");
+  script.src = SCRIPT_SRC;
+  script.async = true;
+  script.defer = true;
+  document.head.appendChild(script);
+  return script;
+}
+
 /**
  * One shared load of the Turnstile script for every widget on the page. It settles
  * only on the script's load or error event (no timeout), so a slow script still
- * resolves. A failed load is forgotten, so the next widget to mount retries.
+ * resolves. A failed load removes its tag and is forgotten, so the next widget retries.
  */
 function loadTurnstileScript(): Promise<void> {
   if (window.turnstile) return Promise.resolve();
   scriptPromise ??= new Promise<void>((resolve, reject) => {
-    // A tag this module didn't create (hot reload, an earlier failed load) may never
-    // fire load or error again, so start from a fresh one
-    document.querySelectorAll(`script[src^="${SCRIPT_BASE}"]`).forEach((tag) => tag.remove());
-    const script = document.createElement("script");
-    script.src = SCRIPT_SRC;
-    script.async = true;
-    script.defer = true;
-    script.onload = () => resolve();
-    script.onerror = () => {
+    // Reuse a tag that is still loading (e.g. added by another copy of this module during
+    // hot reload) so api.js never runs twice. Failed tags are always removed below.
+    const script = document.querySelector<HTMLScriptElement>(`script[src^="${SCRIPT_BASE}"]`) ?? appendScriptTag();
+    const fail = (reason: string) => {
       script.remove();
       scriptPromise = null;
-      reject(new Error("Turnstile script failed to load"));
+      reject(new Error(reason));
     };
-    document.head.appendChild(script);
+    // A blocker can swap api.js for a stub that loads fine but defines nothing
+    script.addEventListener("load", () =>
+      window.turnstile ? resolve() : fail("Turnstile script loaded but defined no API")
+    );
+    script.addEventListener("error", () => fail("Turnstile script failed to load"));
   });
   return scriptPromise;
 }
@@ -94,6 +102,8 @@ interface TurnstileProps {
   onVerify: (token: string) => void;
   /** The script couldn't load or the challenge errored; no token is coming for now */
   onError?: () => void;
+  /** The widget rendered (possibly after a slow load already reported an error) */
+  onLoad?: () => void;
   onExpire?: () => void;
   className?: string;
   resetKey?: string | number;
@@ -104,6 +114,7 @@ interface TurnstileProps {
 export default function Turnstile({
   onVerify,
   onError,
+  onLoad,
   onExpire,
   className = "turnstile-widget",
   resetKey,
@@ -111,12 +122,12 @@ export default function Turnstile({
 }: TurnstileProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const widgetIdRef = useRef<string | null>(null);
-  const cbRef = useRef({ onVerify, onError, onExpire });
+  const cbRef = useRef({ onVerify, onError, onLoad, onExpire });
   const prevResetKeyRef = useRef<string | number | undefined>(resetKey);
   const [problem, setProblem] = useState<Problem>(null);
 
   useEffect(() => {
-    cbRef.current = { onVerify, onError, onExpire };
+    cbRef.current = { onVerify, onError, onLoad, onExpire };
   });
 
   useEffect(() => {
@@ -181,6 +192,7 @@ export default function Turnstile({
           theme: "auto",
           size: "flexible",
         });
+        cbRef.current.onLoad?.();
       } catch (err) {
         console.warn("[Turnstile] Render error:", err);
         report("load");
@@ -251,6 +263,8 @@ export function useTurnstile(action: string) {
         setToken(t);
       },
       onExpire: () => setToken(null),
+      // A late script rendered the widget after all: wait for its token again
+      onLoad: () => setFailed(false),
       onError: () => {
         setToken(null);
         setFailed(true);

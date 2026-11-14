@@ -34,10 +34,24 @@ def _header(request_obj: Request | None, name: str) -> str:
     return (headers.get(name) or "").strip()
 
 
+def _usable_secret() -> str | None:
+    """The secret key, or None when it can't protect anything.
+
+    A Cloudflare test key on a public deployment counts as unset: siteverify accepts
+    every token with it, so bot protection would be silently off.
+    """
+    secret = settings.turnstile_secret_key  # blank values are None (config.Settings)
+    value = secret.get_secret_value() if secret else None
+    if value in _TEST_SECRETS and settings.is_public_deployment:
+        log.error("TURNSTILE_SECRET_KEY is a Cloudflare test key on a public deployment")
+        return None
+    return value
+
+
 def _handle_missing_secret() -> None:
     """Fail closed on a public deployment, fail open (with a warning) in local dev."""
     if settings.is_public_deployment:
-        log.error("TURNSTILE_SECRET_KEY is not set on an HTTPS deployment; refusing requests")
+        log.error("No usable TURNSTILE_SECRET_KEY on a public deployment; refusing requests")
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Bot verification is not configured.")
     _warn_verification_skipped()
 
@@ -93,15 +107,24 @@ def _siteverify(secret: str, token: str, client_ip: str | None) -> dict[str, Any
     return body
 
 
-def _claims_match(body: dict[str, Any], expected_action: str | None) -> bool:
-    """The token was solved on our own site, for this form.
+def _action_ok(got: str | None, expected_action: str | None) -> bool:
+    """The token was solved for this form.
 
-    A token with no action is accepted for now: pages loaded before actions were sent
-    (open tabs, cached bundles) don't set one, and the hostname still binds it to our site.
+    A token with no action is accepted unless TURNSTILE_REQUIRE_ACTION is on: pages loaded
+    before actions were sent (open tabs, cached bundles) don't set one. Turn it on once
+    those are gone; the hostname check still binds such tokens to our site meanwhile.
     """
+    if expected_action is None:
+        return True  # the caller doesn't bind this check to a form
+    if not got:
+        return not settings.turnstile_require_action
+    return got == expected_action
+
+
+def _claims_match(body: dict[str, Any], expected_action: str | None) -> bool:
+    """The token was solved on our own site, for this form."""
     host_ok = body.get("hostname") == urlparse(settings.frontend_origin).hostname
-    action = body.get("action") or expected_action
-    return host_ok and action == expected_action
+    return host_ok and _action_ok(body.get("action"), expected_action)
 
 
 def _check_claims(body: dict[str, Any], expected_action: str | None, secret: str) -> None:
@@ -120,21 +143,21 @@ def verify_turnstile(
 ) -> bool:
     """Verify a Cloudflare Turnstile token against Cloudflare's /siteverify API.
 
-    Without a secret key, verification is skipped in local dev (plain-HTTP origin)
-    and refused with 503 on an HTTPS deployment. Raises 400 for a missing or
-    oversized token, 403 for a rejected challenge, wrong hostname or wrong action,
-    and 502 when Cloudflare can't be reached or answers garbage.
+    Without a usable secret key, verification is skipped in local dev and refused
+    with 503 on a public deployment. Raises 400 for a missing or oversized token,
+    403 for a rejected challenge, wrong hostname or wrong action, and 502 when
+    Cloudflare can't be reached or answers garbage.
     """
-    secret = settings.turnstile_secret_key  # blank values are None (config.Settings)
+    secret = _usable_secret()
     if secret is None:
         _handle_missing_secret()
         return True
     if _dast_bypass_matches(request_obj):
         return True
 
-    body = _siteverify(secret.get_secret_value(), _resolve_token(token, request_obj), client_ip)
+    body = _siteverify(secret, _resolve_token(token, request_obj), client_ip)
     if not body.get("success", False):
         log.warning("Turnstile challenge verification failed: %s", body.get("error-codes", []))
         raise HTTPException(status.HTTP_403_FORBIDDEN, _CHALLENGE_FAILED)
-    _check_claims(body, expected_action, secret.get_secret_value())
+    _check_claims(body, expected_action, secret)
     return True

@@ -122,11 +122,31 @@ def test_claims_checked_with_real_keys_on_plain_http(configured, monkeypatch):
     assert status_of(token="t") == 403
 
 
-def test_claims_not_checked_with_cloudflare_test_keys(configured, monkeypatch):
-    # The dummy keys answer with hostname "example.com" and no action, even on HTTPS
+def test_claims_not_checked_with_cloudflare_test_keys_on_local_https(configured, monkeypatch):
+    # The dummy keys answer with hostname "example.com" and no action
+    monkeypatch.setattr(settings, "frontend_origin", "https://localhost:8080")
     monkeypatch.setattr(settings, "turnstile_secret_key", SecretStr("1x0000000000000000000000000000000AA"))
     cloudflare_says(monkeypatch, b'{"success": true, "hostname": "example.com"}')
     assert verify_turnstile("t", expected_action="login") is True
+
+
+def test_test_key_on_public_deployment_fails_closed(configured, monkeypatch):
+    # A test key makes siteverify accept every token, so it's treated as no key at all
+    monkeypatch.setattr(settings, "turnstile_secret_key", SecretStr("1x0000000000000000000000000000000AA"))
+    calls = cloudflare_says(monkeypatch, ok_body())
+    assert status_of(token="t") == 503
+    assert calls == []
+
+
+def test_no_expected_action_accepts_any_action(configured, monkeypatch):
+    cloudflare_says(monkeypatch, ok_body(action="login"))
+    assert verify_turnstile("t") is True
+
+
+def test_missing_action_rejected_when_required(configured, monkeypatch):
+    monkeypatch.setattr(settings, "turnstile_require_action", True)
+    cloudflare_says(monkeypatch, ok_body(action=""))
+    assert status_of(token="t", expected_action="login") == 403
 
 
 @pytest.mark.parametrize(
@@ -189,6 +209,12 @@ def test_public_deployment_is_case_insensitive_and_shared_with_cookies(monkeypat
     monkeypatch.setattr(settings, "frontend_origin", "HTTPS://web.example.org")
     assert settings.is_public_deployment is True
     assert settings.cookie_secure is True
+
+
+@pytest.mark.parametrize("origin", ["http://web.example.org", "https://localhost:8080", "https://127.0.0.1"])
+def test_local_or_plain_http_origins_are_not_public(monkeypatch, origin):
+    monkeypatch.setattr(settings, "frontend_origin", origin)
+    assert settings.is_public_deployment is False
 
 
 def test_non_https_verify_url_rejected_at_startup():

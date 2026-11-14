@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from pydantic import SecretStr
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
@@ -63,6 +63,21 @@ class Settings(BaseSettings):
     turnstile_verify_url: str = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
     dast_bypass_token: SecretStr | None = None
 
+    @field_validator("turnstile_secret_key", "dast_bypass_token")
+    @classmethod
+    def _blank_secret_is_unset(cls, value: SecretStr | None) -> SecretStr | None:
+        # Compose passes a missing variable as "", which must mean "not configured"
+        if value is None or not value.get_secret_value().strip():
+            return None
+        return SecretStr(value.get_secret_value().strip())
+
+    @field_validator("turnstile_verify_url")
+    @classmethod
+    def _verify_url_https(cls, value: str) -> str:
+        # Checked at startup, so a misconfigured URL can't surface as a 500 per request
+        if not value.lower().startswith("https://"):
+            raise ValueError("TURNSTILE_VERIFY_URL must use HTTPS")
+        return value
 
     @property
     def redis_url(self) -> str:

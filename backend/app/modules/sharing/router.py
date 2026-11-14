@@ -634,7 +634,9 @@ def _enforce_claim_limits(sid: str, share: dict) -> None:
 @router.post("/claim")
 def claim(body: ClaimBody, request: Request, db: Session = Depends(get_db)):
     client_ip = request.client.host if request.client else None
-    verify_turnstile(body.turnstile_token, client_ip=client_ip, request_obj=request)
+    verify_turnstile(
+        body.turnstile_token, client_ip=client_ip, request_obj=request, expected_action="share_claim"
+    )
 
     share = _active_share(db, body.token)
     sid = str(share["share_id"])

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import Turnstile from "@/components/Turnstile";
+import Turnstile, { useTurnstile } from "@/components/Turnstile";
 import { post } from "@/lib/api";
 
 /** Forgotten password: the recovery key saved at sign-up re-secures the account's
@@ -13,7 +13,7 @@ export default function ResetPasswordPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
-  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const turnstile = useTurnstile("password_reset");
 
   async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -30,12 +30,14 @@ export default function ResetPasswordPage() {
           new_password: f.get("new_password"),
           ...(useRecoveryCode ? { recovery_code: f.get("recovery_code") } : { code }),
         },
-        turnstileToken ? { headers: { "cf-turnstile-response": turnstileToken } } : undefined
+        turnstile.requestOptions
       );
       setDone(true);
     } catch (err) {
       setError((err as Error).message);
     } finally {
+      // Tokens are single-use: the next attempt needs a fresh one
+      turnstile.reset();
       setBusy(false);
     }
   }
@@ -91,8 +93,8 @@ export default function ResetPasswordPage() {
             <label>New password (12+ characters)<input name="new_password" type="password" required minLength={12} autoComplete="new-password" /></label>
             <label>Confirm new password<input name="confirm" type="password" required minLength={12} autoComplete="new-password" /></label>
             {error && <p className="error">{error}</p>}
-            <Turnstile onVerify={(t) => setTurnstileToken(t)} onExpire={() => setTurnstileToken(null)} />
-            <button disabled={busy}>{busy ? "Resetting…" : "Reset password"}</button>
+            <Turnstile {...turnstile.widgetProps} />
+            <button disabled={busy || !turnstile.token}>{busy ? "Resetting…" : "Reset password"}</button>
           </form>
         )}
         <p className="muted">Remembered it? <Link href="/login">Sign in</Link></p>

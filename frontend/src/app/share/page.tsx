@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import Turnstile from "@/components/Turnstile";
+import Turnstile, { useTurnstile } from "@/components/Turnstile";
 import { apiRaw, fileNameFrom, formatBytes, post, saveBlob } from "@/lib/api";
 
 type Claim = { title: string; gallery: boolean; items: number; proof: boolean; code_sent_to: string; downloads_per_file: number };
@@ -17,8 +17,7 @@ export default function SharePage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<string | null>(null);
-  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
-  const [turnstileKey, setTurnstileKey] = useState(0);
+  const turnstile = useTurnstile("share_claim");
 
   const tokenRead = useRef(false);
   useEffect(() => {
@@ -59,15 +58,11 @@ export default function SharePage() {
     run(async () => {
       try {
         setClaim(
-          await post<Claim>(
-            "/shares/claim",
-            { token },
-            turnstileToken ? { headers: { "cf-turnstile-response": turnstileToken } } : undefined
-          )
+          await post<Claim>("/shares/claim", { token }, turnstile.requestOptions)
         );
       } finally {
-        setTurnstileToken(null);
-        setTurnstileKey((k) => k + 1);
+        // Tokens are single-use: the next request needs a fresh one
+        turnstile.reset();
       }
     });
 
@@ -115,8 +110,8 @@ export default function SharePage() {
           Someone has sent you protected files. To confirm it&apos;s you, we&apos;ll email a one-time code
           to the address they were sent to.
         </p>
-        <Turnstile resetKey={turnstileKey} onVerify={(t) => setTurnstileToken(t)} onExpire={() => setTurnstileToken(null)} />
-        <button onClick={requestCode} disabled={busy}>{busy ? "Checking link…" : "Email me a code"}</button>
+        <Turnstile {...turnstile.widgetProps} />
+        <button onClick={requestCode} disabled={busy || !turnstile.token}>{busy ? "Checking link…" : "Email me a code"}</button>
       </div>
     );
   else if (!items)
@@ -134,16 +129,12 @@ export default function SharePage() {
           />
         </label>
         <button disabled={busy}>{busy ? "Verifying…" : "Verify"}</button>
-        <Turnstile
-          resetKey={turnstileKey}
-          onVerify={(t) => setTurnstileToken(t)}
-          onExpire={() => setTurnstileToken(null)}
-        />
+        <Turnstile {...turnstile.widgetProps} />
         <button
           type="button"
           className="secondary"
           onClick={requestCode}
-          disabled={busy || !turnstileToken}
+          disabled={busy || !turnstile.token}
         >
           Send a new code
         </button>

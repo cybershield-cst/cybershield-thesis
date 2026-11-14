@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import Turnstile from "@/components/Turnstile";
+import Turnstile, { useTurnstile } from "@/components/Turnstile";
 import { post } from "@/lib/api";
 
 export default function LoginPage() {
@@ -15,7 +15,7 @@ export default function LoginPage() {
   const [recovery, setRecovery] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const turnstile = useTurnstile("login");
 
   async function run(action: () => Promise<void>) {
     setBusy(true);
@@ -33,14 +33,20 @@ export default function LoginPage() {
     e.preventDefault();
     const form = new FormData(e.currentTarget);
     run(async () => {
-      const r = await post<{ mfa_token: string }>(
-        "/auth/login",
-        {
-          email: form.get("email"),
-          password: form.get("password"),
-        },
-        turnstileToken ? { headers: { "cf-turnstile-response": turnstileToken } } : undefined
-      );
+      let r: { mfa_token: string };
+      try {
+        r = await post<{ mfa_token: string }>(
+          "/auth/login",
+          {
+            email: form.get("email"),
+            password: form.get("password"),
+          },
+          turnstile.requestOptions
+        );
+      } finally {
+        // Tokens are single-use: the next attempt (or a return from the MFA step) needs a fresh one
+        turnstile.reset();
+      }
       setEmail(String(form.get("email")));
       setCode("");
       setRecovery("");
@@ -78,8 +84,8 @@ export default function LoginPage() {
           <label>Email<input name="email" type="email" required autoComplete="username" /></label>
           <label>Password<input name="password" type="password" required autoComplete="current-password" /></label>
           {error && <p className="error">{error}</p>}
-          <Turnstile onVerify={(t) => setTurnstileToken(t)} onExpire={() => setTurnstileToken(null)} />
-          <button disabled={busy}>{busy ? "Checking…" : "Continue"}</button>
+          <Turnstile {...turnstile.widgetProps} />
+          <button disabled={busy || !turnstile.token}>{busy ? "Checking…" : "Continue"}</button>
           <Link href="/reset-password" className="small-print" style={{ alignSelf: "flex-start" }}>Forgot password?</Link>
         </form>
       ) : (

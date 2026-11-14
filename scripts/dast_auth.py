@@ -39,8 +39,8 @@ def authenticate() -> None:
     raw_bypass = os.environ.get("DAST_BYPASS_TOKEN")
     bypass_token = raw_bypass.strip() if raw_bypass else None
     if bypass_token:
+        # The backend accepts the bypass only in this dedicated header, never as a Turnstile token
         session.headers["x-dast-bypass"] = bypass_token
-        session.headers["cf-turnstile-response"] = bypass_token
 
     # Step 1: Submit email & password to login endpoint
     login_url = f"{audit_url}/api/auth/login"

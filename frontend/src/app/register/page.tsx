@@ -4,7 +4,7 @@ import Link from "next/link";
 import QRCode from "qrcode";
 import { useState } from "react";
 import RecoveryCodes from "@/components/RecoveryCodes";
-import Turnstile from "@/components/Turnstile";
+import Turnstile, { useTurnstile } from "@/components/Turnstile";
 import { post } from "@/lib/api";
 
 export default function RegisterPage() {
@@ -16,7 +16,7 @@ export default function RegisterPage() {
   const [recoveryKey, setRecoveryKey] = useState("");
   const [email, setEmail] = useState("");
   const [saved, setSaved] = useState(false);
-  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const turnstile = useTurnstile("register");
 
   async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -25,13 +25,15 @@ export default function RegisterPage() {
     setBusy(true);
     setError(null);
     try {
-      const r = await post<{ otpauth_uri: string; recovery_codes: string[]; recovery_key: string }>(
-        "/auth/register",
-        {
-          email: form.get("email"),
-          password: form.get("password"),
-        },
-        turnstileToken ? { headers: { "cf-turnstile-response": turnstileToken } } : undefined
+      const r = await turnstile.withToken((options) =>
+        post<{ otpauth_uri: string; recovery_codes: string[]; recovery_key: string }>(
+          "/auth/register",
+          {
+            email: form.get("email"),
+            password: form.get("password"),
+          },
+          options
+        )
       );
       setEmail(String(form.get("email")));
       setCodes(r.recovery_codes ?? []);
@@ -113,8 +115,8 @@ export default function RegisterPage() {
         </label>
         <label>Confirm password<input name="confirm" type="password" required autoComplete="new-password" /></label>
         {error && <p className="error">{error}</p>}
-        <Turnstile onVerify={(t) => setTurnstileToken(t)} onExpire={() => setTurnstileToken(null)} />
-        <button disabled={busy}>{busy ? "Creating…" : "Create account"}</button>
+        <Turnstile {...turnstile.widgetProps} />
+        <button disabled={busy || !turnstile.canSubmit}>{busy ? "Creating…" : turnstile.label("Create account")}</button>
       </form>
       <p className="muted">Already registered? <Link href="/login">Sign in</Link></p>
       </div>

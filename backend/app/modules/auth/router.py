@@ -153,7 +153,9 @@ def _accept_totp(db: Session, user_id, secret: str | None, code: str) -> None:
 @router.post("/register", status_code=status.HTTP_201_CREATED)
 def register(body: Credentials, request: Request, db: Session = Depends(get_db)):
     client_ip = request.client.host if request.client else None
-    verify_turnstile(body.turnstile_token, client_ip=client_ip, request_obj=request)
+    verify_turnstile(
+        body.turnstile_token, client_ip=client_ip, request_obj=request, expected_action="register"
+    )
     email = body.email.lower()
     mfa_secret = pyotp.random_base32()
     salt = new_salt()
@@ -229,7 +231,9 @@ def login(body: LoginBody, request: Request, db: Session = Depends(get_db)):
     Database and Redis errors, and InvalidTag when unwrapping the key, propagate.
     """
     client_ip = request.client.host if request.client else None
-    verify_turnstile(body.turnstile_token, client_ip=client_ip, request_obj=request)
+    verify_turnstile(
+        body.turnstile_token, client_ip=client_ip, request_obj=request, expected_action="login"
+    )
     email = body.email.lower()
     row = db.execute(
         text(
@@ -455,7 +459,9 @@ def reset_password(body: PasswordReset, request: Request, db: Session = Depends(
     Retry-After in seconds. Database and Redis errors propagate.
     """
     client_ip = request.client.host if request.client else None
-    verify_turnstile(body.turnstile_token, client_ip=client_ip, request_obj=request)
+    verify_turnstile(
+        body.turnstile_token, client_ip=client_ip, request_obj=request, expected_action="password_reset"
+    )
     email = body.email.lower()
     row = _get_recovery_user(db, email)
 

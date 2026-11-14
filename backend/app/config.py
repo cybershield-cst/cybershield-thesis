@@ -1,9 +1,11 @@
 from pathlib import Path
+from urllib.parse import urlparse
 
 from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
+_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
 class Settings(BaseSettings):
@@ -62,6 +64,9 @@ class Settings(BaseSettings):
     turnstile_secret_key: SecretStr | None = None
     turnstile_verify_url: str = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
     dast_bypass_token: SecretStr | None = None
+    # Reject tokens with no action. Off while pages loaded before actions were sent may
+    # still be open; turn on (TURNSTILE_REQUIRE_ACTION=true) a deploy cycle later.
+    turnstile_require_action: bool = False
 
     @field_validator("turnstile_secret_key", "dast_bypass_token")
     @classmethod
@@ -84,14 +89,17 @@ class Settings(BaseSettings):
         return self.cache_url
 
     @property
-    def is_public_deployment(self) -> bool:
-        """The site is served over HTTPS (prod, staged); local dev and tests use plain HTTP."""
+    def cookie_secure(self) -> bool:
+        """Mark the session cookie Secure when the site is served over HTTPS."""
         return self.frontend_origin.lower().startswith("https://")
 
     @property
-    def cookie_secure(self) -> bool:
-        """Mark the session cookie Secure when the site is served over HTTPS."""
-        return self.is_public_deployment
+    def is_public_deployment(self) -> bool:
+        """Served over HTTPS on a real host (prod, staged).
+
+        Local dev and tests use plain HTTP or a local HTTPS host like https://localhost:8080.
+        """
+        return self.cookie_secure and urlparse(self.frontend_origin).hostname not in _LOCAL_HOSTS
 
 
 settings = Settings()

@@ -84,9 +84,14 @@ class Settings(BaseSettings):
         return self.cache_url
 
     @property
+    def is_public_deployment(self) -> bool:
+        """The site is served over HTTPS (prod, staged); local dev and tests use plain HTTP."""
+        return self.frontend_origin.lower().startswith("https://")
+
+    @property
     def cookie_secure(self) -> bool:
         """Mark the session cookie Secure when the site is served over HTTPS."""
-        return self.frontend_origin.startswith("https://")
+        return self.is_public_deployment
 
 
 settings = Settings()

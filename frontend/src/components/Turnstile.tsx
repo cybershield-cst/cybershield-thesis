@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 declare global {
   interface Window {
@@ -26,9 +26,8 @@ declare global {
 
 const SCRIPT_BASE = "https://challenges.cloudflare.com/turnstile/v0/api.js";
 const SCRIPT_SRC = `${SCRIPT_BASE}?render=explicit`;
-// Give up on a script that never arrives (blocked, offline) instead of polling forever
-const LOAD_TIMEOUT_MS = 15_000;
-const POLL_MS = 50;
+// After this long without the script, tell the user (a late script still renders the widget)
+const SLOW_LOAD_MS = 15_000;
 const TEST_TOKEN = "test-mock-turnstile-token";
 
 /**
@@ -54,53 +53,46 @@ export function getTurnstileSiteKey(): string {
   return "1x00000000000000000000AA";
 }
 
-/**
- * Loads the Turnstile script once (shared by every widget on the page) and calls
- * onReady when window.turnstile exists, or onFail if it can't load. Returns a cleanup.
- */
-function waitForTurnstile(onReady: () => void, onFail: () => void): () => void {
-  if (window.turnstile) {
-    onReady();
-    return () => {};
-  }
+let scriptPromise: Promise<void> | null = null;
 
-  let script = document.querySelector<HTMLScriptElement>(`script[src^="${SCRIPT_BASE}"]`);
-  if (!script) {
-    script = document.createElement("script");
+/**
+ * One shared load of the Turnstile script for every widget on the page. It settles
+ * only on the script's load or error event (no timeout), so a slow script still
+ * resolves. A failed load is forgotten, so the next widget to mount retries.
+ */
+function loadTurnstileScript(): Promise<void> {
+  if (window.turnstile) return Promise.resolve();
+  scriptPromise ??= new Promise<void>((resolve, reject) => {
+    // A tag this module didn't create (hot reload, an earlier failed load) may never
+    // fire load or error again, so start from a fresh one
+    document.querySelectorAll(`script[src^="${SCRIPT_BASE}"]`).forEach((tag) => tag.remove());
+    const script = document.createElement("script");
     script.src = SCRIPT_SRC;
     script.async = true;
     script.defer = true;
+    script.onload = () => resolve();
+    script.onerror = () => {
+      script.remove();
+      scriptPromise = null;
+      reject(new Error("Turnstile script failed to load"));
+    };
     document.head.appendChild(script);
-  }
-  const tag = script;
-
-  const startedAt = Date.now();
-  const interval = setInterval(() => {
-    if (window.turnstile) {
-      clearInterval(interval);
-      onReady();
-    } else if (Date.now() - startedAt > LOAD_TIMEOUT_MS) {
-      clearInterval(interval);
-      onFail();
-    }
-  }, POLL_MS);
-
-  const handleError = () => {
-    clearInterval(interval);
-    // Drop the broken tag so the next mount (e.g. after a reload of the form) retries
-    tag.remove();
-    onFail();
-  };
-  tag.addEventListener("error", handleError);
-
-  return () => {
-    clearInterval(interval);
-    tag.removeEventListener("error", handleError);
-  };
+  });
+  return scriptPromise;
 }
+
+type Problem = "load" | "challenge" | null;
+
+const PROBLEM_TEXT: Record<Exclude<Problem, null>, string> = {
+  load:
+    "The bot check couldn't load. Allow challenges.cloudflare.com (ad or script blockers can stop it), " +
+    "then reload the page. You can still try to continue.",
+  challenge: "The bot check failed. It retries on its own; if it keeps failing, reload the page.",
+};
 
 interface TurnstileProps {
   onVerify: (token: string) => void;
+  /** The script couldn't load or the challenge errored; no token is coming for now */
   onError?: () => void;
   onExpire?: () => void;
   className?: string;
@@ -121,7 +113,7 @@ export default function Turnstile({
   const widgetIdRef = useRef<string | null>(null);
   const cbRef = useRef({ onVerify, onError, onExpire });
   const prevResetKeyRef = useRef<string | number | undefined>(resetKey);
-  const [loadFailed, setLoadFailed] = useState(false);
+  const [problem, setProblem] = useState<Problem>(null);
 
   useEffect(() => {
     cbRef.current = { onVerify, onError, onExpire };
@@ -160,17 +152,16 @@ export default function Turnstile({
 
     const sitekey = getTurnstileSiteKey();
     let isMounted = true;
-
-    function fail() {
-      if (!isMounted) return;
-      setLoadFailed(true);
-      cbRef.current.onError?.();
-    }
+    setProblem(null);
 
     // Callbacks are dropped once this widget instance is torn down
     const whileMounted = <A extends unknown[]>(fn: (...args: A) => void) => (...args: A) => {
       if (isMounted) fn(...args);
     };
+    const report = whileMounted((kind: Exclude<Problem, null>) => {
+      setProblem(kind);
+      cbRef.current.onError?.();
+    });
 
     function renderWidget() {
       const container = containerRef.current;
@@ -181,24 +172,38 @@ export default function Turnstile({
         widgetIdRef.current = window.turnstile!.render(container, {
           sitekey,
           action,
-          callback: whileMounted((token: string) => cbRef.current.onVerify(token)),
-          "error-callback": whileMounted(() => cbRef.current.onError?.()),
+          callback: whileMounted((token: string) => {
+            setProblem(null);
+            cbRef.current.onVerify(token);
+          }),
+          "error-callback": () => report("challenge"),
           "expired-callback": whileMounted(() => cbRef.current.onExpire?.()),
           theme: "auto",
           size: "flexible",
         });
       } catch (err) {
         console.warn("[Turnstile] Render error:", err);
-        fail();
+        report("load");
       }
     }
 
-    const stopWaiting = waitForTurnstile(renderWidget, fail);
+    const slowTimer = setTimeout(() => report("load"), SLOW_LOAD_MS);
+    loadTurnstileScript().then(
+      whileMounted(() => {
+        clearTimeout(slowTimer);
+        setProblem(null);
+        renderWidget();
+      }),
+      () => {
+        clearTimeout(slowTimer);
+        report("load");
+      }
+    );
 
     // One cleanup for every path, so a widget rendered after a late script load is removed too
     return () => {
       isMounted = false;
-      stopWaiting();
+      clearTimeout(slowTimer);
       if (widgetIdRef.current && window.turnstile) {
         try {
           window.turnstile.remove(widgetIdRef.current);
@@ -217,41 +222,58 @@ export default function Turnstile({
         className={className}
         style={{ minHeight: "44px", width: "100%", margin: "8px 0" }}
       />
-      {loadFailed && (
+      {problem && (
         <p className="error" role="alert">
-          The bot check couldn&apos;t load. Allow challenges.cloudflare.com (ad or script blockers can stop it), then
-          reload the page.
+          {PROBLEM_TEXT[problem]}
         </p>
       )}
     </>
   );
 }
 
+type TokenOptions = { headers: { "cf-turnstile-response": string } } | undefined;
+
 /**
- * Token state for one Turnstile widget. Tokens are single-use: call reset() after
- * every request that sent one (success or failure) so the next submit gets a fresh token.
+ * Token state for one Turnstile widget. Send requests through withToken: it adds the
+ * token header and always resets the widget afterwards, because tokens are single-use.
  */
 export function useTurnstile(action: string) {
   const [token, setToken] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
   const [resetKey, setResetKey] = useState(0);
-
-  const reset = useCallback(() => {
-    setToken(null);
-    setResetKey((k) => k + 1);
-  }, []);
 
   const widgetProps = useMemo<TurnstileProps>(
     () => ({
       action,
       resetKey,
-      onVerify: setToken,
+      onVerify: (t: string) => {
+        setFailed(false);
+        setToken(t);
+      },
       onExpire: () => setToken(null),
-      onError: () => setToken(null),
+      onError: () => {
+        setToken(null);
+        setFailed(true);
+      },
     }),
     [action, resetKey]
   );
 
-  const requestOptions = token ? { headers: { "cf-turnstile-response": token } } : undefined;
+  async function withToken<T>(send: (options: TokenOptions) => Promise<T>): Promise<T> {
+    try {
+      return await send(token ? { headers: { "cf-turnstile-response": token } } : undefined);
+    } finally {
+      setToken(null);
+      setResetKey((k) => k + 1);
+    }
+  }
 
-  return { token, reset, widgetProps, requestOptions };
+  // Wait for a token, unless the widget failed: then the request goes without one and the
+  // backend decides (it skips the check in local dev, otherwise it answers with a clear error)
+  const canSubmit = token !== null || failed;
+  // Button text while the bot check is still running, so a disabled button doesn't look broken
+  const label = (ready: string) => (canSubmit ? ready : "Verifying…");
+
+  return { canSubmit, label, widgetProps, withToken };
 }
+

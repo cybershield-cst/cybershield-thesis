@@ -56,14 +56,7 @@ export default function SharePage() {
 
   const requestCode = () =>
     run(async () => {
-      try {
-        setClaim(
-          await post<Claim>("/shares/claim", { token }, turnstile.requestOptions)
-        );
-      } finally {
-        // Tokens are single-use: the next request needs a fresh one
-        turnstile.reset();
-      }
+      setClaim(await turnstile.withToken((options) => post<Claim>("/shares/claim", { token }, options)));
     });
 
   function verify(e: React.FormEvent<HTMLFormElement>) {
@@ -111,7 +104,7 @@ export default function SharePage() {
           to the address they were sent to.
         </p>
         <Turnstile {...turnstile.widgetProps} />
-        <button onClick={requestCode} disabled={busy || !turnstile.token}>{busy ? "Checking link…" : "Email me a code"}</button>
+        <button onClick={requestCode} disabled={busy || !turnstile.canSubmit}>{busy ? "Checking link…" : turnstile.label("Email me a code")}</button>
       </div>
     );
   else if (!items)
@@ -134,9 +127,9 @@ export default function SharePage() {
           type="button"
           className="secondary"
           onClick={requestCode}
-          disabled={busy || !turnstile.token}
+          disabled={busy || !turnstile.canSubmit}
         >
-          Send a new code
+          {turnstile.label("Send a new code")}
         </button>
       </form>
     );

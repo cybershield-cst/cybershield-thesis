@@ -110,9 +110,21 @@ def test_wrong_action_is_403(configured, monkeypatch):
     assert status_of(token="t", expected_action="login") == 403
 
 
-def test_hostname_and_action_not_checked_in_local_dev(configured, monkeypatch):
-    # Cloudflare's dummy test keys answer with hostname "example.com" and no action
-    monkeypatch.setattr(settings, "frontend_origin", "http://localhost:3000")
+def test_missing_action_is_accepted(configured, monkeypatch):
+    # Pages loaded before actions were sent (open tabs, cached bundles) have none
+    cloudflare_says(monkeypatch, ok_body(action=""))
+    assert verify_turnstile("t", expected_action="login") is True
+
+
+def test_claims_checked_with_real_keys_on_plain_http(configured, monkeypatch):
+    monkeypatch.setattr(settings, "frontend_origin", "http://web.example.org")
+    cloudflare_says(monkeypatch, json.dumps({"success": True, "hostname": "evil.example"}).encode())
+    assert status_of(token="t") == 403
+
+
+def test_claims_not_checked_with_cloudflare_test_keys(configured, monkeypatch):
+    # The dummy keys answer with hostname "example.com" and no action, even on HTTPS
+    monkeypatch.setattr(settings, "turnstile_secret_key", SecretStr("1x0000000000000000000000000000000AA"))
     cloudflare_says(monkeypatch, b'{"success": true, "hostname": "example.com"}')
     assert verify_turnstile("t", expected_action="login") is True
 
@@ -171,6 +183,12 @@ def test_blank_secrets_are_treated_as_unset():
     assert s.turnstile_secret_key is None
     assert s.dast_bypass_token is None
     assert Settings(turnstile_secret_key=" key ").turnstile_secret_key.get_secret_value() == "key"
+
+
+def test_public_deployment_is_case_insensitive_and_shared_with_cookies(monkeypatch):
+    monkeypatch.setattr(settings, "frontend_origin", "HTTPS://web.example.org")
+    assert settings.is_public_deployment is True
+    assert settings.cookie_secure is True
 
 
 def test_non_https_verify_url_rejected_at_startup():

@@ -22,22 +22,22 @@ export default function ResetPasswordPage() {
     setBusy(true);
     setError(null);
     try {
-      await post(
-        "/auth/password-reset",
-        {
-          email: f.get("email"),
-          recovery_key: f.get("recovery_key"),
-          new_password: f.get("new_password"),
-          ...(useRecoveryCode ? { recovery_code: f.get("recovery_code") } : { code }),
-        },
-        turnstile.requestOptions
+      await turnstile.withToken((options) =>
+        post(
+          "/auth/password-reset",
+          {
+            email: f.get("email"),
+            recovery_key: f.get("recovery_key"),
+            new_password: f.get("new_password"),
+            ...(useRecoveryCode ? { recovery_code: f.get("recovery_code") } : { code }),
+          },
+          options
+        )
       );
       setDone(true);
     } catch (err) {
       setError((err as Error).message);
     } finally {
-      // Tokens are single-use: the next attempt needs a fresh one
-      turnstile.reset();
       setBusy(false);
     }
   }
@@ -94,7 +94,7 @@ export default function ResetPasswordPage() {
             <label>Confirm new password<input name="confirm" type="password" required minLength={12} autoComplete="new-password" /></label>
             {error && <p className="error">{error}</p>}
             <Turnstile {...turnstile.widgetProps} />
-            <button disabled={busy || !turnstile.token}>{busy ? "Resetting…" : "Reset password"}</button>
+            <button disabled={busy || !turnstile.canSubmit}>{busy ? "Resetting…" : turnstile.label("Reset password")}</button>
           </form>
         )}
         <p className="muted">Remembered it? <Link href="/login">Sign in</Link></p>

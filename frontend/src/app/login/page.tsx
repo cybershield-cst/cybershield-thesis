@@ -33,20 +33,16 @@ export default function LoginPage() {
     e.preventDefault();
     const form = new FormData(e.currentTarget);
     run(async () => {
-      let r: { mfa_token: string };
-      try {
-        r = await post<{ mfa_token: string }>(
+      const r = await turnstile.withToken((options) =>
+        post<{ mfa_token: string }>(
           "/auth/login",
           {
             email: form.get("email"),
             password: form.get("password"),
           },
-          turnstile.requestOptions
-        );
-      } finally {
-        // Tokens are single-use: the next attempt (or a return from the MFA step) needs a fresh one
-        turnstile.reset();
-      }
+          options
+        )
+      );
       setEmail(String(form.get("email")));
       setCode("");
       setRecovery("");
@@ -85,7 +81,7 @@ export default function LoginPage() {
           <label>Password<input name="password" type="password" required autoComplete="current-password" /></label>
           {error && <p className="error">{error}</p>}
           <Turnstile {...turnstile.widgetProps} />
-          <button disabled={busy || !turnstile.token}>{busy ? "Checking…" : "Continue"}</button>
+          <button disabled={busy || !turnstile.canSubmit}>{busy ? "Checking…" : turnstile.label("Continue")}</button>
           <Link href="/reset-password" className="small-print" style={{ alignSelf: "flex-start" }}>Forgot password?</Link>
         </form>
       ) : (

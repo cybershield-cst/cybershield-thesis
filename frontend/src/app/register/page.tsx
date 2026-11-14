@@ -25,13 +25,15 @@ export default function RegisterPage() {
     setBusy(true);
     setError(null);
     try {
-      const r = await post<{ otpauth_uri: string; recovery_codes: string[]; recovery_key: string }>(
-        "/auth/register",
-        {
-          email: form.get("email"),
-          password: form.get("password"),
-        },
-        turnstile.requestOptions
+      const r = await turnstile.withToken((options) =>
+        post<{ otpauth_uri: string; recovery_codes: string[]; recovery_key: string }>(
+          "/auth/register",
+          {
+            email: form.get("email"),
+            password: form.get("password"),
+          },
+          options
+        )
       );
       setEmail(String(form.get("email")));
       setCodes(r.recovery_codes ?? []);
@@ -41,8 +43,6 @@ export default function RegisterPage() {
     } catch (err) {
       setError((err as Error).message);
     } finally {
-      // Tokens are single-use: the next attempt needs a fresh one
-      turnstile.reset();
       setBusy(false);
     }
   }
@@ -116,7 +116,7 @@ export default function RegisterPage() {
         <label>Confirm password<input name="confirm" type="password" required autoComplete="new-password" /></label>
         {error && <p className="error">{error}</p>}
         <Turnstile {...turnstile.widgetProps} />
-        <button disabled={busy || !turnstile.token}>{busy ? "Creating…" : "Create account"}</button>
+        <button disabled={busy || !turnstile.canSubmit}>{busy ? "Creating…" : turnstile.label("Create account")}</button>
       </form>
       <p className="muted">Already registered? <Link href="/login">Sign in</Link></p>
       </div>

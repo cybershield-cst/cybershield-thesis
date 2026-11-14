@@ -21,15 +21,11 @@ log = logging.getLogger("cst.security.turnstile")
 MAX_TOKEN_LENGTH = 2048
 
 _GATEWAY_ERROR = "Could not verify bot challenge. Please try again."
-_CHALLENGE_FAILED = "Bot verification challenge failed."
+_CHALLENGE_FAILED = "Bot verification failed. Please reload the page and try again."
 
-
-def _is_public_deployment() -> bool:
-    """A site served over HTTPS (prod, staged) must never skip or loosen verification.
-
-    Local dev and the test suite run on plain-HTTP origins.
-    """
-    return settings.frontend_origin.lower().startswith("https://")
+# Cloudflare's dummy secret keys: siteverify answers with hostname "example.com" and no action
+# https://developers.cloudflare.com/turnstile/troubleshooting/testing/
+_TEST_SECRETS = frozenset(f"{n}x0000000000000000000000000000000AA" for n in (1, 2, 3))
 
 
 def _header(request_obj: Request | None, name: str) -> str:
@@ -40,7 +36,7 @@ def _header(request_obj: Request | None, name: str) -> str:
 
 def _handle_missing_secret() -> None:
     """Fail closed on a public deployment, fail open (with a warning) in local dev."""
-    if _is_public_deployment():
+    if settings.is_public_deployment:
         log.error("TURNSTILE_SECRET_KEY is not set on an HTTPS deployment; refusing requests")
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Bot verification is not configured.")
     _warn_verification_skipped()
@@ -97,16 +93,23 @@ def _siteverify(secret: str, token: str, client_ip: str | None) -> dict[str, Any
     return body
 
 
-def _check_claims(body: dict[str, Any], expected_action: str | None) -> None:
-    """On a public deployment the token must come from our own site and the right form.
+def _claims_match(body: dict[str, Any], expected_action: str | None) -> bool:
+    """The token was solved on our own site, for this form.
 
-    Skipped in local dev: Cloudflare's dummy test keys report hostname "example.com" and no action.
+    A token with no action is accepted for now: pages loaded before actions were sent
+    (open tabs, cached bundles) don't set one, and the hostname still binds it to our site.
     """
-    expected = {"hostname": urlparse(settings.frontend_origin).hostname, "action": expected_action}
-    wrong = [claim for claim, value in expected.items() if value and body.get(claim) != value]
-    if wrong and _is_public_deployment():
-        log.warning("Turnstile claim mismatch on %s: got %r", wrong, {c: body.get(c) for c in wrong})
-        raise HTTPException(status.HTTP_403_FORBIDDEN, _CHALLENGE_FAILED)
+    host_ok = body.get("hostname") == urlparse(settings.frontend_origin).hostname
+    action = body.get("action") or expected_action
+    return host_ok and action == expected_action
+
+
+def _check_claims(body: dict[str, Any], expected_action: str | None, secret: str) -> None:
+    """With real keys, a token from another site or another form is rejected."""
+    if secret in _TEST_SECRETS or _claims_match(body, expected_action):
+        return
+    log.warning("Turnstile claim mismatch: hostname %r, action %r", body.get("hostname"), body.get("action"))
+    raise HTTPException(status.HTTP_403_FORBIDDEN, _CHALLENGE_FAILED)
 
 
 def verify_turnstile(
@@ -133,5 +136,5 @@ def verify_turnstile(
     if not body.get("success", False):
         log.warning("Turnstile challenge verification failed: %s", body.get("error-codes", []))
         raise HTTPException(status.HTTP_403_FORBIDDEN, _CHALLENGE_FAILED)
-    _check_claims(body, expected_action)
+    _check_claims(body, expected_action, secret.get_secret_value())
     return True

@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { api, apiRaw, ApiError, fileNameFrom, post, saveBlob } from "@/lib/api";
 import { AccountSkeleton } from "@/components/skeleton/Skeleton";
+import VerifyEmailBanner from "@/components/VerifyEmailBanner";
 
 type Account = { email: string; display_name: string | null; created_at: string; deactivated_at: string | null };
 
@@ -35,6 +36,8 @@ export default function AccountPage() {
         Signed in as <b>{acct.email}</b> · member since {fmt(acct.created_at)}. Your photo credit and AI terms are on{" "}
         <Link href="/settings">Profile</Link>.
       </p>
+
+      <VerifyEmailBanner />
 
       {acct.deactivated_at && (
         <div className="callout alert" style={{ marginTop: 16 }}>

@@ -71,7 +71,7 @@ def _validate_session_claim(token: str) -> dict:
 
 def _load_user_account(db: Session, user_id: Any) -> Mapping:
     row = db.execute(
-        text("SELECT user_id, email, is_admin, suspended_by_admin FROM users WHERE user_id = :id"),
+        text("SELECT user_id, email, email_verified_at, is_admin, suspended_by_admin FROM users WHERE user_id = :id"),
         {"id": user_id},
     ).mappings().first()
 
@@ -132,6 +132,8 @@ def current_user(
     return {
         "user_id": row["user_id"],
         "email": row["email"],
+        # Verified addresses only may appear in email CyberShield sends (bug H-01)
+        "email_verified": row.get("email_verified_at") is not None,
         "is_admin": bool(row["is_admin"]),
         "session_jti": claims["jti"],
     }

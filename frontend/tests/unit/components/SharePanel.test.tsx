@@ -13,6 +13,60 @@ const props = () => ({ onChanged: vi.fn(), onError: vi.fn() });
 
 beforeEach(() => { vi.stubGlobal("confirm", vi.fn(() => true)); });
 
+describe("SharePanel email verification", () => {
+  it("disables emailing the link for an unverified account and creates a link-only share", async () => {
+    const f = mockFetch([
+      { path: "/auth/me", body: { email: "a@b.c", email_verified: false } },
+      { path: /^\/shares\?/, body: [] },
+      { method: "POST", path: "/shares", body: { link: "https://x/share#tok", emailed: false } },
+    ]);
+    render(<SharePanel target={{ kind: "file", id: "p1", isImage: true }} {...props()} />);
+    // Re-queried: the checkbox re-mounts once the status is known
+    const box = () => screen.getByRole("checkbox", { name: "Email the link to the recipient" });
+    await waitFor(() => expect(box()).toBeDisabled());
+    expect(box()).not.toBeChecked();
+    expect(screen.getByText(/Verify your email address to have links emailed/)).toBeInTheDocument();
+    await userEvent.type(screen.getByPlaceholderText("client@example.com"), "c@x.com");
+    await userEvent.click(screen.getByRole("button", { name: "Create link" }));
+    expect(await screen.findByText("https://x/share#tok")).toBeInTheDocument();
+    expect(bodyOf(f, "/shares")).toMatchObject({ email_link: false });
+  });
+
+  it("keeps emailing enabled for a verified account", async () => {
+    mockFetch([{ path: "/auth/me", body: { email: "a@b.c", email_verified: true } }, { path: /^\/shares\?/, body: [] }]);
+    render(<SharePanel target={{ kind: "file", id: "p1", isImage: true }} {...props()} />);
+    const box = await screen.findByRole("checkbox", { name: "Email the link to the recipient" });
+    expect(box).toBeEnabled();
+    expect(box).toBeChecked();
+    expect(screen.queryByText(/Verify your email address to have links emailed/)).toBeNull();
+  });
+
+  it("explains a 403 for an emailed share instead of reporting an error", async () => {
+    const p = props();
+    mockFetch([
+      { path: /^\/shares\?/, body: [] },
+      { method: "POST", path: "/shares", status: 403, body: { detail: "Verify your email address to send shares by email" } },
+    ]);
+    render(<SharePanel target={{ kind: "file", id: "p1", isImage: true }} {...p} />);
+    await userEvent.type(screen.getByPlaceholderText("client@example.com"), "c@x.com");
+    await userEvent.click(screen.getByRole("button", { name: "Create link" }));
+    expect(await screen.findByText(/Verify your email address to send shares by email\. Untick/)).toBeInTheDocument();
+    expect(p.onError).not.toHaveBeenCalled();
+  });
+
+  it("says why a new link was not emailed", async () => {
+    mockFetch([
+      { path: /^\/shares\?/, body: [share()] },
+      { method: "POST", path: "/shares/s1/rotate",
+        body: { link: "https://x/share#new", emailed: false, email_blocked: "Verify your email address to send shares by email" } },
+    ]);
+    render(<SharePanel target={{ kind: "file", id: "p1", isImage: true }} {...props()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "New link" }));
+    expect(await screen.findByText("https://x/share#new")).toBeInTheDocument();
+    expect(screen.getByText(/verify your email address to send shares by email/)).toBeInTheDocument();
+  });
+});
+
 describe("SharePanel", () => {
   it("loads existing shares for a file", async () => {
     const f = mockFetch([{ path: "/shares?package_id=p1", body: [share()] }]);
@@ -105,7 +159,8 @@ describe("SharePanel", () => {
     const f = mockFetch([{ path: /^\/shares\?/, body: [share()] }]);
     render(<SharePanel target={{ kind: "file", id: "p1", isImage: true }} {...props()} />);
     for (const n of ["New link", "Release originals", "Revoke"]) await userEvent.click(await screen.findByRole("button", { name: n }));
-    expect(f).toHaveBeenCalledTimes(1);
+    // Only the share list was fetched (plus the verification status lookup)
+    expect(f.mock.calls.filter(([u]) => !String(u).endsWith("/auth/me"))).toHaveLength(1);
   });
 
   it("reports rotate errors", async () => {

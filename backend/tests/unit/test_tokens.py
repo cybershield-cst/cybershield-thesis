@@ -85,6 +85,7 @@ def test_current_user_from_cookie_needs_the_key_in_ram():
     assert tokens.current_user(token, None, db) == {
         "user_id": uid,
         "email": "a@b.c",
+        "email_verified": False,
         "is_admin": False,
         "session_jti": jti,
     }
@@ -225,3 +226,11 @@ def test_current_user_sets_renewed_cookie_on_active_request_state():
         tokens.active_request.reset(reset_tok)
 
 
+
+
+def test_current_user_reports_a_verified_email():
+    uid = uuid.uuid4()
+    token, jti = tokens.issue(uid, "session", timedelta(minutes=5))
+    keystore.put(jti, b"private", 60)
+    db = db_returning({"user_id": uid, "email": "a@b.c", "email_verified_at": datetime.now(UTC)})
+    assert tokens.current_user(token, None, db)["email_verified"] is True

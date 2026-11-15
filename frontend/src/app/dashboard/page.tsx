@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useRef, useState } from "react";
 import SharePanel from "@/components/SharePanel";
+import VerifyEmailBanner from "@/components/VerifyEmailBanner";
 import { api, post } from "@/lib/api";
 import { ConsentBanner } from "./components/ConsentBanner";
 import { FileRow } from "./components/FileRow";
@@ -137,6 +138,8 @@ function FileBrowser() {
           />
         </div>
       </div>
+
+      <VerifyEmailBanner />
 
       <ConsentBanner
         rightsOk={rightsOk}

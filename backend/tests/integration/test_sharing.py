@@ -227,7 +227,8 @@ def test_gallery_share_of_a_folder_and_its_subfolders(engine, minio, outbox):
     assert client.download(a).status_code == 200 and client.download(b).status_code == 200
     preview = Image.open(io.BytesIO(client.preview(a).content))
     assert preview.format == "JPEG" and max(preview.size) <= 480
-    assert outbox[0]["subject"] == 'ana@studio.com sent you the folder "Wedding" (2 files)'
+    # (registration's verification email comes first)
+    assert [m["subject"] for m in outbox if "sent you" in m["subject"]][0] == 'ana@studio.com sent you the folder "Wedding" (2 files)'
 
     originals = ana.share(folder_id=wedding)
     assert originals["items"] == 3  # originals include the PDF

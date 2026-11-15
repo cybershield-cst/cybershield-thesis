@@ -51,10 +51,18 @@ class Photographer:
             self.user_id = self.http.get("/auth/me").json()["user_id"]
         return r
 
-    def signed_up(self):
+    def signed_up(self, verified=True):
+        """Registered and signed in. `verified` marks the email address confirmed, as most
+        tests share by email; test_email_verification.py covers the real link flow."""
         self.register()
+        if verified:
+            self.mark_email_verified()
         assert self.login().status_code == 200
         return self
+
+    def mark_email_verified(self):
+        with self.engine.begin() as c:
+            c.execute(text("UPDATE users SET email_verified_at = now() WHERE email = :e"), {"e": self.email})
 
     # --- files ---
     def upload(self, name: str, data: bytes, folder_id=None, confirm=True) -> str:

@@ -38,6 +38,22 @@ export const foundAligned: Trace = {
   redistribution: { via: ["b@x.com", "c@y.com"], leaked_mark_id: "leak-mark", leaked_delivered_at: "2026-01-03T00:00:00Z" },
 };
 
+const deepTier = "Tier 4: Adobe TrustMark Deep Decoder (SIFT-Aligned";
+
+export const foundDeep: Trace = {
+  ...foundAligned,
+  analysis: { ...analysis, tier4_deep_recovery: { tier: `${deepTier})`, mark_id: "mark-1", ecc_valid: true } },
+};
+
+// Tier 4 match found only after turning a legacy (pre-orientation-fix) reference image
+export const foundLowConfidence: Trace = {
+  ...foundAligned,
+  analysis: {
+    ...analysis,
+    tier4_deep_recovery: { tier: `${deepTier}, legacy reference turned)`, mark_id: "mark-1", ecc_valid: true, low_confidence: true },
+  },
+};
+
 export const notFound: Trace = {
   ...common, found: false, reason: "No mark detected",
   registration: { attempted: true, matched: false, candidates_checked: 7 },

@@ -45,7 +45,7 @@ from typing import Literal
 import cv2
 import numpy as np
 import reedsolo
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 from PIL.PngImagePlugin import PngInfo
 
 from app.security.trustmark_onnx import get_deep_model
@@ -235,6 +235,22 @@ def load(image_bytes: bytes, formats=SUPPORTED_FORMATS, *, max_pixels: int | Non
     `max_pixels` overrides MAX_PIXELS. `draft_pixels`: the caller will shrink the image to
     about this many pixels, so a JPEG may decode at reduced size (never below it)."""
     return _load(image_bytes, formats, max_pixels, draft_pixels)
+
+
+def upright(img: Image.Image) -> Image.Image:
+    """Apply the EXIF Orientation of a decoded image to its pixels, in place, and drop
+    the tag from its EXIF (and the matching XMP tiff:Orientation), so every size,
+    capacity and mark step works on the picture as the viewer sees it. The outputs
+    built from it never carry the source Orientation (encode writes a fresh EXIF block
+    and metadata.credit_blocks strips it from kept XMP), so viewers don't turn it again.
+    In place keeps .format and .info (ICC profile, XMP). Malformed EXIF is not fatal:
+    the image is returned as decoded. Only for user uploads; never for a leak being
+    traced (the mark lives in the delivered pixel grid, whatever tag a leaker adds)."""
+    try:
+        ImageOps.exif_transpose(img, in_place=True)
+    except Exception as e:  # noqa: BLE001 - any EXIF parse error: keep the decoded grid
+        log.warning("Ignoring unreadable EXIF orientation: %s", e)
+    return img
 
 
 def _split_luma(img: Image.Image):
@@ -531,10 +547,30 @@ def _save_webp(img: Image.Image, buf: io.BytesIO, opts: EncodeOptions, extra: di
     img.save(buf, "WEBP", xmp=opts.xmp or b"", **webp_opts, **extra)
 
 
+def _tiff_tags(opts: EncodeOptions) -> dict:
+    """The only tags a TIFF we write carries: the fresh EXIF block (creator/copyright)
+    and the XMP packet in tag 700. Pillow's writer takes these from `tiffinfo`, which
+    overrides its `exif` argument, so both go here."""
+    tags: dict = {}
+    if opts.exif:
+        exif = Image.Exif()
+        exif.load(opts.exif)
+        tags.update(exif)
+    if opts.xmp:
+        tags[700] = opts.xmp
+    return tags
+
+
 def _save_tiff(img: Image.Image, buf: io.BytesIO, opts: EncodeOptions, extra: dict) -> None:
-    # tiffinfo={700: xmp} means that the xmp data is embedded in the image in the tiff tag 700
+    # A decoded TIFF is saved from a copy: given the source TiffImageFile, Pillow's writer
+    # re-emits that file's own tags (Orientation, camera tags, its XMP) on top of ours.
+    # The copy loses the resolution tags, so the DPI is passed on explicitly.
     # compression="tiff_lzw" means that the image is compressed using lzw compression
-    img.save(buf, "TIFF", compression="tiff_lzw", tiffinfo={700: opts.xmp} if opts.xmp else None, **extra)
+    dpi = img.info.get("dpi")
+    if dpi:
+        extra = {**extra, "dpi": dpi}
+    source = img.copy() if hasattr(img, "tag_v2") else img
+    source.save(buf, "TIFF", compression="tiff_lzw", tiffinfo=_tiff_tags(opts), **extra)
 
 
 def _save_heif(img: Image.Image, buf: io.BytesIO, opts: EncodeOptions, extra: dict) -> None:

@@ -52,16 +52,28 @@ function DeliveredMatchCallout({
   r: Extract<Trace, { found: true }>;
   isDeep: boolean;
 }) {
+  const lowConfidence = Boolean(r.analysis?.tier4_deep_recovery?.low_confidence);
+  const eyebrow = lowConfidence
+    ? "Possible match (low confidence)"
+    : isDeep
+    ? "AI-Resistant Deep Neural Match"
+    : "Match found";
   return (
-    <div className={`callout alert ${isDeep ? "deep-recovery" : ""}`}>
-      <span className="eyebrow">{isDeep ? "AI-Resistant Deep Neural Match" : "Match found"}</span>
+    <div className={lowConfidence ? "callout" : `callout alert ${isDeep ? "deep-recovery" : ""}`}>
+      <span className="eyebrow">{eyebrow}</span>
       <p style={{ margin: 0 }}>
-        This {r.mode === "proof" ? "proof" : "copy"} of <b>{r.file_name}</b> was delivered to{" "}
-        <b>{r.recipient_email}</b> on {fmtDate(r.downloaded_at)}.
+        This {r.mode === "proof" ? "proof" : "copy"} of <b>{r.file_name}</b> {lowConfidence ? "may have been" : "was"}{" "}
+        delivered to <b>{r.recipient_email}</b> on {fmtDate(r.downloaded_at)}.
       </p>
-      {isDeep && (
+      {isDeep && !lowConfidence && (
         <p style={{ margin: "8px 0 0", color: "var(--accent-text, #4f46e5)", fontWeight: 500 }}>
           ⚡ Watermark survived generative AI removal / inpainting. Recovered via {r.analysis.tier4_deep_recovery?.tier ?? "Deep Semantic Neural Layer"} (BCH_SUPER error correction).
+        </p>
+      )}
+      {lowConfidence && (
+        <p style={{ margin: "8px 0 0" }}>
+          <b>Low confidence.</b> This match was only found after turning an older reference image, so it is not
+          conclusive. Confirm it another way before acting on it.
         </p>
       )}
       {r.redistribution && (
@@ -75,7 +87,10 @@ function DeliveredMatchCallout({
   );
 }
 
-function getWatermarkExplanation(isDeep: boolean, recovered: boolean, inliers?: number): string {
+function getWatermarkExplanation(isDeep: boolean, recovered: boolean, inliers?: number, lowConfidence = false): string {
+  if (lowConfidence) {
+    return "A mark was recovered by deep neural feature extraction (Adobe TrustMark ONNX), but only after turning an older reference image of this file, so it is not proof on its own. Confirm it another way before acting on it.";
+  }
   if (isDeep) {
     return "The mark was recovered using deep neural feature extraction (Adobe TrustMark ONNX), proving ownership even though spatial and frequency layers were degraded by AI inpainting tools.";
   }
@@ -108,7 +123,9 @@ function buildDeliveredMatchRows(
   if (recovered && r.registration.transform) {
     rows.push(["Changes undone", describeChanges(r.registration.transform).join(" · ")]);
   }
-  if (isDeep) {
+  if (isDeep && r.analysis.tier4_deep_recovery?.low_confidence) {
+    rows.push(["Neural ECC Status", "Low confidence: matched only after turning an older reference image. Confirm with another method before acting."]);
+  } else if (isDeep) {
     rows.push(["Neural ECC Status", "BCH_SUPER Valid (up to 8 bit flips corrected)"]);
   }
   return rows;
@@ -118,9 +135,11 @@ function DeliveredMatchWatermark({ r }: { r: Extract<Trace, { found: true }> }) 
   const reg = r.registration;
   const isDeep = Boolean(r.analysis?.tier4_deep_recovery);
   const recovered = Boolean(reg.matched && reg.transform);
+  const lowConfidence = Boolean(r.analysis?.tier4_deep_recovery?.low_confidence);
 
+  const deepMethod = r.analysis?.tier4_deep_recovery?.tier ?? "Tier 4: Deep Semantic Neural Decoder";
   const howRead = isDeep
-    ? (r.analysis.tier4_deep_recovery?.tier ?? "Tier 4: Deep Semantic Neural Decoder")
+    ? `${deepMethod}${lowConfidence ? " (low confidence)" : ""}`
     : recovered
     ? "Aligned against your original first"
     : "Read directly";
@@ -131,7 +150,7 @@ function DeliveredMatchWatermark({ r }: { r: Extract<Trace, { found: true }> }) 
     <>
       <DeliveredMatchCallout r={r} isDeep={isDeep} />
       <Facts rows={rows} />
-      <p className="muted small-print">{getWatermarkExplanation(isDeep, recovered, reg.inliers)}</p>
+      <p className="muted small-print">{getWatermarkExplanation(isDeep, recovered, reg.inliers, lowConfidence)}</p>
     </>
   );
 }

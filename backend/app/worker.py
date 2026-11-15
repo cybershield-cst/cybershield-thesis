@@ -53,6 +53,7 @@ from app import queue, storage
 from app.config import settings
 from app.db import SessionLocal
 from app.jobs import delivery, forensics, ingest, is_transient
+from app.migrations import run_migrations
 
 log = logging.getLogger("cst.worker")
 
@@ -513,6 +514,18 @@ def _warmup_security_runtime() -> None:
         log.warning("Security runtime warmup skipped: %s", e)
 
 
+def _apply_migrations() -> None:
+    """Bring the schema up to date before taking jobs, so a worker that starts before the
+    API never writes to a column that doesn't exist yet (an upload would then fail for
+    good). run_migrations holds a Postgres advisory lock, so the API and workers starting
+    together apply each migration once; the others wait, then find nothing to do."""
+    try:
+        run_migrations()
+    except Exception as e:  # noqa: BLE001 - any failure: refuse to start, Docker restarts us
+        log.critical("Database migrations failed: %s", e)
+        sys.exit(1)
+
+
 def validate() -> None:
     """Fail fast with a clear message if the worker can't do its jobs."""
     problems = [p for p in (_check_database(), _check_minio()) if p is not None]
@@ -521,6 +534,7 @@ def validate() -> None:
         for p in problems:
             log.critical(p)
         sys.exit(1)
+    _apply_migrations()
     _warmup_security_runtime()
 
 

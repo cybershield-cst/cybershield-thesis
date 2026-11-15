@@ -42,7 +42,7 @@ export {
 
 function getWatermarkNavState(r: Trace): "hit" | "warn" | "none" {
   if (!r.found) return "none";
-  return r.visual_only ? "warn" : "hit";
+  return r.visual_only || r.analysis?.tier4_deep_recovery?.low_confidence ? "warn" : "hit";
 }
 
 function getC2paNavState(p: Trace["provenance"]): "hit" | "warn" | "none" {

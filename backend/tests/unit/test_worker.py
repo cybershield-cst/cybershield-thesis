@@ -237,3 +237,40 @@ def test_each_queue_prefetches_its_own_pools_size(monkeypatch):
     # basic_qos (per consumer) is set right before each consumer it applies to
     assert calls == [("qos", 3), ("consume", "cst.ingest"), ("qos", 1), ("consume", "cst.delivery"),
                      ("qos", 3), ("consume", "cst.prepare"), ("qos", 1), ("consume", "cst.forensics")]
+
+
+# --- startup --------------------------------------------------------------------------------
+
+def _healthy_startup(monkeypatch):
+    monkeypatch.setattr(worker, "_check_database", lambda: None)
+    monkeypatch.setattr(worker, "_check_minio", lambda: None)
+    monkeypatch.setattr(worker, "_check_c2pa_files", lambda: None)
+    monkeypatch.setattr(worker, "_warmup_security_runtime", lambda: None)
+
+
+def test_worker_applies_migrations_before_taking_jobs(monkeypatch):
+    _healthy_startup(monkeypatch)
+    calls = []
+    monkeypatch.setattr(worker, "run_migrations", lambda: calls.append("migrate"))
+    worker.validate()
+    assert calls == ["migrate"]
+
+
+def test_worker_refuses_to_start_when_migrations_fail(monkeypatch):
+    _healthy_startup(monkeypatch)
+
+    def broken():
+        raise RuntimeError("db gone")
+    monkeypatch.setattr(worker, "run_migrations", broken)
+    with pytest.raises(SystemExit):
+        worker.validate()
+
+
+def test_worker_does_not_migrate_an_unreachable_database(monkeypatch):
+    _healthy_startup(monkeypatch)
+    monkeypatch.setattr(worker, "_check_database", lambda: "database down")
+    calls = []
+    monkeypatch.setattr(worker, "run_migrations", lambda: calls.append("migrate"))
+    with pytest.raises(SystemExit):
+        worker.validate()
+    assert calls == []

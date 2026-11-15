@@ -45,7 +45,8 @@ export type Analysis = {
   file_name: string;
   sha256: string;
   resync_sizes_checked: number;
-  tier4_deep_recovery?: { tier: string; mark_id: string; ecc_valid: boolean } | null;
+  // low_confidence: matched only after turning a legacy (pre-orientation-fix) reference
+  tier4_deep_recovery?: { tier: string; mark_id: string; ecc_valid: boolean; low_confidence?: boolean } | null;
 };
 
 export type Registration = {

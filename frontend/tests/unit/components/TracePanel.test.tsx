@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import TracePanel, { describeChanges, isValidImageFile, normalize, TraceResult, viaText } from "@/components/TracePanel";
 import { cleanErrorMessage } from "@/components/trace/TraceService";
-import { found, foundAligned, notFound, provenance } from "../../fixtures";
+import { found, foundAligned, foundDeep, foundLowConfidence, notFound, provenance } from "../../fixtures";
 import { bodyOf, mockFetch } from "../../helpers";
 
 const body = () => document.querySelector(".trace-body") as HTMLElement;
@@ -112,6 +112,28 @@ describe("TraceResult", () => {
     expect(b.getByText("b@x.com → c@y.com")).toBeInTheDocument();
     expect(b.getByText(/re-shared by b@x.com, then c@y.com/)).toBeInTheDocument();
     expect(b.getByText(/120 matching points/)).toBeInTheDocument();
+  });
+
+  it("shows a deep (tier 4) match with its high-confidence wording", () => {
+    render(<TraceResult result={foundDeep} raw={foundDeep} />);
+    const b = within(body());
+    expect(b.getByText("AI-Resistant Deep Neural Match")).toBeInTheDocument();
+    expect(b.getByText(/Watermark survived generative AI removal/)).toBeInTheDocument();
+    expect(b.getByText("BCH_SUPER Valid (up to 8 bit flips corrected)")).toBeInTheDocument();
+  });
+
+  it("softens a low-confidence deep match and drops the high-confidence claims", () => {
+    render(<TraceResult result={foundLowConfidence} raw={foundLowConfidence} />);
+    const b = within(body());
+    expect(b.getByText("Possible match (low confidence)")).toBeInTheDocument();
+    expect(b.getByText(/may have been/)).toBeInTheDocument();
+    expect(b.getByText(/legacy reference turned\) \(low confidence\)$/)).toBeInTheDocument();
+    expect(b.getByText(/not proof on its own/)).toBeInTheDocument();
+    expect(b.queryByText("AI-Resistant Deep Neural Match")).not.toBeInTheDocument();
+    expect(b.queryByText(/Watermark survived generative AI removal/)).not.toBeInTheDocument();
+    expect(b.queryByText(/BCH_SUPER Valid/)).not.toBeInTheDocument();
+    expect(b.queryByText(/proving ownership/)).not.toBeInTheDocument();
+    expect(document.querySelector(".trace-body .callout")).not.toHaveClass("alert");
   });
 
   it("shows no match with registration info and error", () => {

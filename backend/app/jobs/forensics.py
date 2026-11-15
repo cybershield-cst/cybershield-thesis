@@ -65,26 +65,42 @@ class SiftDecodeContext:
     leak_obj: registration.Leak
     H: np.ndarray
     orig_size: tuple[int, int]
+    legacy: bool = True
+
+
+def _legacy_reference(c: dict) -> bool:
+    """True unless the candidate's working copy is known to be upright (made after uploads
+    were turned upright, transfer_packages.upright_reference). Only a legacy reference
+    is also read under turned views (registration.reference_views)."""
+    return not c.get("upright_reference", False)
 
 
 def _rgb(image) -> np.ndarray:
     return np.asarray(image.convert("RGB"))
 
 
-def _original_rgb(c: dict) -> np.ndarray | None:
-    """One candidate's working copy (made at upload, long edge <= BASE_PX), decrypted with the DEK the
-    API opened for this trace. None if it has none (not a supported image)."""
+def _reference_ciphertext(c: dict) -> tuple[bytes | None, bytes, bool]:
+    """(ciphertext, AAD, is_raw_original) of the candidate's alignment reference: its
+    working copy, or the stored original when it has none."""
     base_key = c.get("base_key") or (kdf.base_key_for(c["storage_key"]) if "storage_key" in c else None)
     ciphertext = read_vault_object_if_exists(base_key) if base_key else None
-    aad = base_aad(c["package_id"])
-    if ciphertext is None and "storage_key" in c:
-        ciphertext = read_vault_object_if_exists(c["storage_key"])
-        aad = kdf.package_aad(c["package_id"])
+    if ciphertext is not None or "storage_key" not in c:
+        return ciphertext, base_aad(c["package_id"]), False
+    return read_vault_object_if_exists(c["storage_key"]), kdf.package_aad(c["package_id"]), True
+
+
+def _original_rgb(c: dict) -> np.ndarray | None:
+    """One candidate's working copy (made at upload, long edge <= BASE_PX), decrypted with the DEK the
+    API opened for this trace. None if it has none (not a supported image). A stored original
+    used as fallback is turned upright like every delivery made from it; a working copy is
+    used as stored (upright, or on the raw grid if made before uploads were turned upright,
+    which registration.reference_views accounts for)."""
+    ciphertext, aad, is_raw_original = _reference_ciphertext(c)
     if ciphertext is None:
         return None
     try:
-        raw = decrypt(bytes.fromhex(c["dek_hex"]), ciphertext, aad=aad)
-        return _rgb(watermark.load(raw))
+        img = watermark.load(decrypt(bytes.fromhex(c["dek_hex"]), ciphertext, aad=aad))
+        return _rgb(watermark.upright(img) if is_raw_original else img)
     except Exception:
         return None
 
@@ -176,15 +192,24 @@ def _screen_candidates(leak: registration.Leak, candidates: list[dict], deadline
 def _probe_sizes(db, leak: registration.Leak, reg_meta: dict, user_id: UUID):
     H = reg_meta["H"]
     orig_size = reg_meta["original_size"]
-    sizes = [tuple(map(int, s.split("x"))) for s in (reg_meta["candidate"].get("sizes") or [])] or [orig_size]
+    cand = reg_meta["candidate"]
+    sizes = [tuple(map(int, s.split("x"))) for s in (cand.get("sizes") or [])] or [orig_size]
+    legacy = _legacy_reference(cand)
     for size in sizes:
-        mark, layer = leak.read(H, orig_size, size, server_secret_a())
-        if mark is None:
-            continue
-        row = _lookup(db, mark, user_id)
-        if row:
-            return mark, layer, row
+        for pre, ref_size in registration.reference_views(orig_size, size, legacy):
+            match = _read_and_lookup(db, leak, (H, pre), (ref_size, size), user_id)
+            if match:
+                return match
     return None, None, None
+
+
+def _read_and_lookup(db, leak: registration.Leak, transform: tuple, sizes: tuple, user_id: UUID):
+    """Read one view; (mark, layer, row) only if the mark is in the sender's log, so a
+    lookup miss moves on to the next view or size."""
+    (H, pre), (ref_size, size) = transform, sizes
+    mark, layer = leak.read(H, ref_size, size, server_secret_a(), pre)
+    row = _lookup(db, mark, user_id) if mark is not None else None
+    return (mark, layer, row) if row else None
 
 
 def _align_candidate(leak: registration.Leak, c: dict, leak_shape: tuple[int, int]) -> dict | None:
@@ -317,17 +342,27 @@ def _try_deep_blind(db, img: Image.Image, user_id: UUID):
         return None, None, None
 
 
+def _decode_view(ctx: SiftDecodeContext, target_size: tuple[int, int], view: tuple, db, user_id: UUID):
+    pre, ref_size = view
+    unwarped_rgb = ctx.leak_obj.unwarp_rgb(ctx.H, ref_size, target_size, pre)
+    deep_mark, is_valid = watermark.extract_deep(Image.fromarray(unwarped_rgb))
+    if not is_valid or deep_mark is None:
+        return None, None
+    return _lookup(db, deep_mark, user_id), deep_mark
+
+
 def _decode_target_size(ctx: SiftDecodeContext, target_size: tuple[int, int], db, user_id: UUID):
+    """(row, mark, turned): `turned` is True when only a turned view of a legacy reference
+    produced the match."""
     try:
-        unwarped_rgb = ctx.leak_obj.unwarp_rgb(ctx.H, ctx.orig_size, target_size)
-        deep_mark, is_valid = watermark.extract_deep(Image.fromarray(unwarped_rgb))
-        if not is_valid or deep_mark is None:
-            return None, None
-        deep_row = _lookup(db, deep_mark, user_id)
-        return deep_row, deep_mark
+        for view in registration.reference_views(ctx.orig_size, target_size, ctx.legacy):
+            deep_row, deep_mark = _decode_view(ctx, target_size, view, db, user_id)
+            if deep_row:
+                return deep_row, deep_mark, view[0] is not None
+        return None, None, False
     except Exception:
         log.exception("Tier 4 target size decoding error")
-        return None, None
+        return None, None, False
 
 
 def _resolve_candidate_orig_size(reg: dict, cand: dict) -> tuple[int, int] | None:
@@ -353,22 +388,36 @@ def _try_deep_sift(db, img: Image.Image, reg: dict, user_id: UUID):
     if not orig_size:
         return None, None, None
 
-    ctx = SiftDecodeContext(leak_obj=registration.Leak(_rgb(img)), H=H, orig_size=orig_size)
+    ctx = SiftDecodeContext(leak_obj=registration.Leak(_rgb(img)), H=H, orig_size=orig_size,
+                            legacy=_legacy_reference(cand))
     cand_sizes = _candidate_target_sizes(cand, orig_size)
 
     for target_size in cand_sizes:
-        deep_row, deep_mark = _decode_target_size(ctx, target_size, db, user_id)
+        deep_row, _, turned = _decode_target_size(ctx, target_size, db, user_id)
         if deep_row:
-            full_hex = deep_row["mark_id"]
-            mark = bytes.fromhex(full_hex) if isinstance(full_hex, str) else full_hex
-            recovery = {
-                "tier": "Tier 4: Adobe TrustMark Deep Decoder (SIFT-Aligned)",
-                "mark_id": str(full_hex),
-                "ecc_valid": True,
-            }
             reg.pop("visual_only", None)
+            mark, recovery = _sift_recovery(deep_row, turned)
             return deep_row, mark, recovery
     return None, None, None
+
+
+def _sift_recovery(deep_row: dict, turned: bool) -> tuple[bytes, dict]:
+    """The tier 4 (SIFT-aligned) result. A match found only under a turned view of a
+    legacy reference is not definitive: TrustMark's short ID prefix plus the extra views
+    leave a real chance of naming the wrong recipient, so it is flagged low confidence."""
+    full_hex = deep_row["mark_id"]
+    mark = bytes.fromhex(full_hex) if isinstance(full_hex, str) else full_hex
+    recovery = {
+        "tier": "Tier 4: Adobe TrustMark Deep Decoder (SIFT-Aligned)",
+        "mark_id": str(full_hex),
+        "ecc_valid": True,
+    }
+    if turned:
+        recovery.update({
+            "tier": "Tier 4: Adobe TrustMark Deep Decoder (SIFT-Aligned, legacy reference turned)",
+            "low_confidence": True,
+        })
+    return mark, recovery
 
 
 def _execute_deep_recovery(db, img: Image.Image, reg: dict, user_id: UUID):

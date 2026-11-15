@@ -94,10 +94,12 @@ def render_preview(thumbnail: bytes, label: str) -> bytes:
 def working_copy(original: bytes) -> tuple[bytes, Image.Image]:
     """The upload's working copy, long edge <= BASE_PX: (encoded bytes, decoded image). Same format and
     colour profile as the original, plus its embedded credit (XMP, and only the Artist
-    and Copyright EXIF tags), so a proof made from it is credited exactly like one made
+    and Copyright EXIF tags), turned upright by its EXIF Orientation (the tag itself is
+    dropped), so a proof made from it is credited exactly like one made
     from the original. A large JPEG is decoded straight at reduced size.
     Raises UnsupportedImage for files this pipeline can't process."""
     img = watermark.load(original, max_pixels=watermark.SOURCE_MAX_PIXELS, draft_pixels=BASE_PX * BASE_PX)
+    img = watermark.upright(img)  # before any size logic; the tag is not carried over
     fmt = "JPEG" if img.format == "MPO" else img.format
     icc = img.info.get("icc_profile")
     xmp, exif = metadata.credit_blocks(img)
@@ -156,6 +158,7 @@ def recipient_copy(original: bytes, *, proof: bool, recipient: str, mark: bytes,
     then refuse proof shares rather than fall back to the original."""
     img = watermark.load(original, max_pixels=watermark.SOURCE_MAX_PIXELS,
                          draft_pixels=None if proof else max_pixels)
+    img = watermark.upright(img)  # released originals come from the raw upload
     fmt = "JPEG" if img.format == "MPO" else img.format
     icc = img.info.get("icc_profile")
     if foreign_origin:

@@ -185,8 +185,7 @@ def delete_folder(folder_id: UUID, user: dict = Depends(current_user), db: Sessi
         ),
         {"f": folder_id},
     ).all()
-    for package_id, _ in files:
-        db.execute(text("DELETE FROM watermark_log WHERE package_id = :id"), {"id": package_id})
+    # The files' watermark_log rows are kept as forensic evidence (see transfers.delete_package)
     db.execute(text("DELETE FROM folders WHERE folder_id = :f"), {"f": folder_id})  # cascades subfolders
     db.commit()
     for package_id, vault_key in files:

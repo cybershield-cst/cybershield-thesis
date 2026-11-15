@@ -31,7 +31,7 @@ def chain(fetch: Callable[[str], dict | None], mark_hex: str | None) -> list[dic
         seen.add(mark_hex)
         row = fetch(mark_hex)
         if not row:
-            break  # e.g. the upstream owner deleted their account, erasing their log
+            break  # a row lost before migration 008; rows are now kept (anonymised) for good
         rows.append(dict(row))
         mark_hex = row.get("parent_mark_id")
     return rows

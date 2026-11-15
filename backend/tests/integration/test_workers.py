@@ -182,7 +182,7 @@ def test_credit_falls_back_to_the_file_when_the_owner_is_gone(engine, minio, out
     bob = Photographer(engine, minio, email="bob@studio.com").signed_up()
     set_profile(bob, creator_name="Bob Prints")
     bobs = reshare(ana, bob, outbox)
-    # Ana deletes her account: her delivery log (the custody chain) is erased
+    # Ana deletes her account: her delivery log is anonymised, so her profile is gone
     ana.http.post("/account/delete", json={"password": ana.password, "code": ana.code(),
                                            "confirm_erasure": True, "confirm_text": "DELETE"})
 

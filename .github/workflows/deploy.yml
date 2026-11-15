@@ -1,28 +1,113 @@
 name: Staging DAST & Automated Deployment
 
+# Promotes a release to production only after scanning the exact build it will deploy:
+#   1. resolve:  the release tag must point at a commit on main. From it, work out which
+#                commit's images CI published for the backend and the frontend (CI builds
+#                each only when its own paths change; scripts/resolve_release.sh walks
+#                main's first-parent history, so merge via PR), and their immutable
+#                sha-<commit> tags' digests. Fails early if the production branch can't be
+#                fast-forwarded.
+#   2. dast:     wait until staging reports those exact builds (/api/health "version",
+#                /version.txt) and the registry tags staging pulls still resolve to those
+#                digests, scan it with ZAP and Nuclei, check both again, then gate: any
+#                scanner failure, finding or missing report fails the run.
+#   3. promote:  push one new commit to the production branch: the release commit's tree
+#                with docker-compose.prod.yml pinned to the scanned digests. Its parents are
+#                the previous production head and the release commit, so the push is a
+#                plain fast-forward (never --force) and production can't be rewound or
+#                pointed at code that isn't on main.
+
 on:
   push:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to promote (v*). Run the workflow from main."
+        required: true
+        type: string
 
-permissions:
-  contents: write
-  security-events: write
-  issues: write
+# One promotion at a time; a second one waits instead of racing the production push
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+# Nothing by default; each job asks for only what it needs
+permissions: {}
+
+env:
+  BACKEND_IMAGE: ghcr.io/cybershield-cst/cybershield-thesis-backend
+  FRONTEND_IMAGE: ghcr.io/cybershield-cst/cybershield-thesis-frontend
 
 jobs:
+  resolve:
+    name: Resolve Release & Image Digests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      commit: ${{ steps.release.outputs.commit }}
+      backend_sha: ${{ steps.release.outputs.backend_sha }}
+      frontend_sha: ${{ steps.release.outputs.frontend_sha }}
+      backend_digest: ${{ steps.release.outputs.backend_digest }}
+      frontend_digest: ${{ steps.release.outputs.frontend_digest }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Tag on main (manual runs: only from main), the build commit and digest of each
+      # service (paths read from backend.yml / frontend.yml on.push.paths), and a
+      # production branch that can be fast-forwarded
+      - name: Resolve the release, its builds and digests
+        id: release
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: bash scripts/resolve_release.sh
+
   dast_audit:
     name: Staging DAST Security Gate (ZAP & Nuclei)
+    needs: [resolve]
     runs-on: ubuntu-latest
+    # Runs third-party scanner actions: read-only token, no write scopes
+    permissions:
+      contents: read
+      packages: read
+    env:
+      BACKEND_SHA: ${{ needs.resolve.outputs.backend_sha }}
+      FRONTEND_SHA: ${{ needs.resolve.outputs.frontend_sha }}
+      BACKEND_DIGEST: ${{ needs.resolve.outputs.backend_digest }}
+      FRONTEND_DIGEST: ${{ needs.resolve.outputs.frontend_digest }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Set Staging Target URL
-        id: target
+        env:
+          STAGING_URL: ${{ secrets.STAGING_URL }}
         run: |
-          URL="${{ secrets.STAGING_URL }}"
+          URL="$STAGING_URL"
           if [ -z "$URL" ]; then
             URL="https://web-staged.theconsortia.tech"
           fi
@@ -32,12 +117,22 @@ jobs:
           # Strip trailing slashes and /api prefix if provided
           URL="${URL%/}"
           URL="${URL%/api}"
-          echo "AUDIT_URL=$URL" >> $GITHUB_ENV
+          echo "AUDIT_URL=$URL" >> "$GITHUB_ENV"
           echo "Auditing staging server at: $URL"
+
+      # The scan must cover the builds being promoted: wait (up to 30 min, while CI
+      # publishes and staging redeploys) until staging reports exactly those commits.
+      # Optional STAGING_REDEPLOY_URL (e.g. a Dokploy deploy webhook) is called to pull
+      # the new :latest images if staging doesn't redeploy by itself.
+      - name: Wait for staging to run the release builds
+        env:
+          REDEPLOY_URL: ${{ secrets.STAGING_REDEPLOY_URL }}
+        run: |
+          bash scripts/staging_versions.sh wait 1800
+          bash scripts/staging_versions.sh digests
 
       # Authenticate 2FA Test Account (if secrets configured)
       - name: Authenticate 2FA Test User
-        id: dast_auth
         run: |
           pip install --quiet pyotp requests
           python scripts/dast_auth.py
@@ -48,8 +143,13 @@ jobs:
           DAST_TOTP_SECRET: ${{ secrets.DAST_TOTP_SECRET }}
           DAST_BYPASS_TOKEN: ${{ secrets.DAST_BYPASS_TOKEN }}
 
-      # 1. OWASP ZAP DAST Scan
+      # 1. OWASP ZAP baseline. Fails on the security rules set to FAIL in .zap/rules.tsv
+      # (-I: other alerts stay WARN, reported but not blocking; promote a rule to FAIL
+      # there to tighten the gate). continue-on-error only so Nuclei and the reports
+      # still run; the final gate step fails the job on its outcome.
       - name: OWASP ZAP Baseline DAST Scan
+        id: zap
+        continue-on-error: true
         uses: zaproxy/action-baseline@v0.14.0
         env:
           ZAP_AUTH_HEADER: ${{ env.AUTH_HEADER_NAME }}
@@ -59,45 +159,87 @@ jobs:
           target: ${{ env.AUDIT_URL }}
           rules_file_name: ".zap/rules.tsv"
           issue_title: "OWASP ZAP Staging Security Alert"
-          fail_action: false
+          fail_action: true
           allow_issue_writing: false
           cmd_options: "-j -m 3 -I"
 
-      # 2. ProjectDiscovery Nuclei Vulnerability Scan
+      # 2. ProjectDiscovery Nuclei. Same: the gate step decides.
       - name: Nuclei DAST Security Audit
+        id: nuclei
+        continue-on-error: true
         uses: projectdiscovery/nuclei-action@v3
         with:
           target: ${{ env.AUDIT_URL }}
           flags: "-severity critical,high ${{ env.NUCLEI_AUTH_FLAG }} -silent"
           output: "nuclei-staging-results.txt"
 
-      - name: Verify Nuclei Findings
+      # Staging must not have changed builds during the scan, nor the tags their digests
+      - name: Confirm staging still runs the release builds
+        id: still_same
+        continue-on-error: true
         run: |
-          if [ -s nuclei-staging-results.txt ]; then
-            echo "::error::Critical or High vulnerabilities detected by Nuclei on staging server!"
-            cat nuclei-staging-results.txt
-            exit 1
-          else
-            echo "Nuclei scan passed: Zero Critical or High vulnerabilities detected on staging."
-          fi
+          bash scripts/staging_versions.sh check
+          bash scripts/staging_versions.sh digests
 
-  # GH_PAT is required only if the commit modifies .github/workflows/* itself,
-  # otherwise GITHUB_TOKEN is sufficient.
-  # Storing a token in secret GH_PAT handles that edge case seamlessly.
+      - name: Security gate
+        env:
+          ZAP: ${{ steps.zap.outcome }}
+          NUCLEI: ${{ steps.nuclei.outcome }}
+          SAME: ${{ steps.still_same.outcome }}
+        run: |
+          fail=0
+          [ "$ZAP" = "success" ] || { echo "::error::ZAP baseline did not pass ($ZAP): a FAIL rule in .zap/rules.tsv fired, or the scan failed"; fail=1; }
+          [ "$NUCLEI" = "success" ] || { echo "::error::Nuclei scan did not complete ($NUCLEI)"; fail=1; }
+          [ "$SAME" = "success" ] || { echo "::error::Staging changed builds during the scan; rerun the deployment"; fail=1; }
+          # Nuclei creates its output file when it starts and writes one line per finding:
+          # a missing file means the scan never ran; any content is a critical/high finding
+          if [ ! -f nuclei-staging-results.txt ]; then
+            echo "::error::Nuclei produced no output file: the scan did not run"; fail=1
+          elif [ -s nuclei-staging-results.txt ]; then
+            echo "::error::Critical or High vulnerabilities detected by Nuclei on staging:"
+            cat nuclei-staging-results.txt
+            fail=1
+          fi
+          if [ "$fail" -ne 0 ]; then exit 1; fi
+          echo "DAST gate passed for backend $BACKEND_SHA and frontend $FRONTEND_SHA"
+
   promote_to_production:
-    name: Promote Verified Build to Production
-    needs: [dast_audit]
+    name: Promote Scanned Build to Production
+    needs: [resolve, dast_audit]
     runs-on: ubuntu-latest
+    # Only this job can write; it runs no third-party scanners. Add a GitHub
+    # "production" environment with required reviewers to also require a manual approval.
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.resolve.outputs.tag }}
+      COMMIT: ${{ needs.resolve.outputs.commit }}
+      BACKEND_DIGEST: ${{ needs.resolve.outputs.backend_digest }}
+      FRONTEND_DIGEST: ${{ needs.resolve.outputs.frontend_digest }}
+      BACKEND_SHA: ${{ needs.resolve.outputs.backend_sha }}
+      FRONTEND_SHA: ${{ needs.resolve.outputs.frontend_sha }}
     steps:
+      # GH_PAT is needed only when the release changes .github/workflows/* (GITHUB_TOKEN
+      # can't push workflow changes); otherwise GITHUB_TOKEN is enough.
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          token: ${{ secrets.GH_PAT }}
+          token: ${{ secrets.GH_PAT || secrets.GITHUB_TOKEN }}
 
-      - name: Promote to Production Branch
+      # Run a copy: the script checks out the release commit (--force), which would
+      # replace the script itself mid-run
+      - name: Build the pinned production commit
+        id: build
         run: |
-          echo "DAST security gate passed: zero critical or high vulnerabilities."
-          echo "Promoting commit ${{ github.sha }} to production branch..."
-          git push origin ${{ github.sha }}:refs/heads/production --force
-          echo "Successfully updated production branch!"
+          cp scripts/production_commit.sh "$RUNNER_TEMP/production_commit.sh"
+          bash "$RUNNER_TEMP/production_commit.sh"
+
+      - name: Push to the production branch (fast-forward only)
+        env:
+          NEW: ${{ steps.build.outputs.commit }}
+        run: |
+          set -euo pipefail
+          # No --force: rejected if production moved meanwhile (rerun) or isn't an ancestor
+          git push origin "$NEW:refs/heads/production"
+          echo "Production now runs $TAG ($COMMIT): backend $BACKEND_DIGEST, frontend $FRONTEND_DIGEST"

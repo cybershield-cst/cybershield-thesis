@@ -343,8 +343,9 @@ def get_package(package_id: UUID, user: dict = Depends(current_user), db: Sessio
 def delete_package(package_id: UUID, user: dict = Depends(current_user), db: Session = Depends(get_db)):
     pkg = _owned(db, package_id, user)
     share_ids = db.execute(text("SELECT share_id FROM share_items WHERE package_id = :id"), {"id": package_id}).scalars().all()
-    # Clear the watermark delivery log and crypto-shred the package
-    db.execute(text("DELETE FROM watermark_log WHERE package_id = :id"), {"id": package_id})
+    # Crypto-shred the package. Its watermark_log rows stay: they are forensic evidence
+    # (the recipients' marks and the custody chain of re-shares), which must outlive the
+    # file, or deleting a re-shared copy would erase the trail of a leak (migration 008)
     db.execute(text("DELETE FROM transfer_packages WHERE package_id = :id"), {"id": package_id})
     db.commit()
     delete_objects(ingest_key_for(user["user_id"], package_id), pkg["storage_uuid_path"])

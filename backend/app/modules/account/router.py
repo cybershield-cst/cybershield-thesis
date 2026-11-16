@@ -2,11 +2,14 @@
 
 Sensitive actions re-authenticate: current password, plus an authenticator code for
 password change and deletion. Deletion erases everything held about the account
-(files and their encrypted objects, shares, folders, delivery log, saved reports);
-only the public report-verification records remain, which hold no personal data.
+(files and their encrypted objects, shares, folders, saved reports). The account's
+delivery log is pseudonymised rather than deleted (see _anonymise_deliveries), because
+it is also other accounts' forensic evidence, retained under GDPR Art. 17(3)(e). The
+public report-verification records also remain; they hold no personal data.
 """
 import json
 import logging
+import uuid
 from datetime import UTC, datetime
 
 from argon2.exceptions import InvalidHashError, VerifyMismatchError
@@ -28,6 +31,8 @@ router = APIRouter()
 log = logging.getLogger("cst.account")
 
 DELETE_PHRASE = "DELETE"
+# Stands in for erased personal text in a retained delivery record (NOT NULL columns)
+ERASED = "[erased]"
 
 
 # --- helpers ------------------------------------------------------------------
@@ -238,12 +243,58 @@ class DeleteAccount(BaseModel):
     confirm_text: str
 
 
+def _anonymise_deliveries(db: Session, uid) -> int:
+    """Pseudonymise the account's own delivery records instead of deleting them: the
+    direct identifiers are removed, the records themselves are kept (GDPR Art. 17(3)(e):
+    retained for establishing and defending legal claims, here the leak evidence of
+    other accounts). They are de-identified, not anonymous: see "Still linkable" below.
+    Returns how many.
+
+    Whose evidence each watermark_log row is:
+      * Rows the account SENT (sender_id = uid). Other accounts depend on them: a
+        re-share's row links the custody chain (parent_mark_id) back to the original
+        owner, who traces leaks of every later copy through it; a later re-share of a
+        copy the account delivered points at it (origin_mark_id -> parent_mark_id); and
+        re-upload detection (origin_check) uses the mark to recognise a delivered copy
+        as someone else's work. Deleting them would let a re-sharer erase their trail
+        by deleting their account, as file deletion could (bug H-04). They are kept,
+        all of them, since a row with no children today can gain them when its copy is
+        re-uploaded later. Their direct identifiers are removed:
+          - sender_id becomes one random UUID per deletion, unrelated to the account
+            id, so the chain still tells the deleted account's deliveries apart from
+            others'. Its profile is gone, so credit falls back to the file's own
+            metadata and tracing names it "a deleted account".
+          - recipient_email and file_name become ERASED: they are only ever shown to
+            the sender (a tracing account sees the re-sharing accounts, never their
+            recipients), so once the sender is gone they serve no one.
+          - Kept as they are: mark_id, parent_mark_id, mode, size and time (the chain
+            and leak matching need them), and the share_id and package_id values, which
+            now dangle (the share and package rows are deleted) but stay as internal
+            references.
+        Still linkable: a re-share row's parent_mark_id points at the upstream owner's
+        own delivery record, which keeps the deleted user's email as its recipient (see
+        the next point). Through that record the upstream owner can tell which of their
+        recipients re-shared the copy. This is deliberate and retained under Art.
+        17(3)(e): it is the custody chain that lets the owner trace a leak.
+      * Rows where the account is the RECIPIENT of another account's delivery are left
+        unchanged: they are the sender's own record of whom they delivered to (as is
+        their transfer_shares row, which account deletion also leaves), and the
+        recipient's email is exactly the evidence the sender relies on to trace a leak.
+    """
+    return db.execute(
+        text("UPDATE watermark_log SET sender_id = :anon, recipient_email = :erased, file_name = :erased "
+             "WHERE sender_id = :u"),
+        {"anon": uuid.uuid4(), "erased": ERASED, "u": uid},
+    ).rowcount
+
+
 @router.post("/delete")
 def delete_account(body: DeleteAccount, response: Response, user: dict = Depends(current_user),
                    db: Session = Depends(get_db)):
-    """Permanent. Erases files (and their stored objects), shares, folders, the delivery
-    log, saved reports (and their objects) and the account. Only the public
-    report-verification records remain; they contain no personal data."""
+    """Permanent. Erases files (and their stored objects), shares, folders, saved reports
+    (and their objects) and the account. The account's delivery records are pseudonymised,
+    not deleted (_anonymise_deliveries: de-identified, retained under GDPR Art. 17(3)(e));
+    the public report-verification records also remain and hold no personal data."""
     if not body.confirm_erasure or body.confirm_text.strip() != DELETE_PHRASE:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                             f'Tick the erasure confirmation and type "{DELETE_PHRASE}" to delete your account')
@@ -262,7 +313,7 @@ def delete_account(body: DeleteAccount, response: Response, user: dict = Depends
 
     # Database first (atomic): once committed, every key that could decrypt the
     # stored objects is gone, so they're unreadable even before the objects are removed
-    counts["deliveries"] = db.execute(text("DELETE FROM watermark_log WHERE sender_id = :u"), {"u": uid}).rowcount
+    counts["deliveries_anonymised"] = _anonymise_deliveries(db, uid)
     db.execute(text("DELETE FROM transfer_shares s WHERE s.share_id IN ("
                     "  SELECT i.share_id FROM share_items i JOIN transfer_packages p ON p.package_id = i.package_id "
                     "  WHERE p.sender_id = :u)"), {"u": uid})

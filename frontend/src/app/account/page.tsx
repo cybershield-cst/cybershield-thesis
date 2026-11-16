@@ -201,9 +201,15 @@ function DeleteSection({ onDeleted }: { onDeleted: () => void }) {
       <ul className="erase-list">
         <li>all your files, and their encrypted copies in storage</li>
         <li>every share and link (your recipients&apos; links stop working)</li>
-        <li>your folders, saved trace reports and delivery records</li>
+        <li>your folders and saved trace reports</li>
         <li>your account, profile and settings</li>
       </ul>
+      <p className="muted small-print" style={{ margin: 0 }}>
+        Records of the copies you delivered are kept, not deleted, but your account, your recipients&apos; emails and
+        the file names are removed from them. What remains (watermark IDs, sizes, dates and internal file and share
+        references) is de-identified, not anonymous, and is kept so that leak evidence other accounts rely on stays
+        intact. People who delivered files to you keep their own records of those deliveries.
+      </p>
       <p className="muted small-print" style={{ margin: 0 }}>
         Consider <b>Download your data</b> first.
       </p>

@@ -89,7 +89,9 @@ def test_runner_applies_008_when_007_is_absent(engine, monkeypatch, tmp_path):
 
     with engine.connect() as c:
         versions = {r[0] for r in c.execute(text("SELECT version FROM schema_migrations"))}
-        assert versions == {*applied, "008_retain_watermark_log.sql"}
+        # Every migration on disk ran, including 008 and anything added after it
+        assert "008_retain_watermark_log.sql" in versions
+        assert versions == {f.name for f in tmp_path.glob("*.sql")}
         assert c.execute(FK_COUNT).scalar() == 0
 
 

@@ -56,23 +56,60 @@ def read_exif(img: Image.Image) -> dict:
     }
 
 
-def _raw_xmp(img: Image.Image) -> str | None:
-    """Extract raw XMP data from an image."""
+def _xmp_packet(img: Image.Image):
+    """The image's XMP as stored (bytes or str), or None."""
     raw = img.info.get("xmp") or img.info.get("XML:com.adobe.xmp")
     # Some tools (like older dcraw) store XMP in tag 700
     if raw is None and hasattr(img, "tag_v2"):
         raw = img.tag_v2.get(700)
-    if raw is None:
+    return raw
+
+
+def _fits(raw, max_bytes: int | None) -> bool:
+    """A present packet within `max_bytes` (no limit when None)."""
+    return raw is not None and (max_bytes is None or len(raw) <= max_bytes)
+
+
+def _raw_xmp(img: Image.Image, max_bytes: int | None = None) -> str | None:
+    """Extract raw XMP data from an image; None if absent or longer than `max_bytes`."""
+    raw = _xmp_packet(img)
+    if not _fits(raw, max_bytes):
         return None
     # Decode as UTF-8 with replace in case of malformed data
     return raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
 
 
+# XMP kept on a server-side copy is capped: a credit packet is a few KB, and compressed
+# PNG iTXt lets a tiny upload inflate to megabytes of XMP
+MAX_KEPT_XMP = 64 * 1024
+
+# Every repetition is bounded and each alternative starts at a literal, so a crafted
+# packet (long whitespace runs, unterminated values) costs linear time. The lookbehind
+# requires an attribute boundary, so e.g. "mytiff:Orientation" is left alone.
+_XMP_ORIENTATION = re.compile(
+    r"""(?<=\s)tiff:Orientation\s{0,16}=\s{0,16}(?:"[^"<>]{0,64}"|'[^'<>]{0,64}')"""
+    r"|<tiff:Orientation\b[^<>]{0,256}>[^<>]{0,64}</tiff:Orientation>"
+)
+
+
+def _strip_xmp_orientation(raw: str) -> str:
+    """Drop tiff:Orientation (attribute and element forms): a server-side copy is already
+    upright (watermark.upright), so a kept tag would make viewers turn it again."""
+    return _XMP_ORIENTATION.sub("", raw)
+
+
+def _kept_xmp(img: Image.Image) -> bytes | None:
+    """The XMP packet to keep on a server-side copy: without Orientation, and dropped
+    (not processed) when over MAX_KEPT_XMP."""
+    raw = _raw_xmp(img, max_bytes=MAX_KEPT_XMP)
+    return _strip_xmp_orientation(raw).encode() if raw else None
+
+
 def credit_blocks(img: Image.Image) -> tuple[bytes | None, bytes | None]:
     """Return (XMP packet, EXIF block holding only Artist and Copyright) of an image, to keep
     on a server-side copy so the credit embedded in the upload can still be read later
-    (delivery.inherit_credit). The EXIF block deliberately leaves out GPS and camera tags."""
-    raw = _raw_xmp(img)
+    (delivery.inherit_credit). The EXIF block deliberately leaves out GPS and camera tags.
+    XMP over MAX_KEPT_XMP is dropped, not processed."""
     src = img.getexif()
     # Create a new EXIF block
     exif = Image.Exif()
@@ -81,25 +118,48 @@ def credit_blocks(img: Image.Image) -> tuple[bytes | None, bytes | None]:
     for tag in (0x013B, 0x8298):
         if src.get(tag):
             exif[tag] = src[tag]
-    return (raw.encode() if raw else None), (exif.tobytes() if len(exif) else None)
+    return _kept_xmp(img), (exif.tobytes() if len(exif) else None)
  
+
+MAX_ELEMENT_BODY = 4000
+
+# Every pattern below starts at a literal and bounds each repetition, so the work stays
+# linear in the packet size even for crafted XMP (unclosed tags, missing close tags).
+_RDF_LI = re.compile(r"<rdf:li\b[^<>]{0,256}>([^<]{0,4000})</rdf:li>")
+_ANY_TAG = re.compile(r"<[^<>]{0,256}>")
+
+
+def _element_body(xmp: str, name: str) -> str | None:
+    """Body of the first <name ...>body</name> whose body is at most MAX_ELEMENT_BODY chars.
+    One linear pass over the open and close tags of `name` (a nested Alt/Seq stays in the
+    body), instead of a lazy search from every open tag."""
+    tags = re.finditer(rf"<(/?){re.escape(name)}\b[^<>]{{0,256}}>", xmp)
+    body_start = None
+    for tag in tags:
+        if not tag.group(1):
+            # A self-closing tag has no body
+            body_start = None if tag.group(0).endswith("/>") else tag.end()
+        elif body_start is not None and tag.start() - body_start <= MAX_ELEMENT_BODY:
+            return xmp[body_start:tag.start()]
+        else:
+            body_start = None
+    return None
+
 
 def _attr_or_elem(xmp: str, name: str, limit: int = MAX_VALUE) -> str | None:
     """Extract value of `name` as an attribute (name="v") or a simple/Alt/Seq element from XMP data."""
     # Extract the value of the element, handling simple, Alt, and Seq elements - match as an attribute: <name="value">
-    m = re.search(rf'{re.escape(name)}="([^"]{{0,2000}})"', xmp)
+    m = re.search(rf'{re.escape(name)}="([^"<]{{0,2000}})"', xmp)
     if m:
         return _clip(html.unescape(m.group(1)), limit)
     # Try to find the element as a simple/Alt/Seq element: <name>value</name>
-    m = re.search(rf"<{re.escape(name)}\b[^>]*>(.{{0,4000}}?)</{re.escape(name)}>", xmp, re.S)
-    if not m:
+    inner = _element_body(xmp, name)
+    if inner is None:
         return None
-    # Extract the value of the element, handling simple, Alt, and Seq elements
-    inner = m.group(1)
     # Try to find an rdf:li element, which is common in XMP for lists of values
-    li = re.search(r"<rdf:li\b[^>]*>(.*?)</rdf:li>", inner, re.S)
+    li = _RDF_LI.search(inner)
     # If an rdf:li element is found, extract its value, otherwise remove all XML tags and join the text
-    text = li.group(1) if li else re.sub(r"<[^>]+>", " ", inner)
+    text = li.group(1) if li else _ANY_TAG.sub(" ", inner)
     text = " ".join(html.unescape(text).split())
     return _clip(text, limit) if text else None
 
@@ -121,8 +181,8 @@ def read_xmp(img: Image.Image, limit: int = MAX_VALUE) -> dict:
     xmp = _raw_xmp(img)
     if not xmp:
         return {"present": False, "fields": {}, "ai_opt_out": False}
-    #bound the regex work to prevent memory exhaustion
-    xmp = xmp[:200_000]  
+    # Bound the regex work (all patterns are linear; this keeps the constant small)
+    xmp = xmp[:MAX_KEPT_XMP]
     # Get XMP fields worth showing from XMP_FIELDS
     fields = {label: v for label, key in XMP_FIELDS.items() if (v := _attr_or_elem(xmp, key, limit))}
     # If "Data mining" is in fields, show the IPTC vocabulary term, not the full URI

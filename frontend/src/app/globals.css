@@ -1202,6 +1202,7 @@ main.wide > .lead-narrow { max-width: 62ch; }
   .report-id { text-align: right; font: 8pt var(--font-mono), monospace; color: #555; }
   .report-verdict { margin: 14px 0 6px; padding: 10px 12px; border-left: 4px solid #888; background: #f4f6f8; font-weight: 600; }
   .report-verdict.hit { border-left-color: #d92d20; background: #fff1f0; }
+  .report-verdict.warn { border-left-color: #b54708; background: #fffaeb; }
   .trace-report h2 { font-size: 12pt; margin: 18px 0 6px; padding-bottom: 3px; border-bottom: 1px solid #dde3e9; break-after: avoid; }
   .trace-report h3 { font: 500 8pt var(--font-mono), monospace; text-transform: uppercase; letter-spacing: 0.1em; color: #555; margin: 10px 0 4px; }
   .report-table { width: 100%; border-collapse: collapse; break-inside: avoid; }

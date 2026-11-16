@@ -44,6 +44,39 @@ function reshareText(r: Trace): string {
   return ` That delivery was then ${viaText(r.redistribution)}; this file comes from one of those later deliveries (${fmt(r.redistribution.leaked_delivered_at)}).`;
 }
 
+type DeepRecovery = NonNullable<Trace["analysis"]["tier4_deep_recovery"]>;
+
+// A low-confidence tier 4 match (found only after turning an older reference image) is
+// not proof on its own, so it must not be described as surviving AI inpainting.
+function deepDetectionMethod(d: DeepRecovery): string {
+  return d.low_confidence
+    ? "Deep Semantic Neural Layer (low confidence)"
+    : "Deep Semantic Neural Layer (survived AI inpainting)";
+}
+
+function deepReadMethod(d: DeepRecovery): string {
+  if (d.low_confidence) return `${d.tier ?? "Tier 4: Deep Semantic Decoder (Adobe TrustMark)"} (low confidence)`;
+  return d.tier ?? "Tier 4: Deep Semantic Decoder (Adobe TrustMark, survived AI inpainting)";
+}
+
+function isLowConfidence(r: Trace): boolean {
+  return Boolean(r.found && r.analysis.tier4_deep_recovery?.low_confidence);
+}
+
+// "hit" for a definitive match, "warn" for a low-confidence one, nothing for no match
+function verdictClass(r: Trace): string {
+  if (!r.found) return "";
+  return isLowConfidence(r) ? "warn" : "hit";
+}
+
+// The delivery verdict: definitive, or hedged for a low-confidence match
+function copyVerdict(r: Extract<Trace, { found: true }>, toText: string, fileText: string): string {
+  const what = `delivered${toText} on ${fmt(r.downloaded_at)} (${r.mode === "proof" ? "proof" : "original"}${fileText})`;
+  return isLowConfidence(r)
+    ? `This file may be a copy ${what} (low confidence: confirm another way).${reshareText(r)}`
+    : `This file is a copy ${what}.${reshareText(r)}`;
+}
+
 function isVaultMatch(r: Trace): boolean {
   if (!r.found) return false;
   return Boolean(r.visual_only || r.mode === "vault_original");
@@ -56,7 +89,7 @@ function verdictText(r: Trace) {
   if (isVaultMatch(r)) {
     return `This file visually matches your vault original “${r.file_name}” via geometric feature alignment (unwatermarked original).`;
   }
-  return `This file is a copy delivered to ${r.recipient_email} on ${fmt(r.downloaded_at)} (${r.mode === "proof" ? "proof" : "original"} of “${r.file_name}”).${reshareText(r)}`;
+  return copyVerdict(r, ` to ${r.recipient_email}`, ` of “${r.file_name}”`);
 }
 
 function hasMatchedTransform(r: Trace): boolean {
@@ -98,6 +131,8 @@ function Header({ r, title }: { r: Trace; title: string }) {
     ? "No match found"
     : isVaultMatch(r)
     ? "Matched vault original"
+    : isLowConfidence(r)
+    ? "Possible leak source (low confidence)"
     : "Leak traced to recipient";
 
   return (
@@ -137,7 +172,7 @@ function buildSimpleVerdict(r: Trace, recipient: string | null, fileName: string
   if (r.found) {
     const toText = recipient ? ` to ${recipient}` : " to a specific recipient";
     const fileText = fileName ? ` of “${fileName}”` : "";
-    return `This file is a copy delivered${toText} on ${fmt(r.downloaded_at)} (${r.mode === "proof" ? "proof" : "original"}${fileText}).${reshareText(r)}`;
+    return copyVerdict(r, toText, fileText);
   }
   return verdictText(r);
 }
@@ -157,7 +192,7 @@ function buildSimpleKeyFacts(r: Trace, recipient: string | null, fileName: strin
       ...(fileName ? [["Original file", fileName]] as [string, React.ReactNode][] : []),
       ["Delivered", `${fmt(r.downloaded_at)} as ${modeLabel}`],
       ["Changes made to the copy", alterations(r)],
-      ...(r.analysis.tier4_deep_recovery ? [["Detection method", "Deep Semantic Neural Layer (survived AI inpainting)"]] as [string, React.ReactNode][] : []),
+      ...(r.analysis.tier4_deep_recovery ? [["Detection method", deepDetectionMethod(r.analysis.tier4_deep_recovery)]] as [string, React.ReactNode][] : []),
     ];
   }
   return [["Result", r.reason]];
@@ -178,6 +213,8 @@ function SimpleReport({ r, privacy }: { r: Trace; privacy: ReportPrivacy }) {
     ? "Every copy shared through CyberShield carries an invisible identifier unique to its recipient. None matching this account's deliveries was found in this file."
     : isVault
     ? "This image was matched against an unwatermarked reference in your vault via geometric feature alignment."
+    : a.tier4_deep_recovery?.low_confidence
+    ? "Every copy shared through CyberShield carries an invisible identifier unique to its recipient. An identifier matching the delivery above was recovered only after turning an older reference image, so this match is low confidence and should be confirmed another way."
     : a.tier4_deep_recovery
     ? "Every copy shared through CyberShield carries an invisible identifier unique to its recipient. The identifier recovered from this file matches the delivery above in the sender's records, having successfully survived generative AI inpainting."
     : "Every copy shared through CyberShield carries an invisible identifier unique to its recipient. The identifier recovered from this file matches the delivery above in the sender's records.";
@@ -185,7 +222,7 @@ function SimpleReport({ r, privacy }: { r: Trace; privacy: ReportPrivacy }) {
   return (
     <>
       <Header r={r} title="Trace summary" />
-      <section className={`report-verdict big ${r.found ? "hit" : ""}`}>{verdict}</section>
+      <section className={`report-verdict big ${verdictClass(r)}`}>{verdict}</section>
 
       <h2>Key facts</h2>
       <Rows rows={[
@@ -281,12 +318,14 @@ function DeliveryMatchRows({ r }: { r: TraceFound }) {
   const reg = r.registration;
 
   const readMethod = a.tier4_deep_recovery
-    ? (a.tier4_deep_recovery.tier ?? "Tier 4: Deep Semantic Decoder (Adobe TrustMark, survived AI inpainting)")
+    ? deepReadMethod(a.tier4_deep_recovery)
     : reg.matched
     ? "Non-blind: geometric registration against the original, then decoding"
     : "Blind: decoded directly (with resize resynchronisation if needed)";
 
-  const layerDecoded = a.tier4_deep_recovery
+  const layerDecoded = a.tier4_deep_recovery?.low_confidence
+    ? "Deep Semantic Neural Layer (low confidence: matched only after turning an older reference image)"
+    : a.tier4_deep_recovery
     ? "Deep Semantic Neural Layer (BCH_SUPER ECC Valid, ≤8 bit-flips corrected)"
     : reg.matched
     ? reg.layer
@@ -506,7 +545,7 @@ function FullReport({ r }: { r: Trace }) {
   return (
     <>
       <Header r={r} title="Forensic trace report" />
-      <section className={`report-verdict ${r.found ? "hit" : ""}`}>{verdictText(r)}</section>
+      <section className={`report-verdict ${verdictClass(r)}`}>{verdictText(r)}</section>
 
       <FindingsSummarySection r={r} />
       <FileExaminedSection r={r} />

@@ -44,6 +44,12 @@ from app.storage import (
 log = logging.getLogger("cst.jobs.ingest")
 
 THUMB_PX = 480  # the larger of the owner (320) and recipient (480) preview sizes
+# upright_reference: the working copy (and the original, as traced) follows the EXIF
+# Orientation, so leak tracing reads it as is, without turned views (migration 007)
+_MARK_READY = text(
+    "UPDATE transfer_packages SET status = 'READY', sealed_dek = :s, upright_reference = TRUE "
+    "WHERE package_id = :id AND status = 'PROCESSING'"
+)
 
 
 def _thumbnail(img: Image.Image) -> bytes:
@@ -123,10 +129,7 @@ def process_package(package_id: UUID) -> str:
             del dek, derived
 
             db.execute(
-                text(
-                    "UPDATE transfer_packages SET status = 'READY', sealed_dek = :s "
-                    "WHERE package_id = :id AND status = 'PROCESSING'"
-                ),
+                _MARK_READY,
                 {"s": sealed, "id": package_id},
             )
             db.commit()

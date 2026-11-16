@@ -1,4 +1,5 @@
 import io
+import time
 
 import pytest
 from images import encoded, jpeg, photo
@@ -197,3 +198,55 @@ def test_c2pa_missing_credentials(monkeypatch):
             provenance.sign(jpeg(), "JPEG", jpeg(), title="t", edits=[])
     finally:
         provenance._credentials.cache_clear()
+
+
+# --- crafted XMP stays cheap (read on every trace and in inherit_credit) -----------------
+
+def _with_raw_xmp(xmp: str) -> Image.Image:
+    img = Image.new("RGB", (8, 8))
+    img.info["xmp"] = xmp.encode()
+    return img
+
+
+def _filler(unit: str) -> str:
+    """`unit` repeated to just under the read cap."""
+    return unit * (metadata.MAX_KEPT_XMP // len(unit) - 1)
+
+
+@pytest.mark.parametrize("crafted", [
+    _filler("<dc:creator "),                    # repeated open tags that never close their ">"
+    _filler("<dc:creator>x"),                   # repeated open tags with no close tag
+    _filler('dc:creator="'),                    # repeated unterminated attribute values
+    "<dc:creator>" + _filler("<rdf:li ") + "</dc:creator>",   # unclosed rdf:li inside a body
+    "<dc:creator>" + _filler("<") + "</dc:creator>",          # stray "<" inside a body
+    _filler(" "),                               # long whitespace run
+], ids=["unclosed-open", "no-close", "unterminated-attr", "unclosed-li", "stray-lt", "spaces"])
+def test_read_xmp_is_linear_on_crafted_packets(crafted):
+    started = time.perf_counter()
+    metadata.read_xmp(_with_raw_xmp(crafted))
+    assert time.perf_counter() - started < 1.0
+
+
+def test_read_xmp_finds_a_value_after_unclosed_and_self_closing_tags():
+    xmp = ('<dc:creator <dc:creator/> <dc:creator>' + "x" * (metadata.MAX_ELEMENT_BODY + 1) + "</dc:creator>"
+           '<dc:creator><rdf:Seq><rdf:li xml:lang="x">Ana &amp; Co</rdf:li></rdf:Seq></dc:creator>'
+           "<dc:rights><rdf:Alt><b>All</b> rights</rdf:Alt></dc:rights>")
+    fields = metadata.read_xmp(_with_raw_xmp(xmp))["fields"]
+    assert fields["Creator"] == "Ana & Co" and fields["Rights"] == "All rights"
+
+
+def test_read_xmp_reads_at_most_the_kept_size():
+    xmp = " " * metadata.MAX_KEPT_XMP + '<x dc:creator="Late"/>'
+    assert "Creator" not in metadata.read_xmp(_with_raw_xmp(xmp))["fields"]
+
+
+def test_read_xmp_skips_an_open_tag_with_over_256_chars_of_attributes():
+    long_attrs = 'x="' + "a" * 300 + '"'
+    xmp = f"<dc:creator {long_attrs}>Hidden</dc:creator><dc:rights>Kept</dc:rights>"
+    fields = metadata.read_xmp(_with_raw_xmp(xmp))["fields"]
+    assert "Creator" not in fields and fields["Rights"] == "Kept"
+
+
+def test_read_xmp_rdf_li_with_nested_markup_falls_back_to_stripping_the_body():
+    xmp = "<dc:creator><rdf:Seq><rdf:li>Ana <b>Bold</b></rdf:li></rdf:Seq></dc:creator>"
+    assert metadata.read_xmp(_with_raw_xmp(xmp))["fields"]["Creator"] == "Ana Bold"

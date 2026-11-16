@@ -10,7 +10,10 @@ ARG NEXT_PUBLIC_TURNSTILE_SITE_KEY
 ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL \
     NEXT_PUBLIC_TURNSTILE_SITE_KEY=$NEXT_PUBLIC_TURNSTILE_SITE_KEY \
     NEXT_TELEMETRY_DISABLED=1
-RUN npm run build
+# The commit this image was built from (CI passes --build-arg GIT_SHA), served as
+# /version.txt so the deploy gate can prove which build it scanned (deploy.yml)
+ARG GIT_SHA=unknown
+RUN npm run build && echo "$GIT_SHA" > out/version.txt
 
 # Stage 2: nginx serves the files and proxies the API (frontend/nginx/)
 FROM nginxinc/nginx-unprivileged:1.27-alpine
@@ -24,5 +27,8 @@ USER 101
 COPY nginx/default.conf /etc/nginx/conf.d/default.conf
 COPY nginx/api_proxy.conf nginx/security_headers.conf /etc/nginx/snippets/
 COPY --from=build /src/out /usr/share/nginx/html
+
+ARG GIT_SHA=unknown
+LABEL org.opencontainers.image.revision=$GIT_SHA
 
 EXPOSE 8080

@@ -89,9 +89,13 @@ services:
       - backend
     restart: unless-stopped
 
+  # Production runs only the image digests the deploy gate scanned on staging. On main the
+  # app images are placeholders that fail if unset; .github/workflows/deploy.yml rewrites
+  # them to literal ghcr.io/...@sha256:<digest> references in the commit it pushes to the
+  # production branch, which is what Dokploy deploys. Never :latest.
   # FastAPI API service
   backend:
-    image: ghcr.io/cybershield-cst/cybershield-thesis-backend:latest
+    image: ${CST_BACKEND_IMAGE:?pinned by deploy.yml to the scanned digest}
     pull_policy: always
     env_file: .env
     expose:
@@ -130,7 +134,7 @@ services:
 
   # Background worker
   worker:
-    image: ghcr.io/cybershield-cst/cybershield-thesis-backend:latest
+    image: ${CST_BACKEND_IMAGE:?pinned by deploy.yml to the scanned digest}
     pull_policy: always
     init: true
     command: python -m app.worker
@@ -156,7 +160,7 @@ services:
 
   # Web frontend / Reverse proxy
   web:
-    image: ghcr.io/cybershield-cst/cybershield-thesis-frontend:latest
+    image: ${CST_FRONTEND_IMAGE:?pinned by deploy.yml to the scanned digest}
     pull_policy: always
     env_file: .env
     expose:

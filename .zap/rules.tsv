@@ -20,3 +20,36 @@
 # -----------------------------------------------------------------------------
 # Rule 10055: Next.js static export requires unsafe-inline for React theme hydration & CSS variables
 10055	IGNORE	(CSP unsafe-inline required by Next.js static export)
+
+# -----------------------------------------------------------------------------
+# Security gate: these passive rules FAIL the deploy (deploy.yml runs the baseline with
+# -I, so only FAIL rules fail it; every other alert stays a WARN in the report).
+# Each matches a protection the app already has (frontend/nginx/security_headers.conf,
+# the session cookie in backend/app/modules/auth/router.py), so a hit is a regression.
+# To tighten the gate, change a WARN rule to FAIL here once its alert is fixed or
+# confirmed absent (rule IDs: https://www.zaproxy.org/docs/alerts/); to accept a
+# finding, set it to IGNORE with a reason. Left as WARN on purpose: 10096 (timestamp
+# disclosure), which flags ordinary numbers in the JavaScript bundles.
+# -----------------------------------------------------------------------------
+# 10038: nginx security_headers.conf sets CSP on every location
+10038	FAIL	(Content Security Policy header not set)
+# 10020: X-Frame-Options DENY and frame-ancestors 'none'
+10020	FAIL	(Anti-clickjacking header missing)
+# 10021: nosniff
+10021	FAIL	(X-Content-Type-Options header missing)
+# 10035: max-age=31536000; includeSubDomains
+10035	FAIL	(Strict-Transport-Security header not set)
+# 10010: the session cookie is HttpOnly
+10010	FAIL	(Cookie without HttpOnly flag)
+# 10011: the session cookie is Secure whenever FRONTEND_ORIGIN is https (config.cookie_secure)
+10011	FAIL	(Cookie without Secure flag)
+# 10054: the session cookie is SameSite=Lax
+10054	FAIL	(Cookie without SameSite attribute)
+# 10098: the API allows only FRONTEND_ORIGIN
+10098	FAIL	(Cross-domain misconfiguration (permissive CORS))
+# 10024: share tokens travel in the URL fragment, never the query
+10024	FAIL	(Information disclosure: sensitive information in URL)
+# 3: sessions are cookies only
+3	FAIL	(Session ID in URL rewrite)
+# 2: no internal addresses in responses
+2	FAIL	(Private IP disclosure)

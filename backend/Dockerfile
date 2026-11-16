@@ -52,6 +52,12 @@ RUN apt-get update && apt-get upgrade -y \
 
 COPY --from=build /opt/venv /opt/venv
 
+# The commit this image was built from (CI passes --build-arg GIT_SHA). /health reports
+# it, so the deploy gate can prove which build it scanned (.github/workflows/deploy.yml).
+ARG GIT_SHA=unknown
+ENV CST_BUILD_SHA=$GIT_SHA
+LABEL org.opencontainers.image.revision=$GIT_SHA
+
 WORKDIR /app
 COPY app ./app
 

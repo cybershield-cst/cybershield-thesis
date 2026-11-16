@@ -160,9 +160,11 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository }}-frontend
+          # sha-<full sha> is the immutable per-commit tag that deploy.yml pins production to
           tags: |
             type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
             type=sha,format=short
+            type=sha,format=long
 
       - name: Log in to GitHub Container Registry
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -181,6 +183,8 @@ jobs:
             cybershield-frontend:latest
             ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # Baked into the image (/health or /version.txt) so the deploy gate can prove what it scanned
+          build-args: GIT_SHA=${{ github.sha }}
 
       # Guards the nginx not-found handling: real pages 200, missing or probed paths a real 404
       - name: Smoke test nginx status codes
@@ -230,6 +234,9 @@ jobs:
         with:
           file-path: trivy-frontend-image.sarif
 
+      # Only pushes to main publish: manual (workflow_dispatch) and PR runs build and scan
+      # but never push, so :latest and sha-<commit> always come from a push to main, which
+      # deploy.yml (scripts/resolve_release.sh) relies on
       - name: Push Frontend Image to GHCR
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: docker/build-push-action@v6
@@ -238,3 +245,5 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # Baked into the image (/health or /version.txt) so the deploy gate can prove what it scanned
+          build-args: GIT_SHA=${{ github.sha }}

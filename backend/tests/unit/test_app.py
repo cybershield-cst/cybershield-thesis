@@ -10,7 +10,14 @@ client = TestClient(app)
 
 def test_health():
     r = client.get("/health")
-    assert r.status_code == 200 and r.json() == {"status": "ok"}
+    assert r.status_code == 200 and r.json() == {"status": "ok", "version": "unknown"}
+
+
+def test_health_reports_the_build_commit(monkeypatch):
+    import app.main as main
+    sha = "0123456789abcdef0123456789abcdef01234567"
+    monkeypatch.setattr(main, "BUILD_SHA", sha)
+    assert client.get("/health").json() == {"status": "ok", "version": sha}
 
 
 def test_readiness_probe_healthy(monkeypatch):

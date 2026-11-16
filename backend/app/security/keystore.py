@@ -530,3 +530,78 @@ def check_share_resend_cooldown(
     reason_raw = res[2].decode() if isinstance(res[2], bytes) else str(res[2] or "")
     reason = reason_raw if is_limited and reason_raw else None
     return is_limited, retry_after, reason
+
+# --- Email verification tokens and send limits (modules/auth/email_verification.py) ---
+
+EMAIL_VERIFY_COOLDOWN_SECONDS = 60
+EMAIL_VERIFY_DAILY_SENDS = 5
+EMAIL_VERIFY_WINDOW_SECONDS = 86400
+
+# Single use without losing idempotency: the verified token's digest is kept (prefixed
+# "used:") until the token would have expired, so opening the same link twice succeeds
+# again instead of reporting an error, while it can never verify anything new.
+_MARK_EMAIL_LINK_USED_LUA = """
+if redis.call('get', KEYS[1]) == ARGV[1] then
+    redis.call('set', KEYS[1], 'used:' .. ARGV[1], 'KEEPTTL')
+    return 1
+end
+return 0
+"""
+
+_CHECK_EMAIL_SEND_LUA = """
+local count = tonumber(redis.call('get', KEYS[1]) or '0')
+local cap = tonumber(ARGV[1])
+local window = tonumber(ARGV[2])
+local cooldown = tonumber(ARGV[3])
+if count >= cap then
+    local t = redis.call('ttl', KEYS[1])
+    if t < 1 then
+        redis.call('expire', KEYS[1], window)
+        t = window
+    end
+    return {1, t}
+end
+if not redis.call('set', KEYS[2], '1', 'EX', cooldown, 'NX') then
+    local t = redis.call('ttl', KEYS[2])
+    if t < 1 then t = 1 end
+    return {1, t}
+end
+if redis.call('incr', KEYS[1]) == 1 then
+    redis.call('expire', KEYS[1], window)
+end
+return {0, 0}
+"""
+
+
+def put_email_token(user_id, digest: str, ttl_seconds: int) -> None:
+    """Store the digest of a user's current verification token (replacing any earlier one)."""
+    if _redis:
+        _redis.set(f"email_verify:{user_id}", digest, ex=int(ttl_seconds))
+
+
+def get_email_token(user_id) -> str | None:
+    """The stored digest ("<hex>" or "used:<hex>"), or None if none or expired."""
+    if not _redis:
+        return None
+    raw = _redis.get(f"email_verify:{user_id}")
+    return raw.decode() if isinstance(raw, bytes) else raw
+
+
+def mark_email_token_used(user_id, digest: str) -> bool:
+    """Atomically consume the token whose digest is `digest`. False if it changed meanwhile."""
+    if not _redis:
+        return False
+    return bool(_redis.eval(_MARK_EMAIL_LINK_USED_LUA, 1, f"email_verify:{user_id}", digest))
+
+
+def check_email_send_allowed(user_id) -> tuple[bool, int]:
+    """Count one verification email against the user's cooldown and daily cap.
+    Returns (allowed, retry_after_seconds); nothing is counted when refused."""
+    if not _redis:
+        return True, 0
+    uid = str(user_id)
+    limited, retry_after = _redis.eval(
+        _CHECK_EMAIL_SEND_LUA, 2, f"email_verify_sends:{uid}", f"email_verify_cooldown:{uid}",
+        EMAIL_VERIFY_DAILY_SENDS, EMAIL_VERIFY_WINDOW_SECONDS, EMAIL_VERIFY_COOLDOWN_SECONDS,
+    )
+    return not bool(limited), int(retry_after)

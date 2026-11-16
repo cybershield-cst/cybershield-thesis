@@ -172,7 +172,7 @@ export const handlers = [
     return ok({});
   }),
   http.post(`${API}/auth/logout`, () => { db.session = null; return new HttpResponse(null, { status: 204 }); }),
-  http.get(`${API}/auth/me`, () => (me() ? ok({ email: me()!.email }) : err(401, "Not signed in"))),
+  http.get(`${API}/auth/me`, () => (me() ? ok({ email: me()!.email, email_verified: true }) : err(401, "Not signed in"))),
   http.get(`${API}/auth/profile`, () => (me() ? ok(me()!.profile) : err(401, "Not signed in"))),
   http.put(`${API}/auth/profile`, async ({ request }) => {
     if (!me()) return err(401, "Not signed in");

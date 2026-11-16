@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { api, post } from "@/lib/api";
+import { api, ApiError, post } from "@/lib/api";
+import { useEmailVerified } from "@/lib/emailVerification";
 
 type Share = {
   share_id: string;
@@ -22,11 +23,23 @@ export type ShareTarget = { kind: "file"; id: string; isImage: boolean; watermar
 
 const fmtDate = (s: string) => new Date(s).toLocaleString();
 
+const VERIFY_HINT = "Verify your email address to have links emailed for you. You can still create a link and send it yourself.";
+
+type Issued = { link: string; to: string; emailed: boolean; blocked?: string };
+
+/** The API's 403 for an emailed share from an unverified account. */
+const isVerifyEmailRefusal = (err: unknown): err is ApiError =>
+  err instanceof ApiError && err.status === 403 && /verify your email/i.test(err.message);
+
 export default function SharePanel({ target, onChanged, onError }: {
   target: ShareTarget; onChanged: () => void; onError: (e: unknown) => void;
 }) {
   const [shares, setShares] = useState<Share[]>([]);
-  const [issued, setIssued] = useState<{ link: string; to: string; emailed: boolean } | null>(null);
+  const [issued, setIssued] = useState<Issued | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  // Unverified accounts can't have links emailed (the API refuses with 403); null = unknown
+  const emailVerified = useEmailVerified();
+  const canEmail = emailVerified !== false;
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [mode, setMode] = useState<"proof" | "original">("proof");
@@ -48,6 +61,7 @@ export default function SharePanel({ target, onChanged, onError }: {
     const form = new FormData(e.currentTarget);
     const days = Number(form.get("days"));
     setBusy(true);
+    setNotice(null);
     try {
       const to = String(form.get("email"));
       const chosen = canProof ? mode : "original";
@@ -56,7 +70,7 @@ export default function SharePanel({ target, onChanged, onError }: {
         recipient_email: to,
         max_downloads: Number(form.get("max")),
         expires_at: new Date(Date.now() + days * 86_400_000).toISOString(),
-        email_link: form.get("notify") === "on",
+        email_link: canEmail && form.get("notify") === "on",
         mode: chosen,
         ...(chosen === "proof" ? { proof_px: Number(form.get("proof_px")) } : {}),
       });
@@ -66,7 +80,11 @@ export default function SharePanel({ target, onChanged, onError }: {
       load();
       onChanged();
     } catch (err) {
-      onError(err);
+      if (isVerifyEmailRefusal(err)) {
+        setNotice(`${err.message}. Untick “Email the link” to create a link you send yourself.`);
+      } else {
+        onError(err);
+      }
     } finally {
       setBusy(false);
     }
@@ -75,8 +93,8 @@ export default function SharePanel({ target, onChanged, onError }: {
   async function rotate(s: Share) {
     if (!confirm(`Issue a new link for ${s.recipient_email}? The current link stops working.`)) return;
     try {
-      const r = await post<{ link: string; emailed: boolean }>(`/shares/${s.share_id}/rotate`);
-      setIssued({ link: r.link, to: s.recipient_email, emailed: r.emailed });
+      const r = await post<{ link: string; emailed: boolean; email_blocked?: string }>(`/shares/${s.share_id}/rotate`);
+      setIssued({ link: r.link, to: s.recipient_email, emailed: r.emailed, blocked: r.email_blocked });
       setCopied(false);
     } catch (err) {
       onError(err);
@@ -136,17 +154,20 @@ export default function SharePanel({ target, onChanged, onError }: {
         )}
         <button disabled={busy} className="share-submit-btn">{busy ? "Creating…" : "Create link"}</button>
         <label className="row share-notify-label">
-          <input name="notify" type="checkbox" defaultChecked />
+          {/* key: re-mount with the right default once verification status is known */}
+          <input key={String(canEmail)} name="notify" type="checkbox" defaultChecked={canEmail} disabled={!canEmail} />
           <span>Email the link to the recipient</span>
         </label>
       </form>
+      {!canEmail && <p className="muted small-print share-verify-hint" style={{ margin: 0 }}>{VERIFY_HINT}</p>}
+      {notice && <p className="error" style={{ margin: 0 }}>{notice}</p>}
 
       {issued && (
         <div className="callout stack">
           <span className="note">
             {issued.emailed
               ? <>Link emailed to <b>{issued.to}</b>. </>
-              : <>Link for <b>{issued.to}</b> <b>was not emailed</b>; send it yourself. </>}
+              : <>Link for <b>{issued.to}</b> <b>was not emailed</b>{issued.blocked ? <> ({issued.blocked.toLowerCase()})</> : null}; send it yourself. </>}
             It isn&apos;t stored, so this is the only time it&apos;s shown. Lost it? Use <b>New link</b>.
           </span>
           <code className="link">{issued.link}</code>

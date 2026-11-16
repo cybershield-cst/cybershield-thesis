@@ -248,6 +248,18 @@ def _insert_share_records(db: Session, body: ShareCreate, ctx: NewShareContext) 
     db.commit()
 
 
+VERIFY_TO_EMAIL = "Verify your email address to send shares by email"
+
+
+def _require_verified_sender(user: dict) -> None:
+    """403 unless the sender's address is verified (bug H-01): share emails present it as
+    the sender, from CyberShield's domain, so an unverified one would make the platform a
+    phishing relay. Link-only shares stay allowed: the sender passes the link on
+    themselves and CyberShield's mail never claims to be from them."""
+    if not user.get("email_verified"):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, VERIFY_TO_EMAIL)
+
+
 @router.post("", status_code=status.HTTP_201_CREATED)
 def create_share(
     body: ShareCreate,
@@ -255,6 +267,8 @@ def create_share(
     db: Session = Depends(get_db),
 ):
     user, private_key = session
+    if body.email_link:
+        _require_verified_sender(user)  # before anything is created
     _validate_share_lifetime(body.expires_at)
     _check_user_active(db, user["user_id"])
 
@@ -285,7 +299,9 @@ def rotate_link(
     db: Session = Depends(get_db),
 ):
     """Issue a fresh link for a share whose link was lost. The old link stops working:
-    its hash no longer matches and every key it unwrapped is replaced."""
+    its hash no longer matches and every key it unwrapped is replaced. The new link is
+    emailed to the recipient only if the sender's address is verified (bug H-01);
+    otherwise it is returned for the sender to pass on, with email_blocked set."""
     user, private_key = session
     share = db.execute(
         text(
@@ -317,6 +333,8 @@ def rotate_link(
     keystore.clear_share_failures(share_id)
 
     link = _link(token)
+    if not user.get("email_verified"):
+        return {"share_id": share_id, "link": link, "emailed": False, "email_blocked": VERIFY_TO_EMAIL}
     emailed = _email_link(share["recipient_email"], link, user["email"],
                           _describe(share["title"], len(items), share["folder_id"] is not None), share["expires_at"])
     return {"share_id": share_id, "link": link, "emailed": emailed}

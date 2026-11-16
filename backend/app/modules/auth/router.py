@@ -1,6 +1,7 @@
 """Identity management, MFA, session token tracking (plan.md 2.2)."""
 import hashlib
 import hmac
+import logging
 import secrets
 import time
 from collections.abc import Mapping
@@ -19,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.db import get_db
+from app.modules.auth import email_verification
 from app.modules.auth.tokens import (
     MFA_PENDING_TTL,
     SESSION_COOKIE,
@@ -39,6 +41,8 @@ from app.security.kdf import (
 )
 from app.security.turnstile import verify_turnstile
 
+log = logging.getLogger("cst.auth")
+
 router = APIRouter()
 hasher = PasswordHasher()  # Argon2id
 
@@ -57,6 +61,10 @@ class Credentials(BaseModel):
     email: EmailStr
     password: str = Field(min_length=12, max_length=256)
     turnstile_token: str | None = None
+
+
+class VerifyEmailBody(BaseModel):
+    token: str = Field(min_length=1, max_length=256)
 
 
 class LoginBody(BaseModel):
@@ -185,7 +193,52 @@ def register(body: Credentials, request: Request, db: Session = Depends(get_db))
     # and lists the recovery codes and recovery key to save. Codes are stored only as
     # hashes; the recovery key is not stored at all.
     uri = pyotp.TOTP(mfa_secret).provisioning_uri(name=body.email, issuer_name=ISSUER)
-    return {"otpauth_uri": uri, "recovery_codes": recovery_codes, "recovery_key": recovery_key}
+    return {"otpauth_uri": uri, "recovery_codes": recovery_codes, "recovery_key": recovery_key,
+            "verification_email_sent": _send_first_verification(user_id, email)}
+
+
+def _send_first_verification(user_id, email: str) -> bool:
+    """Registration's verification email. Best effort: the account exists either way and
+    the user can ask for another one (POST /verify-email/resend)."""
+    try:
+        if not keystore.check_email_send_allowed(user_id)[0]:
+            return False
+        return email_verification.send_verification(user_id, email)
+    except Exception:
+        log.exception("Could not send the verification email for a new account")
+        return False
+
+
+@router.post("/verify-email")
+def verify_email(body: VerifyEmailBody, db: Session = Depends(get_db)):
+    """Confirm the account's email address with the token from the emailed link
+    (/verify-email/#<token>). Idempotent: the same link works again, and an address
+    verified earlier stays verified."""
+    invalid = HTTPException(status.HTTP_400_BAD_REQUEST, "This verification link is invalid or has expired")
+    parsed = email_verification.parse_token(body.token)
+    if parsed is None:
+        raise invalid
+    user_id, secret = parsed
+    email = db.execute(text("SELECT email FROM users WHERE user_id = :u"), {"u": user_id}).scalar()
+    if email is None or not email_verification.consume_token(user_id, email, secret):
+        raise invalid
+    db.execute(
+        text("UPDATE users SET email_verified_at = COALESCE(email_verified_at, now()) WHERE user_id = :u"),
+        {"u": user_id},
+    )
+    db.commit()
+    return {"verified": True}
+
+
+@router.post("/verify-email/resend")
+def resend_verification(user: dict = Depends(current_user)):
+    """Email a new verification link to the signed-in user (cooldown and daily cap)."""
+    if user["email_verified"]:
+        return {"verified": True, "sent": False}
+    email_verification.check_send_allowed(user["user_id"])
+    if not email_verification.send_verification(user["user_id"], user["email"]):
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Could not send the email, try again")
+    return {"verified": False, "sent": True}
 
 
 def _check_mfa_lockout(user_id: str | int) -> None:
@@ -530,6 +583,7 @@ def me(user: dict = Depends(current_user)):
     return {
         "user_id": user["user_id"],
         "email": user["email"],
+        "email_verified": user.get("email_verified", False),
         "is_admin": user.get("is_admin", False),
     }
 

@@ -521,7 +521,7 @@ EMAIL_VERIFY_WINDOW_SECONDS = 86400
 # Single use without losing idempotency: the verified token's digest is kept (prefixed
 # "used:") until the token would have expired, so opening the same link twice succeeds
 # again instead of reporting an error, while it can never verify anything new.
-_MARK_EMAIL_TOKEN_USED_LUA = """
+_MARK_EMAIL_LINK_USED_LUA = """
 if redis.call('get', KEYS[1]) == ARGV[1] then
     redis.call('set', KEYS[1], 'used:' .. ARGV[1], 'KEEPTTL')
     return 1
@@ -572,7 +572,7 @@ def mark_email_token_used(user_id, digest: str) -> bool:
     """Atomically consume the token whose digest is `digest`. False if it changed meanwhile."""
     if not _redis:
         return False
-    return bool(_redis.eval(_MARK_EMAIL_TOKEN_USED_LUA, 1, f"email_verify:{user_id}", digest))
+    return bool(_redis.eval(_MARK_EMAIL_LINK_USED_LUA, 1, f"email_verify:{user_id}", digest))
 
 
 def check_email_send_allowed(user_id) -> tuple[bool, int]:

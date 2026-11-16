@@ -11,10 +11,13 @@ One durable queue per job:
   cst.forensics   request/reply: trace a leaked image (the trace request waits)
 
 Delivery, prepare and forensics jobs carry per-file DEKs, so they are sent
-non-persistent (never written to the broker's disk) and are never retried or
-dead-lettered. A lost prepare job costs nothing: the download that finds the copy
-missing queues it again. Request/reply jobs also expire with the caller's timeout;
-replies come back on RabbitMQ's direct reply-to pseudo-queue, matched by correlation id.
+non-persistent (never written to the broker's disk) and are never retried. Their
+bodies are never dead-lettered either: if one must be (an async forensics job whose
+status could not be recorded), the worker writes only a redacted record (job_id,
+user_id, kind, error) to cst.dead, never the DEKs. A lost prepare job costs
+nothing: the download that finds the copy missing queues it again. Request/reply
+jobs also expire with the caller's timeout; replies come back on RabbitMQ's direct
+reply-to pseudo-queue, matched by correlation id.
 
 Every queue is bounded (x-max-length, reject-publish): when the worker falls behind,
 publishing fails with QueueFull and the API answers 503, instead of the backlog

@@ -16,6 +16,26 @@ KEYSTORE_KEK = bytes.fromhex(settings.keystore_kek.get_secret_value())
 # Connect to Redis
 _redis = redis.from_url(settings.redis_url) if settings.redis_url else None
 
+# Add a jti to the owner's session-tracking set and only ever RAISE the set's TTL.
+# A short-lived key (e.g. a 300 s MFA-pending key) must never shorten the lifetime
+# of the set, or end_sessions() would later find nothing to revoke while longer
+# sessions are still live. A plain EXPIRE ... GT is not used because GT treats a
+# freshly created set (no TTL) as infinite and would leave it without any expiry.
+_TRACK_SESSION_LUA = """
+redis.call('sadd', KEYS[1], ARGV[1])
+local current_ttl = redis.call('ttl', KEYS[1])
+local new_ttl = tonumber(ARGV[2])
+if current_ttl < new_ttl then
+    redis.call('expire', KEYS[1], new_ttl)
+end
+return 1
+"""
+
+
+def _track_session(client, owner: str, jti: str, ttl_seconds: int) -> None:
+    """Queue (on a pipeline) or run the atomic add-and-raise-TTL for user_sessions."""
+    client.eval(_TRACK_SESSION_LUA, 1, f"user_sessions:{owner}", jti, max(int(ttl_seconds), 1))
+
 
 def is_healthy() -> bool:
     """Quick healthcheck ping to verify Redis connectivity."""
@@ -37,9 +57,9 @@ def put(jti: str, key: bytes, ttl_seconds: float, owner: str | None = None) -> N
     pipe = _redis.pipeline()
     pipe.set(f"session:{jti}", encrypted_blob, ex=int(ttl_seconds))
     if owner:
-        # Track active user sessions so end_sessions() works
-        pipe.sadd(f"user_sessions:{owner}", jti)
-        pipe.expire(f"user_sessions:{owner}", int(ttl_seconds))
+        # Track active user sessions (including MFA-pending keys) so end_sessions()
+        # revokes them; the set's TTL is only ever raised, never lowered.
+        _track_session(pipe, str(owner), jti, int(ttl_seconds))
     pipe.execute()
 
 
@@ -57,7 +77,9 @@ def touch(jti: str, ttl_seconds: float, owner: str | None = None) -> bool:
     pipe = _redis.pipeline()
     pipe.expire(f"session:{jti}", int(ttl_seconds))
     if owner:
-        pipe.expire(f"user_sessions:{owner}", int(ttl_seconds))
+        # Re-add the jti too, so a live session is never lost from the tracking
+        # set (and thus from end_sessions()) if the set expired or was missing.
+        _track_session(pipe, str(owner), jti, int(ttl_seconds))
     results = pipe.execute()
     return bool(results and results[0])
 
@@ -126,10 +148,7 @@ def _restore_retained_session(owner: str, keep: str, jtis: set) -> None:
         return
     remaining_ttl = _redis.ttl(f"session:{keep}") if _redis else None
     if remaining_ttl and remaining_ttl > 0:
-        pipe = _redis.pipeline()
-        pipe.sadd(f"user_sessions:{owner}", keep)
-        pipe.expire(f"user_sessions:{owner}", remaining_ttl)
-        pipe.execute()
+        _track_session(_redis, owner, keep, remaining_ttl)
 
 
 def end_sessions(owner: str, keep: str | None = None) -> int:

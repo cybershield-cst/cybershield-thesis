@@ -156,9 +156,11 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository }}-backend
+          # sha-<full sha> is the immutable per-commit tag that deploy.yml pins production to
           tags: |
             type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
             type=sha,format=short
+            type=sha,format=long
 
       - name: Log in to GitHub Container Registry
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -177,6 +179,8 @@ jobs:
             cybershield-backend:latest
             ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # Baked into the image (/health or /version.txt) so the deploy gate can prove what it scanned
+          build-args: GIT_SHA=${{ github.sha }}
       - name: Run Trivy container image scan
         uses: aquasecurity/trivy-action@v0.36.0
         with:
@@ -200,6 +204,9 @@ jobs:
         with:
           file-path: trivy-backend-image.sarif
 
+      # Only pushes to main publish: manual (workflow_dispatch) and PR runs build and scan
+      # but never push, so :latest and sha-<commit> always come from a push to main, which
+      # deploy.yml (scripts/resolve_release.sh) relies on
       - name: Push Backend Image to GHCR
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: docker/build-push-action@v6
@@ -208,3 +215,5 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # Baked into the image (/health or /version.txt) so the deploy gate can prove what it scanned
+          build-args: GIT_SHA=${{ github.sha }}

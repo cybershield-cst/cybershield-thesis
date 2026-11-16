@@ -91,12 +91,13 @@ def _candidates(db: Session, user: dict, private_key: bytes) -> list[dict]:
     """The owner's vault originals (both delivered and unwatermarked vault uploads), each with its DEK opened."""
     rows = db.execute(
         text(
-            "SELECT p.package_id, p.storage_uuid_path, p.sealed_dek, p.file_name, "
+            "SELECT p.package_id, p.storage_uuid_path, p.sealed_dek, p.file_name, p.upright_reference, "
             "  array_agg(DISTINCT w.width || 'x' || w.height) FILTER (WHERE w.width IS NOT NULL) AS sizes "
             "FROM transfer_packages p "
             "LEFT JOIN watermark_log w ON w.package_id = p.package_id "
             "WHERE p.sender_id = :uid AND p.status = 'READY' AND p.sealed_dek IS NOT NULL "
-            "GROUP BY p.package_id, p.storage_uuid_path, p.sealed_dek, p.file_name, p.created_at "
+            "GROUP BY p.package_id, p.storage_uuid_path, p.sealed_dek, p.file_name, p.upright_reference, "
+            "  p.created_at "
             "ORDER BY COALESCE(max(w.created_at), p.created_at) DESC LIMIT :lim"
         ),
         {"uid": user["user_id"], "lim": MAX_CANDIDATES},
@@ -111,6 +112,8 @@ def _candidates(db: Session, user: dict, private_key: bytes) -> list[dict]:
             "base_key": base_key_for(r["storage_uuid_path"]),
             "dek_hex": dek.hex(),
             "sizes": [s for s in (r["sizes"] or []) if s is not None],
+            # Working copy made upright at ingest: tracing reads it only as is
+            "upright_reference": bool(r["upright_reference"]),
         })
     return out
 

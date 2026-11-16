@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import os
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Request, Response, status
@@ -96,10 +97,15 @@ app.include_router(folders_router, prefix="/folders", tags=["folders"])
 app.include_router(account_router, prefix="/account", tags=["account"])
 app.include_router(admin_router, prefix="/admin", tags=["admin"])
 
+# The commit the running image was built from (backend/Dockerfile, CI build-arg GIT_SHA)
+BUILD_SHA = os.environ.get("CST_BUILD_SHA") or "unknown"
+
+
 @app.get("/health")
 def health():
-    """Liveness probe: verifies that the web service process is up and accepting HTTP traffic."""
-    return {"status": "ok"}
+    """Liveness probe: verifies that the web service process is up and accepting HTTP traffic.
+    `version` is the image's build commit, which the deploy gate checks on staging."""
+    return {"status": "ok", "version": BUILD_SHA}
 
 
 @app.get("/health/ready")

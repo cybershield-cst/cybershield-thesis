@@ -204,6 +204,46 @@ def test_forensics_terminal_write_failure_at_max_attempts_recovers_to_vault(monk
     assert info_none["status"] == "COMPLETED"
 
 
+def test_forensics_dead_letter_never_carries_key_material(monkeypatch, ch):
+    w = worker.Worker(concurrency=1)
+    w.unacked = 1
+    conn = MagicMock()
+    conn.add_callback_threadsafe.side_effect = lambda cb: cb()
+    monkeypatch.setattr(worker, "time", MagicMock(sleep=MagicMock(), monotonic=worker.time.monotonic))
+    monkeypatch.setitem(worker.HANDLERS, "forensics", lambda p: {"matched": True})
+    monkeypatch.setattr(worker, "_record_forensics_terminal", lambda *args: False)
+    monkeypatch.setattr(worker.storage, "write_vault_object", lambda k, d, metadata=None: None)
+    deleted = []
+    monkeypatch.setattr(worker.storage, "delete_vault_object", lambda k: deleted.append(k))
+    worker._terminal_write_attempts["job-dek"] = worker.MAX_ATTEMPTS - 1
+
+    secret = "ab" * 32
+    body = json.dumps({
+        "job_id": "job-dek", "user_id": "u-1", "user_email": "owner@example.com",
+        "staging_key": "stg-dek", "candidates": [{"package_id": "p1", "dek_hex": secret}],
+    }).encode()
+    props = MagicMock(headers={"attempt": 1}, reply_to=None, message_id="job-dek", correlation_id=None)
+    w._work(conn, ch, "forensics", 3, props, body)
+
+    (_, key, sent), = [c.args for c in ch.basic_publish.call_args_list]
+    assert key == queue.DEAD_LETTER
+    record = json.loads(sent)
+    assert set(record) == {"job_id", "user_id", "kind", "error", "redacted"}
+    assert record["job_id"] == "job-dek" and record["kind"] == "forensics"
+    for leaked in (secret, "dek_hex", "candidates", "owner@example.com", "stg-dek"):
+        assert leaked not in sent.decode()
+    ch.basic_ack.assert_called_once_with(3)
+    assert deleted == ["stg-dek"]
+
+
+def test_a_non_retryable_job_is_never_republished_for_retry(ch):
+    props = MagicMock(headers={"attempt": 1}, message_id="m-1")
+    msg = worker.MessageContext(ch=ch, job="prepare", tag=1, props=props,
+                                body=json.dumps({"dek": "ab" * 32}).encode())
+    worker._publish_action(msg, worker.FinishResult(reply=None, attempt=1, action=("retry", 1.0)))
+    ch.basic_publish.assert_not_called()
+
+
 # --- bulk and interactive pools ------------------------------------------------------------
 
 def test_pool_sizes_leave_room_for_interactive_jobs():
@@ -237,3 +277,40 @@ def test_each_queue_prefetches_its_own_pools_size(monkeypatch):
     # basic_qos (per consumer) is set right before each consumer it applies to
     assert calls == [("qos", 3), ("consume", "cst.ingest"), ("qos", 1), ("consume", "cst.delivery"),
                      ("qos", 3), ("consume", "cst.prepare"), ("qos", 1), ("consume", "cst.forensics")]
+
+
+# --- startup --------------------------------------------------------------------------------
+
+def _healthy_startup(monkeypatch):
+    monkeypatch.setattr(worker, "_check_database", lambda: None)
+    monkeypatch.setattr(worker, "_check_minio", lambda: None)
+    monkeypatch.setattr(worker, "_check_c2pa_files", lambda: None)
+    monkeypatch.setattr(worker, "_warmup_security_runtime", lambda: None)
+
+
+def test_worker_applies_migrations_before_taking_jobs(monkeypatch):
+    _healthy_startup(monkeypatch)
+    calls = []
+    monkeypatch.setattr(worker, "run_migrations", lambda: calls.append("migrate"))
+    worker.validate()
+    assert calls == ["migrate"]
+
+
+def test_worker_refuses_to_start_when_migrations_fail(monkeypatch):
+    _healthy_startup(monkeypatch)
+
+    def broken():
+        raise RuntimeError("db gone")
+    monkeypatch.setattr(worker, "run_migrations", broken)
+    with pytest.raises(SystemExit):
+        worker.validate()
+
+
+def test_worker_does_not_migrate_an_unreachable_database(monkeypatch):
+    _healthy_startup(monkeypatch)
+    monkeypatch.setattr(worker, "_check_database", lambda: "database down")
+    calls = []
+    monkeypatch.setattr(worker, "run_migrations", lambda: calls.append("migrate"))
+    with pytest.raises(SystemExit):
+        worker.validate()
+    assert calls == []

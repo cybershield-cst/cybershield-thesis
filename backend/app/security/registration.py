@@ -110,6 +110,51 @@ def _mirror(width: int) -> np.ndarray:
     return np.array([[-1, 0, width - 1], [0, 1, 0], [0, 0, 1]], dtype=np.float64)
 
 
+# Uploads have been turned upright by their EXIF Orientation (watermark.upright) since
+# working copies started being made that way. A package ingested before that keeps a
+# working copy (the alignment reference) on the raw stored grid, while its later
+# deliveries are upright, so the reference must be turned before it is scaled to a
+# delivered size. Each matrix maps reference pixels (w x h) onto the turned grid.
+def _turn_cw(w: int, h: int) -> np.ndarray:
+    # 90 deg clockwise (EXIF Orientation 6): (x, y) -> (h-1-y, x)
+    return np.array([[0, -1, h - 1], [1, 0, 0], [0, 0, 1]], dtype=np.float64)
+
+
+def _turn_ccw(w: int, h: int) -> np.ndarray:
+    # 90 deg counter-clockwise (EXIF Orientation 8): (x, y) -> (y, w-1-x)
+    return np.array([[0, 1, 0], [-1, 0, w - 1], [0, 0, 1]], dtype=np.float64)
+
+
+def _turn_180(w: int, h: int) -> np.ndarray:
+    # 180 deg (EXIF Orientation 3): (x, y) -> (w-1-x, h-1-y)
+    return np.array([[-1, 0, w - 1], [0, -1, h - 1], [0, 0, 1]], dtype=np.float64)
+
+
+def _same_aspect(a: tuple[int, int], b: tuple[int, int], tol: float = 0.02) -> bool:
+    ra, rb = a[0] / a[1], b[0] / b[1]
+    return abs(ra - rb) <= tol * rb
+
+
+def reference_views(original_size: tuple[int, int], delivered_size: tuple[int, int],
+                    legacy: bool = True) -> list[tuple[np.ndarray | None, tuple[int, int]]]:
+    """(pre-transform, reference size after it) pairs to try, in order, when reading a
+    delivered size against an alignment reference. Always as is first (the only view
+    for a reference already made upright, legacy=False). For a `legacy` reference
+    (raw grid, made before uploads were turned upright) also the turns that can match
+    an upright delivery: 180 deg when the delivered size has the reference's aspect,
+    both 90 deg turns when it has the transposed aspect. Each extra view is one more
+    chance of a false read, so callers pass legacy=False whenever they know better."""
+    wo, ho = original_size
+    views: list[tuple[np.ndarray | None, tuple[int, int]]] = [(None, original_size)]
+    if not legacy:
+        return views
+    if _same_aspect(delivered_size, original_size):
+        views.append((_turn_180(wo, ho), original_size))
+    if _same_aspect(delivered_size, (ho, wo)):
+        views += [(_turn_cw(wo, ho), (ho, wo)), (_turn_ccw(wo, ho), (ho, wo))]
+    return views
+
+
 class Leak:
     """A leaked image, prepared once and matched against many candidate originals."""
 
@@ -180,13 +225,22 @@ class Leak:
         return np.linalg.inv(np.linalg.inv(S) @ warp @ S) @ H
 
     # Stage 4 - Deliver and extract watermark
-    def read(self, H: np.ndarray, original_size: tuple[int, int], delivered_size: tuple[int, int],
-             key: bytes) -> tuple[bytes | None, str | None]:
-        """Warp the leak to the delivered geometry and read the mark from covered blocks."""
+    @staticmethod
+    def _to_delivered(H: np.ndarray, original_size: tuple[int, int], delivered_size: tuple[int, int],
+                      pre: np.ndarray | None) -> np.ndarray:
+        """leak -> delivered: H (leak -> reference), then the optional `pre` turn of the
+        reference (reference_views), then scale the reference to the delivered size.
+        `original_size` is the reference size after `pre`."""
         wo, ho = original_size
         wd, hd = delivered_size
-        # Scale homography H from original coordinates to delivered coordinates: leak -> delivered
-        to_delivered = np.diag([wd / wo, hd / ho, 1.0]) @ H
+        to_ref = H if pre is None else pre @ H
+        return np.diag([wd / wo, hd / ho, 1.0]) @ to_ref
+
+    def read(self, H: np.ndarray, original_size: tuple[int, int], delivered_size: tuple[int, int],
+             key: bytes, pre: np.ndarray | None = None) -> tuple[bytes | None, str | None]:
+        """Warp the leak to the delivered geometry and read the mark from covered blocks."""
+        wd, hd = delivered_size
+        to_delivered = self._to_delivered(H, original_size, delivered_size, pre)
         # Warp the leak to the delivered geometry
         y = cv2.warpPerspective(self.luma, to_delivered, (wd, hd), flags=cv2.INTER_CUBIC)
         # Create a mask for the warped image
@@ -195,16 +249,12 @@ class Leak:
         valid = cv2.erode(valid, np.ones((5, 5), np.uint8))
         # Extract the watermark from the warped image
         return watermark.extract_aligned(y, valid, key)
- 
-    def unwarp_rgb(self, H: np.ndarray, original_size: tuple[int, int], delivered_size: tuple[int, int]) -> np.ndarray:
-        """Warp the full-color leak back to the delivered geometry, undoing crops, rotations, skew and scaling."""
-        wo, ho = original_size
-        wd, hd = delivered_size
-        # Scale homography H from original coordinates to delivered coordinates: leak -> delivered
-        to_delivered = np.diag([wd / wo, hd / ho, 1.0]) @ H
-        # Warp the leak to the delivered geometry
-        return cv2.warpPerspective(self.rgb, to_delivered, (wd, hd), flags=cv2.INTER_CUBIC)
 
+    def unwarp_rgb(self, H: np.ndarray, original_size: tuple[int, int], delivered_size: tuple[int, int],
+                   pre: np.ndarray | None = None) -> np.ndarray:
+        """Warp the full-color leak back to the delivered geometry, undoing crops, rotations, skew and scaling."""
+        to_delivered = self._to_delivered(H, original_size, delivered_size, pre)
+        return cv2.warpPerspective(self.rgb, to_delivered, delivered_size, flags=cv2.INTER_CUBIC)
 
 
 def describe(H: np.ndarray, leak_size: tuple[int, int], original_size: tuple[int, int]) -> dict:

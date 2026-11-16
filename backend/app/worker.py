@@ -53,6 +53,7 @@ from app import queue, storage
 from app.config import settings
 from app.db import SessionLocal
 from app.jobs import delivery, forensics, ingest, is_transient
+from app.migrations import run_migrations
 
 log = logging.getLogger("cst.worker")
 
@@ -219,17 +220,62 @@ def _log_job_outcome(ctx: dict, error: BaseException | None, action: tuple[str, 
     log.error("Job failed", exc_info=error, extra={**ctx, "outcome": outcome})
 
 
+# Fields a dead-lettered non-retryable job keeps; everything else (per-file DEKs,
+# emails, staging keys) is dropped before anything touches a persistent queue
+_DEAD_LETTER_SAFE_FIELDS = ("job_id", "user_id")
+
+
+def _redacted_dead_letter_body(msg: MessageContext, error: str | None) -> bytes:
+    """A minimal, key-free record of a failed job for the dead-letter queue."""
+    try:
+        payload = json.loads(msg.body)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        payload = None
+    source = payload if isinstance(payload, dict) else {}
+    record = {field: source.get(field) for field in _DEAD_LETTER_SAFE_FIELDS}
+    record.update({"kind": msg.job, "error": error, "redacted": True})
+    return queue.dumps(record)
+
+
+def _outgoing_body(msg: MessageContext, kind: str, error: str | None) -> bytes | None:
+    """The body to republish for a retry/dead action, or None to drop it.
+
+    Only retryable jobs (ingest: the payload is just a package id) are republished
+    verbatim. Every other job may carry per-file DEKs and is sent non-persistent on
+    purpose, so its body must never reach a persistent queue: it is never retried,
+    and a dead letter keeps only a redacted record (job_id, user_id, kind, error).
+    """
+    if msg.job in queue.RETRYABLE:
+        return msg.body
+    if kind != "dead":
+        log.error("Refusing to republish a non-retryable job", extra={"job": msg.job})
+        return None
+    return _redacted_dead_letter_body(msg, error)
+
+
+def _dead_letter_error(kind: str, reply: dict | None) -> str | None:
+    """The (truncated) error recorded on a dead letter, or None for other actions."""
+    if kind != "dead" or not reply:
+        return None
+    error = reply.get("error")
+    return error[:1000] if error else None
+
+
 def _publish_action(msg: MessageContext, res: FinishResult) -> None:
     if res.action is None:
         return
     kind, delay = res.action
+    error = _dead_letter_error(kind, res.reply)
+    body = _outgoing_body(msg, kind, error)
+    if body is None:
+        return
     headers = {**(msg.props.headers or {}), "attempt": res.attempt + 1 if kind == "retry" else res.attempt}
-    if kind == "dead" and res.reply:
-        headers.update({"job": msg.job, "error": res.reply["error"][:1000]})
+    if error is not None:
+        headers.update({"job": msg.job, "error": error})
     target_queue = queue.retry_queue_name(msg.job) if kind == "retry" else queue.DEAD_LETTER
     expiration = str(int(delay * 1000)) if kind == "retry" else None
     msg.ch.basic_publish(
-        "", target_queue, msg.body,
+        "", target_queue, body,
         properties=pika.BasicProperties(
             content_type="application/json",
             delivery_mode=pika.DeliveryMode.Persistent,
@@ -513,6 +559,18 @@ def _warmup_security_runtime() -> None:
         log.warning("Security runtime warmup skipped: %s", e)
 
 
+def _apply_migrations() -> None:
+    """Bring the schema up to date before taking jobs, so a worker that starts before the
+    API never writes to a column that doesn't exist yet (an upload would then fail for
+    good). run_migrations holds a Postgres advisory lock, so the API and workers starting
+    together apply each migration once; the others wait, then find nothing to do."""
+    try:
+        run_migrations()
+    except Exception as e:  # noqa: BLE001 - any failure: refuse to start, Docker restarts us
+        log.critical("Database migrations failed: %s", e)
+        sys.exit(1)
+
+
 def validate() -> None:
     """Fail fast with a clear message if the worker can't do its jobs."""
     problems = [p for p in (_check_database(), _check_minio()) if p is not None]
@@ -521,6 +579,7 @@ def validate() -> None:
         for p in problems:
             log.critical(p)
         sys.exit(1)
+    _apply_migrations()
     _warmup_security_runtime()
 
 

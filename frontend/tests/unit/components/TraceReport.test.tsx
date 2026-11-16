@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import TraceReport, { DEFAULT_PRIVACY } from "@/components/TraceReport";
-import { found, foundAligned, notFound, provenance } from "../../fixtures";
+import { found, foundAligned, foundDeep, foundLowConfidence, notFound, provenance } from "../../fixtures";
 
 const text = () => document.querySelector(".trace-report")!.textContent!;
 
@@ -10,6 +10,30 @@ describe("TraceReport", () => {
     render(<TraceReport r={found} variant="simple" />);
     expect(document.querySelector(".trace-report")).toHaveClass("print-only");
     expect(document.querySelector(".trace-report")).toHaveAttribute("aria-hidden", "true");
+  });
+
+  describe.each(["simple", "full"] as const)("%s report verdict", (variant) => {
+    const heading = () => screen.getByRole("heading", { level: 1, hidden: true });
+    const verdict = () => document.querySelector(".report-verdict")!;
+
+    it("hedges the heading and verdict of a low-confidence match", () => {
+      render(<TraceReport r={foundLowConfidence} variant={variant} privacy={{ ...DEFAULT_PRIVACY, report_recipient: "full" }} />);
+      expect(heading()).toHaveTextContent("Possible leak source (low confidence)");
+      expect(verdict()).toHaveClass("warn");
+      expect(verdict()).not.toHaveClass("hit");
+      expect(verdict().textContent).toContain("This file may be a copy delivered to client@example.com");
+      expect(verdict().textContent).toContain("(low confidence: confirm another way)");
+      expect(text()).not.toContain("Leak traced to recipient");
+      expect(text()).not.toContain("This file is a copy");
+    });
+
+    it.each([["direct", found], ["deep", foundDeep]])("keeps the definitive wording for a %s match", (_, r) => {
+      render(<TraceReport r={r} variant={variant} privacy={{ ...DEFAULT_PRIVACY, report_recipient: "full" }} />);
+      expect(heading()).toHaveTextContent("Leak traced to recipient");
+      expect(verdict()).toHaveClass("hit");
+      expect(verdict().textContent).toContain("This file is a copy delivered to client@example.com");
+      expect(verdict().textContent).not.toContain("low confidence");
+    });
   });
 
   describe("simple", () => {
@@ -56,6 +80,14 @@ describe("TraceReport", () => {
       expect(text()).toContain("No rights or AI opt-out information remains");
     });
 
+    it("marks a low-confidence deep match in the summary", () => {
+      render(<TraceReport r={foundLowConfidence} variant="simple" />);
+      expect(text()).toContain("Detection methodDeep Semantic Neural Layer (low confidence)");
+      expect(text()).toContain("low confidence and should be confirmed another way");
+      expect(text()).not.toContain("survived AI inpainting");
+      expect(text()).not.toContain("survived generative AI inpainting");
+    });
+
     it("summarises rights from XMP", () => {
       render(<TraceReport r={found} variant="simple" />);
       expect(text()).toContain("Creator: Ana © Ana AI training / text-and-data-mining rights reserved.");
@@ -80,6 +112,21 @@ describe("TraceReport", () => {
         "✓ c1", "GPS locationPRESENT", "Other tagsLens", "Reserved (opt-out present)", "Appendix A",
       ]) expect(t).toContain(s);
       expect(t).not.toContain("Verification code");
+    });
+
+    it("labels a low-confidence deep match and drops the inpainting claims", () => {
+      render(<TraceReport r={foundLowConfidence} variant="full" />);
+      const t = text();
+      expect(t).toContain("legacy reference turned) (low confidence)");
+      expect(t).toContain("Deep Semantic Neural Layer (low confidence: matched only after turning an older reference image)");
+      expect(t).not.toContain("survived AI inpainting");
+      expect(t).not.toContain("BCH_SUPER ECC Valid");
+    });
+
+    it("keeps the high-confidence wording for a normal deep match", () => {
+      render(<TraceReport r={foundDeep} variant="full" />);
+      expect(text()).toContain("BCH_SUPER ECC Valid");
+      expect(text()).not.toContain("low confidence");
     });
 
     it("reports a direct match without registration", () => {

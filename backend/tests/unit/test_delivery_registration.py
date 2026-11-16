@@ -186,6 +186,141 @@ def test_register_and_read_an_altered_leak(delivered, edit):
         assert 0.4 < d["area_covered"] < 0.6
 
 
+
+# Packages ingested before uploads were turned upright keep a working copy (the alignment
+# reference) on the raw stored grid, while their released originals are now upright.
+def legacy_release(turn=Image.Transpose.ROTATE_270):
+    legacy_reference = photo(1200, 900, seed=7)
+    released = watermark.embed_image(legacy_reference.transpose(turn), MARK, KEY, "strong")
+    return legacy_reference, released
+
+
+def read_views(leak, H, reference_size, delivered_size, legacy=True):
+    for pre, ref_size in registration.reference_views(reference_size, delivered_size, legacy):
+        mark, layer = leak.read(H, ref_size, delivered_size, KEY, pre)
+        if mark is not None:
+            return mark, layer
+    return None, None
+
+
+@pytest.mark.parametrize("turn", [Image.Transpose.ROTATE_270, Image.Transpose.ROTATE_90, Image.Transpose.ROTATE_180])
+def test_trace_an_upright_release_against_a_legacy_sideways_reference(turn):
+    legacy_reference, released = legacy_release(turn)
+    w, h = released.size
+    leak = leak_of(released.crop((w // 8, h // 8, w - w // 8, h - h // 8)))
+    H, inliers = leak.register(rgb(legacy_reference))
+    assert H is not None and inliers >= registration.MIN_INLIERS
+    # Read as before (reference scaled straight to the delivered size): the mark is lost
+    assert leak.read(H, legacy_reference.size, released.size, KEY)[0] is None
+    # A reference known to be upright gets no turned views, so it stays unread
+    assert read_views(leak, H, legacy_reference.size, released.size, legacy=False) == (None, None)
+    # Turning the legacy reference onto the upright delivery first recovers it
+    mark, layer = read_views(leak, H, legacy_reference.size, released.size)
+    assert mark == MARK and layer
+
+
+def test_reference_views_turns_only_legacy_references_and_only_when_the_aspect_calls_for_it():
+    def sizes(views):
+        return [size for _, size in views]
+    assert sizes(registration.reference_views((1200, 900), (600, 450))) == [(1200, 900), (1200, 900)]
+    assert sizes(registration.reference_views((1200, 900), (450, 600))) == [(1200, 900), (900, 1200), (900, 1200)]
+    assert sizes(registration.reference_views((1200, 900), (500, 100))) == [(1200, 900)]
+    for delivered in ((600, 450), (450, 600), (900, 900)):
+        assert sizes(registration.reference_views((1200, 900), delivered, legacy=False)) == [(1200, 900)]
+    assert registration.reference_views((1200, 900), (600, 450))[0][0] is None
+
+
+def test_unwarp_rgb_with_a_turn_restores_the_upright_delivery():
+    legacy_reference, released = legacy_release()
+    leak = leak_of(released)
+    H, _ = leak.register(rgb(legacy_reference))
+    pre, ref_size = registration.reference_views(legacy_reference.size, released.size)[1]
+    out = leak.unwarp_rgb(H, ref_size, released.size, pre)
+    assert out.shape[:2] == (released.height, released.width)
+    assert np.abs(out.astype(int) - rgb(released).astype(int))[50:-50, 50:-50].mean() < 12
+
+
+@pytest.fixture(scope="module")
+def legacy_leak():
+    legacy_reference, released = legacy_release()
+    leak = leak_of(released.crop((100, 150, 800, 1050)))
+    H, _ = leak.register(rgb(legacy_reference))
+    return leak, H, legacy_reference.size
+
+
+def probe(monkeypatch, legacy_leak, candidate, known=(MARK,)):
+    from app.jobs import forensics
+    leak, H, reference_size = legacy_leak
+    looked_up = []
+
+    def lookup(db, mark, uid):
+        looked_up.append(mark)
+        return {"mark_id": mark.hex()} if mark in known else None
+    monkeypatch.setattr(forensics, "server_secret_a", lambda: KEY)
+    monkeypatch.setattr(forensics, "_lookup", lookup)
+    reg_meta = {"H": H, "original_size": reference_size, "candidate": candidate}
+    return forensics._probe_sizes(None, leak, reg_meta, None), looked_up
+
+
+def test_forensics_probe_traces_an_upright_release_against_a_legacy_reference(monkeypatch, legacy_leak):
+    (mark, _, row), _ = probe(monkeypatch, legacy_leak, {"sizes": ["900x1200"]})
+    assert mark == MARK and row == {"mark_id": MARK.hex()}
+
+
+def test_forensics_probe_reads_an_upright_reference_only_as_is(monkeypatch, legacy_leak):
+    (mark, _, row), _ = probe(monkeypatch, legacy_leak, {"sizes": ["900x1200"], "upright_reference": True})
+    assert mark is None and row is None
+
+
+def test_forensics_probe_moves_on_after_a_lookup_miss(monkeypatch, legacy_leak):
+    real_read = registration.Leak.read
+    decoy = bytes(8)
+
+    def read(self, H, ref_size, size, key, pre=None):
+        # The first (as-is) view decodes a mark that is not in the sender's log
+        return (decoy, "fine") if pre is None else real_read(self, H, ref_size, size, key, pre)
+    monkeypatch.setattr(registration.Leak, "read", read)
+    (mark, _, row), looked_up = probe(monkeypatch, legacy_leak, {"sizes": ["900x1200"]})
+    assert looked_up[0] == decoy and mark == MARK and row
+
+
+def test_tier4_match_through_a_turned_view_is_low_confidence(monkeypatch, legacy_leak):
+    from app.jobs import forensics
+    leak, H, reference_size = legacy_leak
+    views = []
+
+    def extract_deep(img):
+        views.append(img.size)
+        return ("ab" * 8, True) if len(views) == 2 else (None, False)  # only a turned view decodes
+    monkeypatch.setattr(forensics.watermark, "extract_deep", extract_deep)
+    monkeypatch.setattr(forensics, "_lookup", lambda db, mark, uid: {"mark_id": "ab" * 8})
+    ctx = forensics.SiftDecodeContext(leak_obj=leak, H=H, orig_size=reference_size, legacy=True)
+    row, _, turned = forensics._decode_target_size(ctx, (900, 1200), None, None)
+    assert row and turned
+    _, recovery = forensics._sift_recovery(row, turned)
+    assert recovery["low_confidence"] is True and "turned" in recovery["tier"]
+    assert "low_confidence" not in forensics._sift_recovery(row, False)[1]
+    # An upright reference is decoded as is only: no turned view, no match here
+    views.clear()
+    ctx.legacy = False
+    assert forensics._decode_target_size(ctx, (900, 1200), None, None) == (None, None, False)
+    assert len(views) == 1
+
+
+def test_forensics_reference_from_a_stored_original_is_upright(monkeypatch):
+    from app.jobs import forensics
+    stored = photo(600, 400, seed=3)
+    stored.paste((255, 0, 0), (0, 0, 150, 100))
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    raw = encoded(stored, "JPEG", quality=95, exif=exif.tobytes())
+    monkeypatch.setattr(forensics, "read_vault_object_if_exists", lambda k: b"ct" if k == "orig" else None)
+    monkeypatch.setattr(forensics, "decrypt", lambda dek, ct, aad: raw)
+    ref = forensics._original_rgb({"package_id": "p", "storage_key": "orig", "base_key": "none", "dek_hex": "00"})
+    assert ref.shape[:2] == (600, 400)  # upright: portrait
+    assert ref[:50, -50:, 0].mean() > 200 and ref[:50, -50:, 1].mean() < 80  # red block now top-right
+
+
 def test_register_rejects_an_unrelated_original(delivered):
     _, marked = delivered
     leak = leak_of(marked)

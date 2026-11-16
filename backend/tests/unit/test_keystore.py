@@ -62,6 +62,37 @@ def test_keystore_touch_if_expiring():
 
 
 
+def test_short_lived_put_never_shortens_the_user_sessions_ttl():
+    # A live 1 h session, then an abandoned MFA login parks a 300 s pending key
+    keystore.put("live", b"k", 3600, owner="carol")
+    keystore.put("mfa_pending", b"k", 300, owner="carol")
+    assert keystore._redis.ttl("user_sessions:carol") > 300
+    # Simulate the pending key's lifetime passing: the set must still list the live session
+    keystore._redis.delete("session:mfa_pending")
+    assert keystore.end_sessions("carol") == 1
+    assert keystore.get("live") is None
+
+
+def test_end_sessions_also_revokes_a_pending_mfa_key():
+    keystore.put("live", b"k", 3600, owner="dave")
+    keystore.put("mfa_pending", b"k", 300, owner="dave")
+    assert keystore.end_sessions("dave") == 2
+    assert keystore.get("mfa_pending") is None
+
+
+def test_touch_never_shortens_the_set_and_restores_a_missing_set():
+    keystore.put("s1", b"k", 3600, owner="erin")
+    keystore.put("s2", b"k", 600, owner="erin")
+    assert keystore.touch("s2", 600, owner="erin") is True
+    assert keystore._redis.ttl("user_sessions:erin") > 600
+    # A missing tracking set is rebuilt by the next touch of a live session
+    keystore._redis.delete("user_sessions:erin")
+    assert keystore.touch("s1", 3600, owner="erin") is True
+    assert keystore._redis.ttl("user_sessions:erin") > 0
+    assert keystore.end_sessions("erin") == 1
+    assert keystore.get("s1") is None
+
+
 def test_end_sessions_forgets_all_of_one_owner_except_kept():
     keystore.put("a1", b"k", 60, owner="alice")
     keystore.put("a2", b"k", 60, owner="alice")

@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
+import { SoloShell } from "@/components/Brand";
 import { post } from "@/lib/api";
 
 type State = { kind: "checking" } | { kind: "done" } | { kind: "error"; message: string };
@@ -28,35 +29,47 @@ export default function VerifyEmailPage() {
   }, []);
 
   return (
-    <main className="auth-split">
-      <div className="auth-intro">
-        <span className="eyebrow">Email verification</span>
-        <h1>Confirm your email address</h1>
-        <p className="muted">
+    <SoloShell>
+      <div className="stack-sm">
+        <span className="label eyebrow">Email verification</span>
+        <h1 className="h1">Confirm your email address</h1>
+        <p className="lead">
           Confirming your address lets CyberShield email share links to your recipients in your name.
         </p>
       </div>
-      <div className="auth-panel">
-        <div className="card stack">
-          {state.kind === "checking" && <p className="muted" style={{ margin: 0 }}>Checking your link…</p>}
-          {state.kind === "done" && (
-            <>
-              <p className="note" style={{ margin: 0 }}>Your email address is verified.</p>
-              <Link href="/dashboard" className="button" style={{ alignSelf: "flex-start" }}>Go to your files →</Link>
-            </>
-          )}
-          {state.kind === "error" && (
-            <>
-              <p className="error" style={{ margin: 0 }}>{state.message}</p>
-              <p className="muted small-print" style={{ margin: 0 }}>
-                Links expire after 24 hours and only the newest one works. Sign in and use{" "}
-                <b>Resend verification email</b> on your files page to get a new one.
-              </p>
-              <Link href="/dashboard" className="button secondary" style={{ alignSelf: "flex-start" }}>Go to your files</Link>
-            </>
-          )}
+
+      {state.kind === "checking" && (
+        <div className="callout">
+          <p className="muted">Checking your link…</p>
         </div>
-      </div>
-    </main>
+      )}
+
+      {state.kind === "done" && (
+        <>
+          <div className="callout success">
+            <p><b>Your email address is verified.</b></p>
+            <p>CyberShield can now email share links on your behalf.</p>
+          </div>
+          <div className="row">
+            <Link href="/dashboard" className="btn">Go to your files →</Link>
+          </div>
+        </>
+      )}
+
+      {state.kind === "error" && (
+        <>
+          <div className="callout alert">
+            <p className="err">{state.message}</p>
+            <p className="small muted">
+              Links expire after 24 hours and only the newest one works. Sign in and use{" "}
+              <b>Resend verification email</b> on your files page to get a new one.
+            </p>
+          </div>
+          <div className="row">
+            <Link href="/dashboard" className="btn secondary">Go to your files</Link>
+          </div>
+        </>
+      )}
+    </SoloShell>
   );
 }

@@ -26,17 +26,15 @@ export default function VerifyEmailBanner() {
   }
 
   return (
-    <div className="callout stack verify-email-banner" role="status" style={{ marginTop: 12 }}>
-      <span>
+    <div className="banner verify-email-banner" role="status">
+      <div style={{ flex: "1 1 280px", minWidth: 0 }}>
         <b>Confirm your email address.</b> We emailed you a link when you signed up. Until you open it, share links
         can&apos;t be emailed to recipients for you; you can still create links and send them yourself.
-      </span>
-      <div className="row">
-        <button className="secondary small" onClick={resend} disabled={busy}>
-          {busy ? "Sending…" : "Resend verification email"}
-        </button>
-        {status && <span className="muted small-print">{status}</span>}
+        {status && <div className="small" style={{ marginTop: 4 }}>{status}</div>}
       </div>
+      <button type="button" className="btn secondary small" onClick={resend} disabled={busy}>
+        {busy ? "Sending…" : "Resend verification email"}
+      </button>
     </div>
   );
 }

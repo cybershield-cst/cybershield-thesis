@@ -3,6 +3,7 @@
 import Link from "next/link";
 import QRCode from "qrcode";
 import { useState } from "react";
+import { AuthShell } from "@/components/Brand";
 import RecoveryCodes from "@/components/RecoveryCodes";
 import Turnstile, { useTurnstile } from "@/components/Turnstile";
 import { post } from "@/lib/api";
@@ -49,77 +50,114 @@ export default function RegisterPage() {
 
   if (qr) {
     return (
-      <main>
-        <span className="eyebrow">Two-factor</span>
-        <h1>Set up your authenticator</h1>
-        <p className="muted">Everything on this page is shown only once. Save it before you continue.</p>
-        <div className="auth-pair">
-          <section className="stack">
-            <h2 style={{ margin: 0 }}>1. Scan the QR code</h2>
-            <p className="muted" style={{ margin: 0 }}>
-              Use Google Authenticator, 1Password or similar. You&apos;ll enter its 6-digit code every time you sign in.
-            </p>
-            <div className="card stack" style={{ alignItems: "center" }}>
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={qr} alt="Authenticator QR code" width={220} height={220} />
-              <span className="muted">Or enter the key manually:</span>
-              <code className="link">{secret}</code>
-            </div>
-          </section>
-          <section className="stack">
-            <h2 style={{ margin: 0 }}>2. Save your recovery key and codes</h2>
-            <p className="muted" style={{ margin: 0 }}>
-              The <b>recovery key</b> resets a forgotten password without losing your files. Each <b>recovery code</b>
-              signs you in once if you lose your phone. Keep them somewhere safe, like a password manager: we can&apos;t
-              show them again or recover them for you.
-            </p>
-            <div className="card stack">
-              <RecoveryCodes codes={codes} recoveryKey={recoveryKey} email={email} />
-            </div>
-            <label className="row" style={{ alignItems: "center", gap: 8 }}>
-              <input type="checkbox" checked={saved} onChange={(e) => setSaved(e.target.checked)} style={{ width: "auto" }} />
-              I&apos;ve saved my recovery key and codes
-            </label>
-            <p style={{ margin: 0 }}>
-              {saved
-                ? <Link href="/login" className="button">Continue to sign in →</Link>
-                : <span className="muted">Save your recovery key and codes to continue.</span>}
-            </p>
-          </section>
+      <AuthShell
+        artLabel="Two-factor"
+        artTitle="Two keys, never one."
+        artText="Your password plus your phone. If you ever lose both, your recovery key is the only way back in."
+        artPoints={[
+          "Shown once. We can't show it again",
+          "Store codes somewhere offline",
+          "Each recovery code works one time",
+        ]}
+      >
+        <div className="steps" aria-hidden="true">
+          <i className="on" />
+          <i className="on" />
         </div>
-      </main>
+
+        <div className="titles">
+          <span className="label eyebrow">Two-factor</span>
+          <h1 className="h1">Set up your authenticator</h1>
+        </div>
+
+        <div className="callout alert">
+          <p><b>Everything on this page is shown only once.</b></p>
+          <p>Save it before you continue.</p>
+        </div>
+
+        <div className="stack">
+          <h2 className="h3">1. Scan the QR code</h2>
+          <p className="small muted">
+            Use Google Authenticator, 1Password or similar. You&apos;ll enter its 6-digit code every time you sign in.
+          </p>
+          <div className="qr-row">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img className="qr-img" src={qr} alt="Authenticator QR code" width={168} height={168} />
+            <div className="stack-sm">
+              <span className="small muted">Or enter the key manually:</span>
+              <code className="code-box">{secret}</code>
+            </div>
+          </div>
+        </div>
+
+        <div className="stack">
+          <h2 className="h3">2. Save your recovery key and codes</h2>
+          <p className="small muted">
+            The <b>recovery key</b> resets a forgotten password without losing your files. Each <b>recovery code</b> signs you in once if you lose your phone.
+          </p>
+          <RecoveryCodes codes={codes} recoveryKey={recoveryKey} email={email} />
+          <label className="check">
+            <input type="checkbox" checked={saved} onChange={(e) => setSaved(e.target.checked)} />
+            <span>I&apos;ve saved my recovery key and codes</span>
+          </label>
+        </div>
+
+        {saved ? (
+          <Link href="/login" className="btn block">Continue to sign in →</Link>
+        ) : (
+          <span className="small muted">Save your recovery key and codes to continue.</span>
+        )}
+      </AuthShell>
     );
   }
 
   return (
-    <main className="auth-split">
-      <div className="auth-intro">
-        <span className="eyebrow">New account</span>
-        <h1>Create account</h1>
-        <p className="muted">
-          Store your photos encrypted and deliver traceable copies to clients. Next, you&apos;ll set up an
-          authenticator app and get a recovery key and 10 recovery codes.
-        </p>
-        <ul className="auth-points">
-          <li>Every file gets its own AES-256 key</li>
-          <li>Two-factor sign-in from day one</li>
-          <li>Invisible forensic watermark on every delivery</li>
-        </ul>
+    <AuthShell
+      artLabel="New account"
+      artTitle="Every copy carries a name."
+      artText="Store your photos encrypted. Share proofs watermarked to each recipient. If one leaks, find out who."
+      artPoints={[
+        "Every file is encrypted with its own key",
+        "Two-factor sign-in from day one",
+        "Invisible forensic watermark on every delivery",
+      ]}
+    >
+      <div className="steps" aria-hidden="true">
+        <i className="on" />
+        <i />
       </div>
-      <div className="auth-panel">
-      <form className="card stack" method="post" action="#" onSubmit={submit}>
-        <label>Email<input name="email" type="email" required autoComplete="email" /></label>
-        <label>
-          Password (12+ characters)
-          <input name="password" type="password" required minLength={12} autoComplete="new-password" />
+
+      <div className="titles">
+        <span className="label eyebrow">New account</span>
+        <h1 className="h1">Create account</h1>
+      </div>
+
+      <form className="stack" method="post" action="#" onSubmit={submit}>
+        <label className="field">
+          <span>Email</span>
+          <input className="input" name="email" type="email" required autoComplete="email" />
         </label>
-        <label>Confirm password<input name="confirm" type="password" required autoComplete="new-password" /></label>
+        <label className="field">
+          <span>Password (12+ characters)</span>
+          <input className="input" name="password" type="password" required minLength={12} autoComplete="new-password" />
+        </label>
+        <label className="field">
+          <span>Confirm password</span>
+          <input className="input" name="confirm" type="password" required autoComplete="new-password" />
+        </label>
+        <p className="small muted">
+          By creating an account you agree to the <Link href="/terms">Terms of Service</Link>.
+        </p>
         {error && <p className="error">{error}</p>}
         <Turnstile {...turnstile.widgetProps} />
-        <button disabled={busy || !turnstile.canSubmit}>{busy ? "Creating…" : turnstile.label("Create account")}</button>
+        <button className="btn block" disabled={busy || !turnstile.canSubmit}>
+          {busy ? "Creating…" : turnstile.label("Create account")}
+        </button>
       </form>
-      <p className="muted">Already registered? <Link href="/login">Sign in</Link></p>
-      </div>
-    </main>
+
+      <p className="small muted">
+        Already registered? <Link href="/login">Sign in</Link>
+      </p>
+    </AuthShell>
   );
 }

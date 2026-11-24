@@ -55,7 +55,8 @@ describe("DashboardPage", () => {
     // Encryption is server-side: the hint must not claim client-side / zero-knowledge encryption
     const hint = screen.getByText(/Every file is encrypted on our servers with its own key\./);
     expect(hint.textContent).not.toMatch(/before it|zero-knowledge|in your browser/i);
-    expect(screen.getByText("me@x.com")).toBeInTheDocument();
+    // Who is signed in is shown by the sidebar (see SiteNav tests), not the page header
+    expect(screen.getByRole("heading", { level: 1, name: "My files" })).toBeInTheDocument();
     fireEvent.dragOver(screen.getByRole("main"));
     expect(screen.getByText("Drop to upload")).toBeInTheDocument();
     fireEvent.dragLeave(screen.getByRole("main"));

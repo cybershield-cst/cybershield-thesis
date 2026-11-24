@@ -1,64 +1,53 @@
 import React from "react";
 import { type SystemHealth } from "./types";
 
-interface AdminInfrastructurePanelProps {
-  health: SystemHealth;
-}
-
-export function AdminInfrastructurePanel({ health }: AdminInfrastructurePanelProps) {
+function Service({ name, status, latency }: { name: string; status?: string; latency?: number }) {
+  const up = status === "connected";
   return (
-    <div className="panel" style={{ padding: "16px 20px", margin: "0 0 20px 0" }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "16px", marginBottom: "12px" }}>
-        <span className="eyebrow" style={{ margin: 0 }}>Infrastructure Status</span>
-        <div style={{ display: "flex", gap: "20px", flexWrap: "wrap", fontSize: "0.82rem", color: "var(--dim)" }}>
-          <div>
-            <span>Database: </span>
-            <span style={{ color: "var(--fg)", fontWeight: 500 }}>PostgreSQL</span> ({health.database.latency_ms}ms)
-          </div>
-          <div>
-            <span>Object Storage: </span>
-            <span style={{ color: "var(--fg)", fontWeight: 500 }}>MinIO / RustFS</span> ({health.storage.latency_ms}ms)
-          </div>
-          <div>
-            <span>Message Broker: </span>
-            <span style={{ color: "var(--fg)", fontWeight: 500 }}>RabbitMQ</span>{" "}
-            ({health.queue ? `${health.queue.latency_ms}ms` : "n/a"})
-          </div>
-        </div>
-      </div>
-
-      {/* Skeleton Queue Badges */}
-      {health.queue && (
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            flexWrap: "wrap",
-            gap: "8px",
-            paddingTop: "12px",
-            borderTop: "1px solid var(--border)",
-            fontSize: "0.78rem",
-          }}
-        >
-          <span className="dim">Queue Depth:</span>
-          <span style={{ padding: "2px 8px", borderRadius: "4px", border: "1px solid var(--border)", color: "var(--dim)" }}>
-            cst.ingest: <strong style={{ color: "var(--fg)" }}>{health.queue.queues.ingest}</strong>
-          </span>
-          <span style={{ padding: "2px 8px", borderRadius: "4px", border: "1px solid var(--border)", color: "var(--dim)" }}>
-            cst.prepare: <strong style={{ color: "var(--fg)" }}>{health.queue.queues.prepare}</strong>
-          </span>
-          <span style={{ padding: "2px 8px", borderRadius: "4px", border: "1px solid var(--border)", color: "var(--dim)" }}>
-            cst.delivery: <strong style={{ color: "var(--fg)" }}>{health.queue.queues.delivery}</strong>
-          </span>
-          <span style={{ padding: "2px 8px", borderRadius: "4px", border: "1px solid var(--border)", color: "var(--dim)" }}>
-            cst.forensics: <strong style={{ color: "var(--fg)" }}>{health.queue.queues.forensics}</strong>
-          </span>
-          <span className="dim" style={{ marginLeft: "auto" }}>
-            Total in flight: <strong style={{ color: "var(--fg)" }}>{health.queue.pending_jobs}</strong>
-          </span>
-        </div>
-      )}
+    <div className="health-row">
+      <span>{name}</span>
+      <span className="row" style={{ gap: 8 }}>
+        {up && latency !== undefined && <span className="mono muted">{latency} ms</span>}
+        <span className={`dot ${up ? "hit" : "bad"}`} aria-hidden="true" />
+        <span className={up ? "ok" : "err"}>{status ? (up ? "Connected" : "Unreachable") : "n/a"}</span>
+      </span>
     </div>
   );
 }
 
+const QUEUES: Array<[keyof NonNullable<SystemHealth["queue"]>["queues"], string]> = [
+  ["ingest", "cst.ingest"],
+  ["prepare", "cst.prepare"],
+  ["delivery", "cst.delivery"],
+  ["forensics", "cst.forensics"],
+];
+
+export function AdminInfrastructurePanel({ health }: { health: SystemHealth }) {
+  return (
+    <section className="card stack" aria-labelledby="infra-title">
+      <h2 className="h2" id="infra-title">Infrastructure status</h2>
+      <div className="health">
+        <Service name="Database · PostgreSQL" status={health.database.status} latency={health.database.latency_ms} />
+        <Service name="Object storage · MinIO / RustFS" status={health.storage.status} latency={health.storage.latency_ms} />
+        <Service name="Message broker · RabbitMQ" status={health.queue?.status} latency={health.queue?.latency_ms} />
+      </div>
+      {health.queue && (
+        <div className="stack-sm">
+          <div className="row" style={{ justifyContent: "space-between" }}>
+            <span className="label">Queue depth</span>
+            <span className="small">
+              <b>{health.queue.pending_jobs}</b> in flight
+            </span>
+          </div>
+          <div className="row" style={{ gap: 6 }}>
+            {QUEUES.map(([key, name]) => (
+              <span key={key} className="badge">
+                {name} · {health.queue!.queues[key]}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}

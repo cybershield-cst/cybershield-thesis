@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { SoloShell } from "@/components/Brand";
 import Turnstile, { useTurnstile } from "@/components/Turnstile";
 import { apiRaw, fileNameFrom, formatBytes, post, saveBlob } from "@/lib/api";
 
@@ -94,38 +95,52 @@ export default function SharePage() {
   const inGallery = !!(items && claim?.gallery);
 
   let body: React.ReactNode;
-  if (token === undefined) body = null;
-  else if (token === null) body = <p className="error">This link is incomplete. Ask the sender to send it again.</p>;
-  else if (!claim)
+  if (token === undefined) {
+    body = null;
+  } else if (token === null) {
+    body = (
+      <div className="callout alert">
+        <p className="err">This link is incomplete. Ask the sender to send it again.</p>
+      </div>
+    );
+  } else if (!claim) {
     body = (
       <div className="stack">
-        <p className="muted" style={{ margin: 0 }}>
+        <p className="muted">
           Someone has sent you protected files. To confirm it&apos;s you, we&apos;ll email a one-time code
           to the address they were sent to.
         </p>
         <Turnstile {...turnstile.widgetProps} />
-        <button onClick={requestCode} disabled={busy || !turnstile.canSubmit}>{busy ? "Checking link…" : turnstile.label("Email me a code")}</button>
+        <button className="btn block" onClick={requestCode} disabled={busy || !turnstile.canSubmit}>
+          {busy ? "Checking link…" : turnstile.label("Email me a code")}
+        </button>
       </div>
     );
-  else if (!items)
+  } else if (!items) {
     body = (
       <form className="stack" method="post" action="#" onSubmit={verify}>
-        <p style={{ margin: 0 }}>
+        <p>
           <b>{claim.title}</b>
           {claim.gallery && <span className="muted"> · {claim.items} files</span>}
         </p>
-        <label>
-          Code sent to {claim.code_sent_to}
+        <label className="field">
+          <span>Code sent to {claim.code_sent_to}</span>
           <input
-            name="code" className="code" required autoFocus inputMode="numeric"
-            pattern="\d{6}" maxLength={6} autoComplete="one-time-code"
+            name="code"
+            className="input code"
+            required
+            autoFocus
+            inputMode="numeric"
+            pattern="\d{6}"
+            maxLength={6}
+            autoComplete="one-time-code"
           />
         </label>
-        <button disabled={busy}>{busy ? "Verifying…" : "Verify"}</button>
+        <button className="btn block" disabled={busy}>{busy ? "Verifying…" : "Verify"}</button>
         <Turnstile {...turnstile.widgetProps} />
         <button
           type="button"
-          className="secondary"
+          className="btn secondary block"
           onClick={requestCode}
           disabled={busy || !turnstile.canSubmit}
         >
@@ -133,20 +148,24 @@ export default function SharePage() {
         </button>
       </form>
     );
-  else
+  } else {
     body = (
       <div className="stack">
-        <div className="spread">
-          <p style={{ margin: 0 }}>
+        <div className="row" style={{ justifyContent: "space-between" }}>
+          <p>
             <b>{claim.title}</b> <span className="muted">· {items.length} file{items.length === 1 ? "" : "s"}</span>
           </p>
           {items.length > 1 && (
-            <button onClick={downloadAll} disabled={busy || items.every((i) => i.downloads_left <= 0)}>
+            <button
+              className="btn small"
+              onClick={downloadAll}
+              disabled={busy || items.every((i) => i.downloads_left <= 0)}
+            >
               {progress ?? "Download all"}
             </button>
           )}
         </div>
-        <p className="muted" style={{ margin: 0, fontSize: 14 }}>
+        <p className="small muted">
           {claim.proof
             ? "These are preview proofs (reduced size, visibly marked). The sender can release the full originals later."
             : "Every copy is uniquely watermarked to you."}{" "}
@@ -158,18 +177,28 @@ export default function SharePage() {
               <li key={item.package_id} className="gallery-card">
                 <Preview session={session!} item={item} />
                 <div className="gallery-meta">
-                  <span className="file-name" title={item.file_name}>{item.file_name}</span>
-                  <button className="secondary small" onClick={() => downloadOne(item)} disabled={busy || item.downloads_left <= 0}>
+                  <span className="file-name" title={item.file_name}>
+                    <span className="name-text">{item.file_name}</span>
+                  </span>
+                  <button
+                    className="btn secondary small"
+                    onClick={() => downloadOne(item)}
+                    disabled={busy || item.downloads_left <= 0}
+                  >
                     {item.downloads_left <= 0 ? "Limit reached" : "Download"}
                   </button>
                 </div>
               </li>
             ) : (
-              <li key={item.package_id} className="stack" style={{ gap: 10 }}>
-                <span className="muted" style={{ fontSize: 14 }}>
+              <li key={item.package_id} className="stack-sm" style={{ padding: "12px 0", borderBottom: "1px solid var(--color-border)" }}>
+                <span className="small muted">
                   {item.file_name} · {formatBytes(item.file_size_bytes)} · {item.downloads_left} download{item.downloads_left === 1 ? "" : "s"} left
                 </span>
-                <button onClick={() => downloadOne(item)} disabled={busy || item.downloads_left <= 0}>
+                <button
+                  className="btn block"
+                  onClick={() => downloadOne(item)}
+                  disabled={busy || item.downloads_left <= 0}
+                >
                   {busy ? "Decrypting…" : item.downloads_left <= 0 ? "Limit reached" : "Download"}
                 </button>
               </li>
@@ -178,42 +207,34 @@ export default function SharePage() {
         </ul>
       </div>
     );
-
-  const card = (
-    <div className="card stack">
-      {body}
-      {error && <p className="error">{error}</p>}
-    </div>
-  );
-
-  // An open gallery uses the whole frame for its photo grid; every other step is a
-  // small form, shown beside a short explanation like the sign-in page
-  if (inGallery) {
-    return (
-      <main>
-        <span className="eyebrow">Protected gallery</span>
-        <h1>Secure download</h1>
-        {card}
-      </main>
-    );
   }
+
   return (
-    <main className="auth-split">
-      <div className="auth-intro">
-        <span className="eyebrow">{claim?.gallery ? "Protected gallery" : "Protected file"}</span>
-        <h1>Secure download</h1>
-        <p className="muted">
-          Files shared with you through CyberShield. A one-time code sent to your email confirms it&apos;s you; no
-          account needed.
-        </p>
-        <ul className="auth-points">
-          <li>Your copies are watermarked to you</li>
-          <li>Each file has a download limit and an expiry date</li>
-          <li>Please don&apos;t forward the link</li>
-        </ul>
+    <SoloShell
+      wide={inGallery}
+      right={<span className="label">{claim?.code_sent_to ?? (inGallery ? "Protected gallery" : "Secure transfer")}</span>}
+    >
+      <div className="stack-sm">
+        <span className="label eyebrow">{claim?.gallery ? "Protected gallery" : "Protected file"}</span>
+        <h1 className="h1">Secure download</h1>
+        {!inGallery && (
+          <p className="lead">
+            Files shared with you through CyberShield. A one-time code sent to your email confirms it&apos;s you; no account needed.
+          </p>
+        )}
       </div>
-      <div className="auth-panel">{card}</div>
-    </main>
+
+      <div className="card stack">
+        {body}
+        {error && <p className="error">{error}</p>}
+      </div>
+
+      {!inGallery && (
+        <p className="small muted">
+          Your copies carry an invisible watermark tied to this delivery, with download limits and expiry set by the sender.
+        </p>
+      )}
+    </SoloShell>
   );
 }
 

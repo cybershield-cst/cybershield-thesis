@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useRef, useState } from "react";
+import { PageHead } from "@/components/Brand";
 import SharePanel from "@/components/SharePanel";
 import VerifyEmailBanner from "@/components/VerifyEmailBanner";
 import { api, post } from "@/lib/api";
@@ -103,120 +104,154 @@ function FileBrowser() {
 
   return (
     <main
-      onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
-      onDragLeave={(e) => { if (e.currentTarget === e.target) setDragging(false); }}
-      onDrop={(e) => { e.preventDefault(); setDragging(false); if (e.dataTransfer.files.length) uploadAll(e.dataTransfer.files); }}
+      className="main"
+      onDragOver={(e) => {
+        e.preventDefault();
+        setDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setDragging(false);
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragging(false);
+        if (e.dataTransfer.files.length) uploadAll(e.dataTransfer.files);
+      }}
     >
-      <nav className="top">
-        <div>
-          <span className="eyebrow">{email}</span>
-          <h1>Files</h1>
-        </div>
-      </nav>
+      <div className="main-inner">
+        <PageHead
+          eyebrow="Files"
+          title="My files"
+          actions={
+            <>
+              {folderId && (
+                <button
+                  type="button"
+                  className="btn secondary small"
+                  onClick={() => setSharing(sharing === folderId ? null : folderId)}
+                >
+                  {sharing === folderId ? "Close sharing" : "Share this folder"}
+                </button>
+              )}
+              <button type="button" className="btn secondary small" onClick={newFolder}>
+                New folder
+              </button>
+              <button type="button" className="btn small" onClick={() => fileInput.current?.click()}>
+                Upload
+              </button>
+              <input
+                ref={fileInput}
+                type="file"
+                multiple
+                hidden
+                onChange={(e) => {
+                  if (e.target.files) uploadAll(e.target.files);
+                  e.target.value = "";
+                }}
+              />
+            </>
+          }
+        />
 
-      <div className="toolbar">
         <nav className="crumbs" aria-label="Folder path">
-          <button className="crumb" onClick={() => open(null)}>My files</button>
+          <button type="button" className="crumb" onClick={() => open(null)}>
+            My files
+          </button>
           {path.map((f) => (
             <span key={f.folder_id} className="row" style={{ gap: 6 }}>
               <span className="muted">/</span>
-              <button className="crumb" onClick={() => open(f.folder_id)}>{f.name}</button>
+              <button type="button" className="crumb" onClick={() => open(f.folder_id)}>
+                {f.name}
+              </button>
             </span>
           ))}
         </nav>
-        <div className="actions">
-          {folderId && (
-            <button className="secondary small" onClick={() => setSharing(sharing === folderId ? null : folderId)}>
-              {sharing === folderId ? "Close sharing" : "Share this folder"}
-            </button>
+
+        <VerifyEmailBanner />
+
+        <ConsentBanner
+          rightsOk={rightsOk}
+          termsOk={termsOk}
+          onRightsChange={setRightsOk}
+          onTermsChange={setTermsOk}
+        />
+
+        {error && <p className="error">{error}</p>}
+
+        {folderId && sharing === folderId && (
+          <section className="stack-sm">
+            <h2 className="h2">
+              Share &ldquo;{path[path.length - 1]?.name ?? "this folder"}&rdquo; as a gallery
+            </h2>
+            <SharePanel target={{ kind: "folder", id: folderId }} onChanged={refresh} onError={guard} />
+          </section>
+        )}
+
+        <UploadsList uploads={uploads} onDismiss={dismissUpload} />
+
+        <section className={`card files${dragging ? " dropping" : ""}`}>
+          {empty ? (
+            <div className="empty">
+              <p>
+                <b>{dragging ? "Drop to upload" : "This folder is empty"}</b>
+              </p>
+              <p className="muted">
+                Drag files here, or use Upload. Every file is encrypted on our servers with its own key.
+              </p>
+            </div>
+          ) : (
+            <ul className="file-list">
+              {folders.map((f) => (
+                <FolderRow
+                  key={f.folder_id}
+                  folder={f}
+                  folderId={folderId}
+                  sharing={sharing === f.folder_id}
+                  onOpen={open}
+                  onToggleShare={() => setSharing(sharing === f.folder_id ? null : f.folder_id)}
+                  onMove={(t) => move("folder", f.folder_id, t)}
+                  onRename={() => renameFolder(f)}
+                  onDelete={() => deleteFolder(f)}
+                  onChanged={refresh}
+                  onError={guard}
+                />
+              ))}
+              {files.map((f) => (
+                <FileRow
+                  key={f.package_id}
+                  file={f}
+                  folderId={folderId}
+                  sharing={sharing === f.package_id}
+                  onShare={() => setSharing(sharing === f.package_id ? null : f.package_id)}
+                  onToggleWatermark={() => toggleWatermark(f)}
+                  onRename={() => renameFile(f)}
+                  onDelete={() => deleteFile(f)}
+                  onMove={(t) => move("file", f.package_id, t)}
+                  onChanged={refresh}
+                  onError={guard}
+                />
+              ))}
+            </ul>
           )}
-          <button className="secondary small" onClick={newFolder}>New folder</button>
-          <button className="small" onClick={() => fileInput.current?.click()}>Upload</button>
-          <input
-            ref={fileInput} type="file" multiple hidden
-            onChange={(e) => { if (e.target.files) uploadAll(e.target.files); e.target.value = ""; }}
-          />
-        </div>
-      </div>
-
-      <VerifyEmailBanner />
-
-      <ConsentBanner
-        rightsOk={rightsOk}
-        termsOk={termsOk}
-        onRightsChange={setRightsOk}
-        onTermsChange={setTermsOk}
-      />
-
-      {error && <p className="error" style={{ marginTop: 12 }}>{error}</p>}
-
-      {folderId && sharing === folderId && (
-        <section className="card">
-          <h2 style={{ marginBottom: 4 }}>Share &ldquo;{path[path.length - 1]?.name ?? "this folder"}&rdquo; as a gallery</h2>
-          <SharePanel target={{ kind: "folder", id: folderId }} onChanged={refresh} onError={guard} />
+          {hasMore && (
+            <div style={{ padding: "16px", textAlign: "center", borderTop: "1px solid var(--color-border)" }}>
+              <button
+                type="button"
+                className="btn secondary small"
+                onClick={loadMore}
+                disabled={loadingMore}
+              >
+                {loadingMore ? "Loading more files…" : `Load more files (${files.length} loaded)`}
+              </button>
+            </div>
+          )}
         </section>
-      )}
 
-      <UploadsList uploads={uploads} onDismiss={dismissUpload} />
-
-      <section className={`card files ${dragging ? "dropping" : ""}`}>
-        {empty ? (
-          <div className="empty">
-            <p><b>{dragging ? "Drop to upload" : "This folder is empty"}</b></p>
-            <p className="muted">Drag files here, or use Upload. Every file is encrypted on our servers with its own key.</p>
-          </div>
-        ) : (
-          <ul className="file-list">
-            {folders.map((f) => (
-              <FolderRow
-                key={f.folder_id}
-                folder={f}
-                folderId={folderId}
-                sharing={sharing === f.folder_id}
-                onOpen={open}
-                onToggleShare={() => setSharing(sharing === f.folder_id ? null : f.folder_id)}
-                onMove={(t) => move("folder", f.folder_id, t)}
-                onRename={() => renameFolder(f)}
-                onDelete={() => deleteFolder(f)}
-                onChanged={refresh}
-                onError={guard}
-              />
-            ))}
-            {files.map((f) => (
-              <FileRow
-                key={f.package_id}
-                file={f}
-                folderId={folderId}
-                sharing={sharing === f.package_id}
-                onShare={() => setSharing(sharing === f.package_id ? null : f.package_id)}
-                onToggleWatermark={() => toggleWatermark(f)}
-                onRename={() => renameFile(f)}
-                onDelete={() => deleteFile(f)}
-                onMove={(t) => move("file", f.package_id, t)}
-                onChanged={refresh}
-                onError={guard}
-              />
-            ))}
-          </ul>
-        )}
-        {hasMore && (
-          <div style={{ padding: "16px", textAlign: "center", borderTop: "1px solid var(--border)" }}>
-            <button
-              type="button"
-              className="secondary small"
-              onClick={loadMore}
-              disabled={loadingMore}
-            >
-              {loadingMore ? "Loading more files…" : `Load more files (${files.length} loaded)`}
-            </button>
-          </div>
-        )}
-      </section>
-
-      <p className="muted" style={{ fontSize: 13, marginTop: 24 }}>
-        Files are encrypted with keys only your signed-in session can open. Shared images are watermarked per
-        recipient. <Link href="/">About</Link>
-      </p>
+        <p className="small muted">
+          Files are encrypted with keys only your signed-in session can open. Shared images are watermarked per
+          recipient. <Link href="/">About</Link>
+        </p>
+      </div>
     </main>
   );
 }

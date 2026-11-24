@@ -4,7 +4,6 @@ import { describe, expect, it, vi } from "vitest";
 import RecoveryCodes from "@/components/RecoveryCodes";
 import SiteFooter from "@/components/SiteFooter";
 import SiteNav from "@/components/SiteNav";
-import ThemeToggle from "@/components/ThemeToggle";
 import { mockFetch } from "../../helpers";
 import { nav } from "../../setup";
 
@@ -24,7 +23,8 @@ describe("SiteNav", () => {
     vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
     const { container } = render(<SiteNav />);
     expect(container.querySelector("nav")).toBeEmptyDOMElement();
-    expect(screen.getAllByRole("link", { name: "CyberShield" })).toHaveLength(2);
+    // One responsive sidebar (tab bar on phones, rail on tablets): a single brand link
+    expect(screen.getAllByRole("link", { name: "CyberShield" })).toHaveLength(1);
     expect(screen.queryByRole("link", { name: "Sign in" })).toBeNull();
     expect(screen.queryByRole("link", { name: "My files" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
@@ -41,6 +41,8 @@ describe("SiteNav", () => {
     const f = mockFetch([{ path: "/auth/me", body: { email: "a@b.c" } }, { method: "POST", path: "/auth/logout" }]);
     render(<SiteNav />);
     for (const n of ["My files", "Trace", "Reports", "Profile", "Account"]) expect(await screen.findByRole("link", { name: n })).toBeInTheDocument();
+    // The sidebar footer shows who is signed in
+    expect(screen.getByText("a@b.c")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
     expect(f).toHaveBeenCalledWith("http://api.test/auth/logout", expect.objectContaining({ method: "POST" }));
     expect(nav.push).toHaveBeenCalledWith("/login");
@@ -67,12 +69,13 @@ describe("SiteNav", () => {
     mockFetch([{ path: "/auth/me", body: { email: "a@b.c", is_admin: true } }]);
     nav.pathname = "/admin/users";
     render(<SiteNav />);
-    const adminLink = await screen.findByRole("link", { name: "Admin" });
+    const adminLink = await screen.findByRole("link", { name: "Control center" });
     expect(adminLink).toHaveClass("active-link");
     expect(adminLink).not.toHaveAttribute("aria-current");
 
     const inactiveLink = screen.getByRole("link", { name: "Trace" });
     expect(inactiveLink).not.toHaveAttribute("aria-current");
+    expect(inactiveLink).not.toHaveClass("active-link");
   });
 
   it("sets aria-current='page' on exact match", async () => {
@@ -83,28 +86,21 @@ describe("SiteNav", () => {
     expect(activeLink).toHaveAttribute("aria-current", "page");
   });
 
-  it("marks active mobile navigation link including nested admin routes", async () => {
-    mockFetch([{ path: "/auth/me", body: { email: "a@b.c", is_admin: true } }]);
-    nav.pathname = "/admin/users";
-    const { container } = render(<SiteNav />);
-    await screen.findByRole("link", { name: "Admin" });
-    const toggleButton = screen.getByRole("button", { name: "Open navigation menu" });
-    await userEvent.click(toggleButton);
-    const mobileLinks = container.querySelectorAll(".mobile-nav-item");
-    const mobileAdmin = Array.from(mobileLinks).find((el) => el.textContent?.includes("Admin"));
-    expect(mobileAdmin).toHaveClass("active");
+  it("highlights the section for nested app routes, not only admin", async () => {
+    mockFetch([{ path: "/auth/me", body: { email: "a@b.c" } }]);
+    nav.pathname = "/reports/42";
+    render(<SiteNav />);
+    const reports = await screen.findByRole("link", { name: "Reports" });
+    expect(reports).toHaveClass("active-link");
+    expect(reports).not.toHaveAttribute("aria-current");
   });
 
-  it("updates data-nav-collapsed attribute even if localStorage throws", async () => {
-    mockFetch([{ path: "/auth/me", body: { email: "a@b.c" } }]);
-    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
-      throw new Error("storage blocked");
-    });
+  it("keeps the admin section out of the nav for non-admins", async () => {
+    mockFetch([{ path: "/auth/me", body: { email: "a@b.c", is_admin: false } }]);
     render(<SiteNav />);
-    const collapseButton = await screen.findByRole("button", { name: "Collapse navigation" });
-    await userEvent.click(collapseButton);
-    expect(document.documentElement.getAttribute("data-nav-collapsed")).toBe("true");
-    vi.restoreAllMocks();
+    await screen.findByRole("link", { name: "My files" });
+    expect(screen.queryByRole("link", { name: "Control center" })).toBeNull();
+    expect(screen.queryByRole("navigation", { name: "Admin" })).toBeNull();
   });
 });
 
@@ -146,35 +142,4 @@ describe("RecoveryCodes", () => {
   });
 });
 
-describe("ThemeToggle", () => {
-  it("renders and toggles between light and dark themes", async () => {
-    localStorage.clear();
-    document.documentElement.removeAttribute("data-theme");
-    render(<ThemeToggle />);
-    const btn = await screen.findByRole("button", { name: /Switch to (dark|light) theme/ });
-    expect(btn).toBeInTheDocument();
-
-    await userEvent.click(btn);
-    const theme1 = document.documentElement.getAttribute("data-theme");
-    expect(["light", "dark"]).toContain(theme1);
-    expect(localStorage.getItem("cst-theme")).toBe(theme1);
-
-    await userEvent.click(btn);
-    const theme2 = document.documentElement.getAttribute("data-theme");
-    expect(theme2).not.toBe(theme1);
-    expect(localStorage.getItem("cst-theme")).toBe(theme2);
-  });
-
-  it("respects stored theme and switches on first click after reload", async () => {
-    localStorage.setItem("cst-theme", "dark");
-    document.documentElement.setAttribute("data-theme", "dark");
-    render(<ThemeToggle />);
-    const btn = await screen.findByRole("button", { name: "Switch to light theme" });
-    expect(btn).toBeInTheDocument();
-
-    await userEvent.click(btn);
-    expect(document.documentElement.getAttribute("data-theme")).toBe("light");
-    expect(localStorage.getItem("cst-theme")).toBe("light");
-  });
-});
 

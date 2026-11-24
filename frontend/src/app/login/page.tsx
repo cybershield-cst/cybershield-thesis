@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { AuthShell } from "@/components/Brand";
 import Turnstile, { useTurnstile } from "@/components/Turnstile";
 import { post } from "@/lib/api";
 
@@ -54,75 +55,138 @@ export default function LoginPage() {
   function submitCode(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     run(async () => {
-      await post("/auth/mfa/verify", useRecovery
-        ? { mfa_token: mfaToken, recovery_code: recovery }
-        : { mfa_token: mfaToken, code });
+      await post(
+        "/auth/mfa/verify",
+        useRecovery ? { mfa_token: mfaToken, recovery_code: recovery } : { mfa_token: mfaToken, code }
+      );
       router.push("/dashboard");
     });
   }
 
   return (
-    <main className="auth-split">
-      <div className="auth-intro">
-        <span className="eyebrow">{mfaToken === null ? "Step 1 of 2" : "Step 2 of 2"}</span>
-        <h1>Sign in</h1>
-        <p className="muted">
-          {mfaToken === null
-            ? "Your password unlocks your encryption key for this session. It never leaves the server's memory."
-            : "Enter the code from your authenticator app. Lost your phone? Use one of the recovery codes you saved when you signed up."}
-        </p>
+    <AuthShell
+      artLabel="Welcome back"
+      artTitle="Your vault is waiting."
+      artText={
+        mfaToken === null
+          ? "Your password unlocks your encryption key for this session. It never leaves the server's memory."
+          : "Enter the code from your authenticator app. Lost your phone? Use one of the recovery codes you saved when you signed up."
+      }
+      artPoints={[
+        "Every file is encrypted with its own key",
+        "Two-factor sign-in from day one",
+        "Invisible forensic watermark on every delivery",
+      ]}
+    >
+      <div className="steps" aria-hidden="true">
+        <i className="on" />
+        <i className={mfaToken === null ? undefined : "on"} />
       </div>
-      <div className="auth-panel">
+
+      <div className="titles">
+        <span className="label eyebrow">{mfaToken === null ? "Step 1 of 2" : "Step 2 of 2"}</span>
+        <h1 className="h1">{mfaToken === null ? "Sign in" : "Enter your code"}</h1>
+        {mfaToken !== null && (
+          <p className="muted">
+            {useRecovery
+              ? "Enter one of the single-use recovery codes you saved at registration."
+              : "Open your authenticator app and enter the 6-digit code for CyberShield."}
+          </p>
+        )}
+      </div>
+
       {mfaToken === null ? (
         // Distinct keys: without them React reuses the email <input> as the code
         // <input>, carrying the typed email over into the code field
-        <form key="password" className="card stack" method="post" action="#" onSubmit={submitPassword}>
-          <label>Email<input name="email" type="email" required autoComplete="username" /></label>
-          <label>Password<input name="password" type="password" required autoComplete="current-password" /></label>
+        <form key="password" className="stack" method="post" action="#" onSubmit={submitPassword}>
+          <label className="field">
+            <span>Email</span>
+            <input className="input" name="email" type="email" required autoComplete="username" />
+          </label>
+          <label className="field">
+            <span>Password</span>
+            <input className="input" name="password" type="password" required autoComplete="current-password" />
+          </label>
+          <div className="row" style={{ justifyContent: "flex-end" }}>
+            <Link href="/reset-password" className="small">
+              Forgot password?
+            </Link>
+          </div>
           {error && <p className="error">{error}</p>}
           <Turnstile {...turnstile.widgetProps} />
-          <button disabled={busy || !turnstile.canSubmit}>{busy ? "Checking…" : turnstile.label("Continue")}</button>
-          <Link href="/reset-password" className="small-print" style={{ alignSelf: "flex-start" }}>Forgot password?</Link>
+          <button className="btn block" disabled={busy || !turnstile.canSubmit}>
+            {busy ? "Checking…" : turnstile.label("Continue")}
+          </button>
         </form>
       ) : (
-        <form key="code" className="card stack" method="post" action="#" onSubmit={submitCode}>
-          {/* For password managers: on a multi-step sign-in they autofill the saved
-              username into the first text box they find. Give them this one, so they
-              leave the code box alone. */}
+        <form key="code" className="stack" method="post" action="#" onSubmit={submitCode}>
+          {/* Hidden username input preserves browser password manager heuristics */}
           <input
-            className="visually-hidden" type="email" name="username" autoComplete="username"
-            value={email} readOnly tabIndex={-1} aria-hidden="true"
+            className="visually-hidden"
+            type="email"
+            name="username"
+            autoComplete="username"
+            value={email}
+            readOnly
+            tabIndex={-1}
+            aria-hidden="true"
           />
           {useRecovery ? (
-            <label key="recovery">
-              Recovery code
+            <label key="recovery" className="field">
+              <span>Recovery code</span>
               <input
-                name="recovery_code" className="code" required autoFocus autoComplete="off"
-                placeholder="XXXXX-XXXXX" maxLength={16} spellCheck={false}
-                value={recovery} onChange={(e) => setRecovery(e.target.value.toUpperCase())}
+                name="recovery_code"
+                className="input code"
+                required
+                autoFocus
+                autoComplete="off"
+                placeholder="XXXXX-XXXXX"
+                maxLength={16}
+                spellCheck={false}
+                value={recovery}
+                onChange={(e) => setRecovery(e.target.value.toUpperCase())}
               />
             </label>
           ) : (
-            <label key="totp">
-              6-digit code from your authenticator app
+            <label key="totp" className="field">
+              <span>6-digit code from your authenticator app</span>
               <input
-                name="code" className="code" required autoFocus inputMode="numeric"
-                pattern="\d{6}" maxLength={6} autoComplete="one-time-code"
-                // Digits only, whatever autofill tries to put here
-                value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                name="code"
+                className="input code"
+                required
+                autoFocus
+                inputMode="numeric"
+                pattern="\d{6}"
+                maxLength={6}
+                autoComplete="one-time-code"
+                value={code}
+                onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
               />
             </label>
           )}
           {error && <p className="error">{error}</p>}
-          <button disabled={busy}>{busy ? "Verifying…" : "Sign in"}</button>
-          <button type="button" className="link-button" onClick={() => { setUseRecovery(!useRecovery); setError(null); }}>
+          <button className="btn block" disabled={busy}>
+            {busy ? "Verifying…" : "Sign in"}
+          </button>
+          <button
+            type="button"
+            className="link-button"
+            onClick={() => {
+              setUseRecovery(!useRecovery);
+              setError(null);
+            }}
+          >
             {useRecovery ? "Use authenticator code instead" : "Lost your phone? Use a recovery code"}
           </button>
-          <button type="button" className="secondary" onClick={() => setMfaToken(null)}>Back</button>
+          <button type="button" className="btn secondary" onClick={() => setMfaToken(null)}>
+            Back
+          </button>
         </form>
       )}
-      <p className="muted">No account? <Link href="/register">Create one</Link></p>
-      </div>
-    </main>
+
+      <p className="small muted">
+        No account? <Link href="/register">Create one</Link>
+      </p>
+    </AuthShell>
   );
 }

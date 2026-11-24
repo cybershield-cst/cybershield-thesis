@@ -1,261 +1,123 @@
 import React, { useState } from "react";
 import { formatBytes, formatDate, type AdminUser } from "./types";
 
+type ToggleRole = (userId: string, targetAdmin: boolean) => void;
+type ToggleStatus = (userId: string, targetActive: boolean) => void;
+
 interface AdminUserTableProps {
   users: AdminUser[];
   currentUserId: string | null;
   actionLoadingId: string | null;
-  onToggleRole: (userId: string, targetAdmin: boolean) => void;
-  onToggleStatus: (userId: string, targetActive: boolean) => void;
+  onToggleRole: ToggleRole;
+  onToggleStatus: ToggleStatus;
 }
 
-interface ActionButtonProps {
+interface RowProps {
   user: AdminUser;
   isSelf: boolean;
   isBusy: boolean;
+  onToggleRole: ToggleRole;
+  onToggleStatus: ToggleStatus;
 }
 
-function RoleToggleButton({
-  user,
-  isSelf,
-  isBusy,
-  onToggleRole,
-}: ActionButtonProps & { onToggleRole: (userId: string, targetAdmin: boolean) => void }) {
+function UserActions({ user, isSelf, isBusy, onToggleRole, onToggleStatus }: RowProps) {
   const roleTitle = isSelf ? "Cannot demote your own account" : user.is_admin ? "Demote to standard user" : "Promote to administrator";
-
-  return (
-    <button
-      type="button"
-      disabled={isSelf || isBusy}
-      onClick={() => onToggleRole(user.user_id, !user.is_admin)}
-      title={roleTitle}
-      style={{
-        fontSize: "0.74rem",
-        padding: "3px 8px",
-        borderRadius: "4px",
-        border: "1px solid var(--border)",
-        background: "transparent",
-        color: "var(--fg)",
-        cursor: isSelf || isBusy ? "not-allowed" : "pointer",
-        opacity: isSelf ? 0.4 : 1,
-      }}
-    >
-      {user.is_admin ? "Demote" : "Promote"}
-    </button>
-  );
-}
-
-function StatusToggleButton({
-  user,
-  isSelf,
-  isBusy,
-  onToggleStatus,
-}: ActionButtonProps & { onToggleStatus: (userId: string, targetActive: boolean) => void }) {
   const statusTitle = isSelf ? "Cannot suspend your own account" : user.is_active ? "Suspend account" : "Reactivate account";
-
   return (
-    <button
-      type="button"
-      disabled={isSelf || isBusy}
-      onClick={() => onToggleStatus(user.user_id, !user.is_active)}
-      title={statusTitle}
-      style={{
-        fontSize: "0.74rem",
-        padding: "3px 8px",
-        borderRadius: "4px",
-        border: "1px solid var(--border)",
-        background: "transparent",
-        color: user.is_active ? "#f87171" : "#10b981",
-        cursor: isSelf || isBusy ? "not-allowed" : "pointer",
-        opacity: isSelf ? 0.4 : 1,
-      }}
-    >
-      {user.is_active ? "Suspend" : "Reactivate"}
-    </button>
-  );
-}
-
-function UserTableActions({
-  user,
-  isSelf,
-  isBusy,
-  onToggleRole,
-  onToggleStatus,
-}: {
-  user: AdminUser;
-  isSelf: boolean;
-  isBusy: boolean;
-  onToggleRole: (userId: string, targetAdmin: boolean) => void;
-  onToggleStatus: (userId: string, targetActive: boolean) => void;
-}) {
-  return (
-    <div style={{ display: "inline-flex", gap: "6px" }}>
-      <RoleToggleButton user={user} isSelf={isSelf} isBusy={isBusy} onToggleRole={onToggleRole} />
-      <StatusToggleButton user={user} isSelf={isSelf} isBusy={isBusy} onToggleStatus={onToggleStatus} />
+    <div className="row">
+      <button
+        type="button"
+        className="btn secondary small"
+        disabled={isSelf || isBusy}
+        onClick={() => onToggleRole(user.user_id, !user.is_admin)}
+        title={roleTitle}
+      >
+        {user.is_admin ? "Demote" : "Promote"}
+      </button>
+      <button
+        type="button"
+        className={`btn small ${user.is_active ? "danger" : "secondary"}`}
+        disabled={isSelf || isBusy}
+        onClick={() => onToggleStatus(user.user_id, !user.is_active)}
+        title={statusTitle}
+      >
+        {user.is_active ? "Suspend" : "Reactivate"}
+      </button>
     </div>
   );
 }
 
-function UserTableRow({
-  user,
-  isSelf,
-  isBusy,
-  onToggleRole,
-  onToggleStatus,
-}: {
-  user: AdminUser;
-  isSelf: boolean;
-  isBusy: boolean;
-  onToggleRole: (userId: string, targetAdmin: boolean) => void;
-  onToggleStatus: (userId: string, targetActive: boolean) => void;
-}) {
+function UserRow(props: RowProps) {
+  const { user, isSelf } = props;
   return (
-    <tr style={{ borderBottom: "1px solid var(--border)" }}>
-      <td style={{ padding: "10px" }}>
-        <div style={{ fontWeight: 500 }}>
+    <tr>
+      <td className="name">
+        <span>
           {user.email}
-          {isSelf && (
-            <span
-              style={{
-                marginLeft: "6px",
-                fontSize: "0.7rem",
-                color: "var(--dim)",
-                border: "1px solid var(--border)",
-                padding: "1px 5px",
-                borderRadius: "3px",
-              }}
-            >
-              You
-            </span>
-          )}
-        </div>
-        {user.display_name && (
-          <div style={{ fontSize: "0.75rem", color: "var(--dim)" }}>{user.display_name}</div>
-        )}
-      </td>
-      <td style={{ padding: "10px" }}>
-        {user.is_admin ? (
-          <span
-            style={{
-              padding: "2px 6px",
-              borderRadius: "4px",
-              fontSize: "0.72rem",
-              fontWeight: 500,
-              border: "1px solid var(--border)",
-              color: "var(--fg)",
-            }}
-          >
-            Admin
-          </span>
-        ) : (
-          <span style={{ color: "var(--dim)", fontSize: "0.8rem" }}>User</span>
-        )}
-      </td>
-      <td style={{ padding: "10px" }}>
-        <span
-          style={{
-            padding: "2px 6px",
-            borderRadius: "4px",
-            fontSize: "0.72rem",
-            border: user.is_active ? "1px solid rgba(16, 185, 129, 0.3)" : "1px solid rgba(239, 68, 68, 0.3)",
-            color: user.is_active ? "#10b981" : "#f87171",
-          }}
-        >
-          {user.is_active ? "Active" : "Suspended"}
+          {isSelf && <span className="badge info you-badge">You</span>}
         </span>
+        {user.display_name && <div className="small muted">{user.display_name}</div>}
       </td>
-      <td style={{ padding: "10px" }}>{user.files_count}</td>
-      <td style={{ padding: "10px" }}>{formatBytes(user.total_bytes)}</td>
-      <td style={{ padding: "10px" }}>{user.shares_count}</td>
-      <td style={{ padding: "10px", color: "var(--dim)" }}>{formatDate(user.created_at)}</td>
-      <td style={{ padding: "10px", textAlign: "right" }}>
-        <UserTableActions
-          user={user}
-          isSelf={isSelf}
-          isBusy={isBusy}
-          onToggleRole={onToggleRole}
-          onToggleStatus={onToggleStatus}
-        />
+      <td data-label="Role">{user.is_admin ? <b>Admin</b> : <span className="muted">User</span>}</td>
+      <td data-label="Status">
+        <span className={`badge ${user.is_active ? "ready" : "failed"}`}>{user.is_active ? "Active" : "Suspended"}</span>
+      </td>
+      <td data-label="Files" className="mono">{user.files_count}</td>
+      <td data-label="Storage" className="mono">{formatBytes(user.total_bytes)}</td>
+      <td data-label="Shares" className="mono">{user.shares_count}</td>
+      <td data-label="Created" className="mono">{formatDate(user.created_at)}</td>
+      <td className="num">
+        <UserActions {...props} />
       </td>
     </tr>
   );
 }
 
-export function AdminUserTable({
-  users,
-  currentUserId,
-  actionLoadingId,
-  onToggleRole,
-  onToggleStatus,
-}: AdminUserTableProps) {
+export function AdminUserTable({ users, currentUserId, actionLoadingId, onToggleRole, onToggleStatus }: AdminUserTableProps) {
   const [search, setSearch] = useState("");
 
-  const filteredUsers = users.filter((u) => {
-    const q = search.toLowerCase();
-    const matchEmail = u.email.toLowerCase().includes(q);
-    const matchName = Boolean(u.display_name && u.display_name.toLowerCase().includes(q));
-    return matchEmail || matchName;
-  });
+  const q = search.toLowerCase();
+  const filteredUsers = users.filter(
+    (u) => u.email.toLowerCase().includes(q) || Boolean(u.display_name?.toLowerCase().includes(q)),
+  );
 
   return (
-    <div className="panel" style={{ padding: "20px", margin: 0 }}>
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          flexWrap: "wrap",
-          gap: "12px",
-          marginBottom: "16px",
-        }}
-      >
-        <div>
-          <h3 style={{ margin: 0, fontSize: "1.15rem", fontWeight: 600 }}>User Directory</h3>
-          <p className="dim" style={{ margin: "2px 0 0", fontSize: "0.8rem" }}>
-            {users.length} registered accounts
-          </p>
+    <section className="card stack" aria-labelledby="users-title">
+      <div className="row" style={{ justifyContent: "space-between" }}>
+        <div className="stack-sm" style={{ gap: 2 }}>
+          <h2 className="h2" id="users-title">User directory</h2>
+          <span className="small muted">{users.length} registered accounts</span>
         </div>
         <input
-          type="text"
-          placeholder="Search email..."
+          className="input user-search"
+          type="search"
+          placeholder="Search email or name"
+          aria-label="Search users"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          style={{
-            padding: "6px 12px",
-            borderRadius: "5px",
-            border: "1px solid var(--border)",
-            background: "var(--bg)",
-            color: "inherit",
-            maxWidth: "260px",
-            fontSize: "0.85rem",
-          }}
         />
       </div>
 
-      <div style={{ overflowX: "auto" }}>
-        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.85rem" }}>
-          <thead>
-            <tr style={{ borderBottom: "1px solid var(--border)", textAlign: "left", color: "var(--dim)" }}>
-              <th style={{ padding: "8px 10px" }}>User</th>
-              <th style={{ padding: "8px 10px" }}>Role</th>
-              <th style={{ padding: "8px 10px" }}>Status</th>
-              <th style={{ padding: "8px 10px" }}>Files</th>
-              <th style={{ padding: "8px 10px" }}>Storage</th>
-              <th style={{ padding: "8px 10px" }}>Shares</th>
-              <th style={{ padding: "8px 10px" }}>Created</th>
-              <th style={{ padding: "8px 10px", textAlign: "right" }}>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {filteredUsers.length === 0 ? (
+      {filteredUsers.length === 0 ? (
+        <p className="muted">No users matching &quot;{search}&quot;</p>
+      ) : (
+        <div className="table-wrap">
+          <table className="table wide">
+            <thead>
               <tr>
-                <td colSpan={8} style={{ padding: "24px", textAlign: "center", color: "var(--dim)" }}>
-                  No users matching &quot;{search}&quot;
-                </td>
+                <th>User</th>
+                <th>Role</th>
+                <th>Status</th>
+                <th>Files</th>
+                <th>Storage</th>
+                <th>Shares</th>
+                <th>Created</th>
+                <th className="num">Actions</th>
               </tr>
-            ) : (
-              filteredUsers.map((u) => (
-                <UserTableRow
+            </thead>
+            <tbody>
+              {filteredUsers.map((u) => (
+                <UserRow
                   key={u.user_id}
                   user={u}
                   isSelf={u.user_id === currentUserId}
@@ -263,11 +125,11 @@ export function AdminUserTable({
                   onToggleRole={onToggleRole}
                   onToggleStatus={onToggleStatus}
                 />
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
-    </div>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
   );
 }

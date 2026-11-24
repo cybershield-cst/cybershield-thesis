@@ -116,63 +116,76 @@ export default function SharePanel({ target, onChanged, onError }: {
   }
 
   return (
-    <div className="stack" style={{ padding: "8px 0" }}>
+    <div className="share-panel">
       {gallery && (
-        <p className="muted" style={{ margin: 0, fontSize: 14 }}>
+        <p className="small muted">
           Shares every ready file in this folder and its subfolders as one gallery. Files added later aren&apos;t included.
         </p>
       )}
       {target.kind === "file" && target.isImage && !wmEnabled && (
-        <p className="muted" style={{ margin: 0, fontSize: 13, color: "var(--accent, #6366f1)" }}>
-          Notice: Watermarking is toggled off for this image. Recipients will download the original unmodified file.
-        </p>
+        <div className="callout">
+          <p className="small">
+            Notice: Watermarking is toggled off for this image. Recipients will download the original unmodified file.
+          </p>
+        </div>
       )}
-      <form className="row share-form" onSubmit={create}>
-        <input name="email" type="email" placeholder="client@example.com" required className="share-email-input" />
-        <label>{gallery ? "Downloads per file" : "Downloads"}<input name="max" type="number" min={1} max={100} defaultValue={3} style={{ width: 80 }} /></label>
-        <label>Expires (days)<input name="days" type="number" min={1} max={30} defaultValue={7} style={{ width: 80 }} /></label>
-        {canProof && (
-          <label>
-            Send as
-            <select className="select" value={mode} onChange={(e) => setMode(e.target.value as "proof" | "original")}>
-              <option value="proof">{gallery ? "Proofs (images only)" : "Proof"}</option>
-              <option value="original">{gallery ? "Full originals" : "Full original"}</option>
-            </select>
+      <form className="stack" onSubmit={create}>
+        <div className="share-form">
+          <label className="field">
+            <span>Recipient</span>
+            <input className="input" name="email" type="email" placeholder="client@example.com" required />
           </label>
-        )}
-        {canProof && mode === "proof" && (
-          <label>
-            Proof size
-            <select name="proof_px" defaultValue="1200" className="select">
-              <option value="800">800 px</option>
-              <option value="1200">1200 px</option>
-              <option value="1600">1600 px</option>
-              <option value="2500">2500 px</option>
-              <option value="5000">5000 px (Enterprise High-Res)</option>
-            </select>
+          <label className="field">
+            <span>{gallery ? "Downloads per file" : "Downloads"}</span>
+            <input className="input" name="max" type="number" min={1} max={100} defaultValue={3} />
           </label>
-        )}
-        <button disabled={busy} className="share-submit-btn">{busy ? "Creating…" : "Create link"}</button>
-        <label className="row share-notify-label">
+          <label className="field">
+            <span>Expires (days)</span>
+            <input className="input" name="days" type="number" min={1} max={30} defaultValue={7} />
+          </label>
+          {canProof && (
+            <label className="field">
+              <span>Send as</span>
+              <select className="input" value={mode} onChange={(e) => setMode(e.target.value as "proof" | "original")}>
+                <option value="proof">{gallery ? "Proofs (images only)" : "Proof"}</option>
+                <option value="original">{gallery ? "Full originals" : "Full original"}</option>
+              </select>
+            </label>
+          )}
+          {canProof && mode === "proof" && (
+            <label className="field">
+              <span>Proof size</span>
+              <select name="proof_px" defaultValue="1200" className="input">
+                <option value="800">800 px</option>
+                <option value="1200">1200 px</option>
+                <option value="1600">1600 px</option>
+                <option value="2500">2500 px</option>
+                <option value="5000">5000 px (Enterprise High-Res)</option>
+              </select>
+            </label>
+          )}
+          <button disabled={busy} className="btn share-submit-btn">{busy ? "Creating…" : "Create link"}</button>
+        </div>
+        <label className="share-notify-label">
           {/* key: re-mount with the right default once verification status is known */}
           <input key={String(canEmail)} name="notify" type="checkbox" defaultChecked={canEmail} disabled={!canEmail} />
           <span>Email the link to the recipient</span>
         </label>
       </form>
-      {!canEmail && <p className="muted small-print share-verify-hint" style={{ margin: 0 }}>{VERIFY_HINT}</p>}
-      {notice && <p className="error" style={{ margin: 0 }}>{notice}</p>}
+      {!canEmail && <p className="muted small share-verify-hint">{VERIFY_HINT}</p>}
+      {notice && <p className="error">{notice}</p>}
 
       {issued && (
         <div className="callout stack">
           <span className="note">
             {issued.emailed
-              ? <>Link emailed to <b>{issued.to}</b>. </>
-              : <>Link for <b>{issued.to}</b> <b>was not emailed</b>{issued.blocked ? <> ({issued.blocked.toLowerCase()})</> : null}; send it yourself. </>}
+              ? <>Link emailed to <b>{issued.to}</b>. </ >
+              : <>Link for <b>{issued.to}</b> <b>was not emailed</b>{issued.blocked ? <> ({issued.blocked.toLowerCase()})</> : null}; send it yourself. </ >}
             It isn&apos;t stored, so this is the only time it&apos;s shown. Lost it? Use <b>New link</b>.
           </span>
-          <code className="link">{issued.link}</code>
+          <code className="code-box">{issued.link}</code>
           <div className="row">
-            <button className="secondary small" onClick={() => navigator.clipboard.writeText(issued.link).then(() => setCopied(true))}>
+            <button type="button" className="btn secondary small" onClick={() => navigator.clipboard.writeText(issued.link).then(() => setCopied(true))}>
               {copied ? "Copied" : "Copy link"}
             </button>
           </div>
@@ -181,30 +194,30 @@ export default function SharePanel({ target, onChanged, onError }: {
 
       {shares.length > 0 && (
         <div className="table-wrap">
-          <table>
+          <table className="table">
             <thead>
               <tr><th>Recipient</th><th>Sends</th><th>Status</th><th>Downloads</th><th>Expires</th><th /></tr>
             </thead>
             <tbody>
               {shares.map((s) => (
                 <tr key={s.share_id}>
-                  <td>
+                  <td data-label="Recipient" className="span">
                     {s.recipient_email}
-                    {s.gallery && !gallery && <div className="muted" style={{ fontSize: 12 }}>via gallery “{s.title}”</div>}
+                    {s.gallery && !gallery && <div className="small muted">via gallery “{s.title}”</div>}
                   </td>
-                  <td>
+                  <td data-label="Sends">
                     <span className={`badge mode-${s.mode}`}>{s.mode === "proof" ? `proof ${s.proof_px}px` : "original"}</span>
-                    {s.gallery && <div className="muted" style={{ fontSize: 12 }}>{s.items} files</div>}
+                    {s.gallery && <div className="small muted">{s.items} files</div>}
                   </td>
-                  <td><span className={`badge ${s.status}`}>{s.status}</span></td>
-                  <td>{s.gallery ? `${s.downloads} total · ${s.max_downloads}/file` : `${s.downloads} / ${s.max_downloads}`}</td>
-                  <td>{fmtDate(s.expires_at)}</td>
-                  <td style={{ textAlign: "right" }}>
+                  <td data-label="Status"><span className={`badge ${s.status}`}>{s.status}</span></td>
+                  <td data-label="Downloads">{s.gallery ? `${s.downloads} total · ${s.max_downloads}/file` : `${s.downloads} / ${s.max_downloads}`}</td>
+                  <td data-label="Expires" className="mono">{fmtDate(s.expires_at)}</td>
+                  <td className="num">
                     {s.status === "ACTIVE" && (
-                      <div className="row" style={{ justifyContent: "flex-end" }}>
-                        {s.mode === "proof" && <button className="small" onClick={() => release(s)}>Release originals</button>}
-                        <button className="secondary small" onClick={() => rotate(s)}>New link</button>
-                        <button className="danger small" onClick={() => revoke(s.share_id)}>Revoke</button>
+                      <div className="row">
+                        {s.mode === "proof" && <button type="button" className="btn small" onClick={() => release(s)}>Release originals</button>}
+                        <button type="button" className="btn secondary small" onClick={() => rotate(s)}>New link</button>
+                        <button type="button" className="btn danger small" onClick={() => revoke(s.share_id)}>Revoke</button>
                       </div>
                     )}
                   </td>

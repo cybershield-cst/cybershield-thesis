@@ -55,7 +55,7 @@ export function cleanErrorMessage(rawError?: string): string {
     return "The uploaded image file is corrupted or invalid. Please check the file and try again.";
   }
   if (isUnsupportedImageError(rawError)) {
-    return "The uploaded file is not a supported image format. Please upload a JPEG, PNG, WebP, or TIFF image.";
+    return "The uploaded file is not a supported image format. Please upload a JPEG, PNG, WebP, TIFF, BMP, HEIC/HEIF, or MPO image.";
   }
   return rawError;
 }
@@ -124,4 +124,3 @@ export async function uploadAndTraceFile(
   }
   return res as Partial<Trace>;
 }
-

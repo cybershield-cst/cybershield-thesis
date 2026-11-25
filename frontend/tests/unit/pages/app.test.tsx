@@ -234,7 +234,7 @@ describe("AccountPage", () => {
     const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
     mockFetch([{ path: "/account", body: acct }, { path: "/account/export", body: { a: 1 } }]);
     render(<AccountPage />);
-    await userEvent.click(await screen.findByRole("button", { name: "Download my data" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Download your data" }));
     expect(await screen.findByText("Downloaded.")).toBeInTheDocument();
     expect(click).toHaveBeenCalled();
   });
@@ -242,7 +242,7 @@ describe("AccountPage", () => {
   it("redirects to login when export hits 401", async () => {
     mockFetch([{ path: "/account", body: acct }, { path: "/account/export", status: 401, body: { detail: "Session ended" } }]);
     render(<AccountPage />);
-    await userEvent.click(await screen.findByRole("button", { name: "Download my data" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Download your data" }));
     await waitFor(() => expect(nav.push).toHaveBeenCalledWith("/login"));
     expect(screen.queryByText("Downloaded.")).toBeNull();
   });
@@ -250,11 +250,11 @@ describe("AccountPage", () => {
   it("shows non-401 export errors in the export section", async () => {
     mockFetch([{ path: "/account", body: acct }, { path: "/account/export", status: 500, body: { detail: "export failed" } }]);
     render(<AccountPage />);
-    await userEvent.click(await screen.findByRole("button", { name: "Download my data" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Download your data" }));
     expect(await screen.findByText("export failed")).toBeInTheDocument();
     expect(screen.queryByText("Downloaded.")).toBeNull();
     expect(nav.push).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "Download my data" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Download your data" })).toBeEnabled();
   });
 
   it("deactivates and reactivates", async () => {
@@ -277,7 +277,7 @@ describe("AccountPage", () => {
   it("requires checkbox + DELETE before deleting, then leaves", async () => {
     const f = mockFetch([{ path: "/account", body: acct }, { method: "POST", path: "/account/delete" }]);
     render(<AccountPage />);
-    const btn = await screen.findByRole("button", { name: /Delete my account/ });
+    const btn = await screen.findByRole("button", { name: "Delete account" });
     expect(btn).toBeDisabled();
     await userEvent.click(screen.getByLabelText(/permanently erased/));
     await userEvent.type(screen.getByPlaceholderText("DELETE"), "delete");
@@ -300,7 +300,7 @@ describe("AccountPage", () => {
     await userEvent.type(screen.getByPlaceholderText("DELETE"), "DELETE");
     await userEvent.type(screen.getByLabelText("Password"), "pw");
     await userEvent.type(screen.getAllByLabelText("Authenticator code")[1], "654321");
-    await userEvent.click(screen.getByRole("button", { name: /Delete my account/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Delete account" }));
     expect(await screen.findByText("Wrong code")).toBeInTheDocument();
     expect(nav.push).not.toHaveBeenCalled();
   });

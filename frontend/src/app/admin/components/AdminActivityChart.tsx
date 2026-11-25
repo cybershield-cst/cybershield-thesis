@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   ResponsiveContainer,
   AreaChart,
@@ -10,114 +10,108 @@ import {
 } from "recharts";
 import { formatBytes, type TimelinePoint } from "./types";
 
-interface AdminActivityChartProps {
-  timeline?: TimelinePoint[];
+type Metric = "megabytes" | "files" | "shares";
+
+const METRICS: Array<{ id: Metric; label: string }> = [
+  { id: "megabytes", label: "Storage (MB)" },
+  { id: "files", label: "Packages" },
+  { id: "shares", label: "Shares" },
+];
+
+// Colours come from CSS (.chart in globals.css): the series uses currentColor
+// (= --color-primary); grid and axis text are styled by class. var() inside SVG
+// presentation attributes is not reliably supported, so tokens stay in CSS.
+const SERIES = "currentColor";
+
+/** True when the OS asks for reduced motion; the chart then skips its draw-in animation. */
+function usePrefersReducedMotion(): boolean {
+  const [reduced, setReduced] = useState(false);
+  useEffect(() => {
+    const mq = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    if (!mq) return;
+    setReduced(mq.matches);
+    const onChange = (e: MediaQueryListEvent) => setReduced(e.matches);
+    mq.addEventListener?.("change", onChange);
+    return () => mq.removeEventListener?.("change", onChange);
+  }, []);
+  return reduced;
 }
 
-function CustomTooltip({ active, payload, label }: any) {
-  const hasData = Boolean(active && payload && payload.length);
-  if (!hasData) return null;
-  const data = payload[0].payload;
+function ChartTooltip({ active, payload, label }: any) {
+  if (!active || !payload?.length) return null;
+  const data = payload[0].payload as TimelinePoint;
   return (
-    <div
-      style={{
-        background: "var(--surface)",
-        border: "1px solid var(--border)",
-        padding: "8px 12px",
-        borderRadius: "6px",
-        fontSize: "0.8rem",
-        color: "var(--fg)",
-      }}
-    >
-      <div style={{ fontWeight: 600, marginBottom: "4px", color: "var(--dim)" }}>{label} ({data.date})</div>
-      <div>Storage: <strong>{formatBytes(data.bytes)}</strong></div>
-      <div>Packages: <strong>{data.files}</strong></div>
-      <div>Shares: <strong>{data.shares}</strong></div>
+    <div className="chart-tooltip">
+      <div className="label">{label} · {data.date}</div>
+      <div>Storage <b>{formatBytes(data.bytes)}</b></div>
+      <div>Packages <b>{data.files}</b></div>
+      <div>Shares <b>{data.shares}</b></div>
     </div>
   );
 }
 
-export function AdminActivityChart({ timeline }: AdminActivityChartProps) {
-  const [activeMetric, setActiveMetric] = useState<"bytes" | "files" | "shares">("bytes");
+export function AdminActivityChart({ timeline }: { timeline?: TimelinePoint[] }) {
+  const [metric, setMetric] = useState<Metric>("megabytes");
+  const reducedMotion = usePrefersReducedMotion();
 
   const chartData = (timeline ?? []).map((pt) => ({
     ...pt,
     megabytes: Math.round((pt.bytes / (1024 * 1024)) * 100) / 100,
   }));
-
-  const metricButtons: Array<{ id: "bytes" | "files" | "shares"; label: string }> = [
-    { id: "bytes", label: "Storage (MB)" },
-    { id: "files", label: "Packages" },
-    { id: "shares", label: "Shares" },
-  ];
+  const current = METRICS.find((m) => m.id === metric)!;
 
   return (
-    <div className="panel" style={{ padding: "20px", margin: "0 0 20px 0" }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px", marginBottom: "16px" }}>
-        <div>
-          <h3 style={{ margin: 0, fontSize: "1.1rem", fontWeight: 600 }}>Activity Timeline</h3>
-          <p className="dim" style={{ margin: "2px 0 0", fontSize: "0.8rem" }}>
-            7-day trend
-          </p>
+    <section className="card stack" aria-labelledby="activity-title">
+      <div className="row" style={{ justifyContent: "space-between" }}>
+        <div className="stack-sm" style={{ gap: 2 }}>
+          <h2 className="h2" id="activity-title">Activity</h2>
+          <span className="small muted">Last 7 days</span>
         </div>
-
-        <div style={{ display: "flex", gap: "4px", background: "var(--surface)", padding: "3px", borderRadius: "6px", border: "1px solid var(--border)" }}>
-          {metricButtons.map((btn) => {
-            const isSelected = activeMetric === btn.id;
-            return (
-              <button
-                key={btn.id}
-                type="button"
-                onClick={() => setActiveMetric(btn.id)}
-                style={{
-                  fontSize: "0.75rem",
-                  padding: "4px 10px",
-                  borderRadius: "4px",
-                  border: isSelected ? "1px solid var(--border)" : "none",
-                  background: isSelected ? "var(--bg)" : "transparent",
-                  color: isSelected ? "var(--fg)" : "var(--dim)",
-                  cursor: "pointer",
-                }}
-              >
-                {btn.label}
-              </button>
-            );
-          })}
+        <div className="segmented" role="radiogroup" aria-label="Chart metric">
+          {METRICS.map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              role="radio"
+              aria-checked={metric === m.id}
+              className={metric === m.id ? "on" : ""}
+              onClick={() => setMetric(m.id)}
+            >
+              {m.label}
+            </button>
+          ))}
         </div>
       </div>
 
       {chartData.length === 0 ? (
-        <div style={{ padding: "40px", textAlign: "center", color: "var(--dim)" }}>
-          No activity history available for the last 7 days.
-        </div>
+        <p className="muted chart-empty">No activity history available for the last 7 days.</p>
       ) : (
-        <div style={{ width: "100%", height: 220 }}>
+        <div className="chart" role="img" aria-label={`${current.label} over the last 7 days`}>
           <ResponsiveContainer width="100%" height="100%">
-            <AreaChart data={chartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+            <AreaChart data={chartData} margin={{ top: 10, right: 8, left: -20, bottom: 0 }}>
               <defs>
-                <linearGradient id="skeletonFill" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor="#94a3b8" stopOpacity={0.18} />
-                  <stop offset="95%" stopColor="#94a3b8" stopOpacity={0.0} />
+                <linearGradient id="activityFill" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="5%" stopColor={SERIES} stopOpacity={0.14} />
+                  <stop offset="95%" stopColor={SERIES} stopOpacity={0} />
                 </linearGradient>
               </defs>
-              <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" />
-              <XAxis dataKey="label" stroke="var(--dim)" fontSize={11} tickLine={false} />
-              <YAxis stroke="var(--dim)" fontSize={11} tickLine={false} />
-              <Tooltip content={<CustomTooltip />} />
-              {activeMetric === "bytes" && (
-                <Area type="monotone" dataKey="megabytes" stroke="#cbd5e1" strokeWidth={1.5} fillOpacity={1} fill="url(#skeletonFill)" name="Storage (MB)" />
-              )}
-              {activeMetric === "files" && (
-                <Area type="monotone" dataKey="files" stroke="#cbd5e1" strokeWidth={1.5} fillOpacity={1} fill="url(#skeletonFill)" name="Packages" />
-              )}
-              {activeMetric === "shares" && (
-                <Area type="monotone" dataKey="shares" stroke="#cbd5e1" strokeWidth={1.5} fillOpacity={1} fill="url(#skeletonFill)" name="Shares" />
-              )}
+              <CartesianGrid vertical={false} />
+              <XAxis dataKey="label" fontSize={11} tickLine={false} axisLine={false} />
+              <YAxis fontSize={11} tickLine={false} axisLine={false} />
+              <Tooltip content={<ChartTooltip />} cursor={{ className: "chart-cursor" }} />
+              <Area
+                type="monotone"
+                dataKey={metric}
+                name={current.label}
+                stroke={SERIES}
+                strokeWidth={2}
+                fill="url(#activityFill)"
+                isAnimationActive={!reducedMotion}
+              />
             </AreaChart>
           </ResponsiveContainer>
         </div>
       )}
-    </div>
+    </section>
   );
 }
-

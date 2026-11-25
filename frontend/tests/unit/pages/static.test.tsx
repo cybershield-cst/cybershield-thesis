@@ -5,9 +5,9 @@ import Home from "@/app/page";
 import TermsPage from "@/app/terms/page";
 
 describe.each([
-  ["Home", Home, "The encrypted transfer vault. Store securely. Share safely. Trace leaks."],
+  ["Home", Home, "Every copy carries a name."],
   ["Terms", TermsPage, "Terms of Service"],
-  ["Not found", NotFound, "Page not found"],
+  ["Not found", NotFound, "No trace."],
 ])("%s page", (_, Page, heading) => {
   it("renders its heading", () => {
     render(<Page />);
@@ -16,7 +16,7 @@ describe.each([
 
   it("has only internal links that point to real routes or anchors", () => {
     const routes = ["/", "/login", "/register",
-      "/dashboard", "/trace", "/reports", "/settings", "/account", "/reset-password", "/share"];
+      "/dashboard", "/trace", "/reports", "/settings", "/account", "/reset-password", "/share", "/terms"];
     render(<Page />);
     for (const a of screen.queryAllByRole("link")) {
       const href = a.getAttribute("href") ?? "";

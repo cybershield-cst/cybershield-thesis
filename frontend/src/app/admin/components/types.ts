@@ -43,6 +43,7 @@ export interface AdminUser {
   display_name: string | null;
   is_admin: boolean;
   is_active: boolean;
+  suspended_by_admin?: boolean;
   created_at: string | null;
   files_count: number;
   total_bytes: number;
@@ -68,6 +69,11 @@ export interface SystemHealth {
   timestamp: string;
 }
 
+/** Counts with the viewer's digit grouping (5180 → "5,180" in en). */
+export function formatCount(n: number = 0): string {
+  return n.toLocaleString();
+}
+
 export function formatBytes(bytes: number = 0): string {
   if (bytes === 0) return "0 B";
   const k = 1024;
@@ -84,4 +90,3 @@ export function formatDate(isoString: string | null): string {
     day: "numeric",
   });
 }
-

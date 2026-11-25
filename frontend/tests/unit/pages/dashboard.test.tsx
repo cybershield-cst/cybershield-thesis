@@ -55,7 +55,8 @@ describe("DashboardPage", () => {
     // Encryption is server-side: the hint must not claim client-side / zero-knowledge encryption
     const hint = screen.getByText(/Every file is encrypted on our servers with its own key\./);
     expect(hint.textContent).not.toMatch(/before it|zero-knowledge|in your browser/i);
-    expect(screen.getByText("me@x.com")).toBeInTheDocument();
+    // Who is signed in is shown by the sidebar (see SiteNav tests), not the page header
+    expect(screen.getByRole("heading", { level: 1, name: "My files" })).toBeInTheDocument();
     fireEvent.dragOver(screen.getByRole("main"));
     expect(screen.getByText("Drop to upload")).toBeInTheDocument();
     fireEvent.dragLeave(screen.getByRole("main"));
@@ -183,6 +184,19 @@ describe("DashboardPage", () => {
     expect(within(row("a.jpg")).getByRole("button", { name: "Create link" })).toBeInTheDocument();
     await userEvent.click(within(row("a.jpg")).getByRole("button", { name: "Close" }));
     expect(within(row("a.jpg")).queryByRole("button", { name: "Create link" })).toBeNull();
+  });
+
+  it("toggles forensic watermark from inside the share panel", async () => {
+    const f = setup([file("a", { watermark_enabled: true })]);
+    render(<DashboardPage />);
+    const r = await screen.findByText("a.jpg").then(() => row("a.jpg"));
+    expect(within(r).queryByRole("button", { name: /WM:/ })).toBeNull();
+    await userEvent.click(within(r).getByRole("button", { name: "Share" }));
+    expect(within(r).getByRole("heading", { name: "Share “a.jpg”" })).toBeInTheDocument();
+    const toggle = within(r).getByRole("switch", { name: "Forensic watermark" });
+    expect(toggle).toHaveAttribute("aria-checked", "true");
+    await userEvent.click(toggle);
+    expect(patches(f)).toContainEqual(["/transfers/a", { watermark_enabled: false }]);
   });
 
   it("confirms rights for a non-shareable file", async () => {

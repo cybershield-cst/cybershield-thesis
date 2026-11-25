@@ -26,19 +26,24 @@ export default function RecoveryCodes({ codes, recoveryKey, email }: { codes: st
   return (
     <div className="stack" style={{ width: "100%" }}>
       {recoveryKey && (
-        <div className="stack" style={{ gap: 6 }}>
-          <span className="eyebrow" style={{ margin: 0 }}>Recovery key: for a forgotten password</span>
-          <code className="recovery-key">{recoveryKey}</code>
+        <div className="field">
+          <span>Recovery key: for a forgotten password</span>
+          <code className="code-box">{recoveryKey}</code>
         </div>
       )}
-      <span className="eyebrow" style={{ margin: 0 }}>Recovery codes: for a lost phone</span>
-      <ol className="recovery-codes">
-        {codes.map((c) => <li key={c}><code>{c}</code></li>)}
-      </ol>
+      <div className="field">
+        <span>Recovery codes: for a lost phone</span>
+        <ol className="recovery-codes">
+          {codes.map((c) => <li key={c}><code>{c}</code></li>)}
+        </ol>
+      </div>
       <div className="row">
-        <button type="button" className="secondary" onClick={copy}>{copied ? "Copied" : "Copy"}</button>
-        <button type="button" className="secondary"
-          onClick={() => saveBlob(new Blob([text], { type: "text/plain" }), "cybershield-recovery.txt")}>
+        <button type="button" className="btn secondary small" onClick={copy}>{copied ? "Copied" : "Copy"}</button>
+        <button
+          type="button"
+          className="btn secondary small"
+          onClick={() => saveBlob(new Blob([text], { type: "text/plain" }), "cybershield-recovery.txt")}
+        >
           Download .txt
         </button>
       </div>

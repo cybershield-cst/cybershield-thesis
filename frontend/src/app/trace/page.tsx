@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
+import { PageHead } from "@/components/Brand";
 import TracePanel from "@/components/TracePanel";
 import { TraceSkeleton } from "@/components/skeleton/Skeleton";
 import { DEFAULT_PRIVACY, type ReportPrivacy } from "@/components/TraceReport";
@@ -36,21 +37,32 @@ export default function TracePage() {
       .catch(guard);
   }, [guard]);
 
-  if (!ready) return error ? <main className="wide"><p className="muted">{error}</p></main> : <TraceSkeleton />;
+  if (!ready) {
+    return error ? (
+      <main className="main">
+        <div className="main-inner">
+          <p className="error">{error}</p>
+        </div>
+      </main>
+    ) : (
+      <TraceSkeleton />
+    );
+  }
 
   return (
-    <main className="wide">
-      <span className="eyebrow">Leak tracing</span>
-      <h1>Trace a leaked image</h1>
-      <p className="muted lead-narrow">
-        Every copy you share carries an invisible mark unique to its recipient. Upload a copy you found online
-        and we&apos;ll tell you whose it was, even if it was re-saved, compressed, resized, cropped, rotated or screenshotted.
-      </p>
-      {error && <p className="error">{error}</p>}
-      <TracePanel onError={guard} privacy={privacy} />
-      <p className="muted" style={{ fontSize: 13 }}>
-        The image is held in temporary storage only during analysis, then deleted. Altered copies are matched against your originals, which can take up to a minute. Very small crops or heavy edits may not be traceable.
-      </p>
+    <main className="main">
+      <div className="main-inner">
+        <PageHead
+          eyebrow="Leak tracing"
+          title="Trace a leaked image"
+          lead="Every copy you share carries an invisible mark unique to its recipient. Upload a copy you found online and we'll tell you whose it was, even if it was re-saved, compressed, resized, cropped, rotated or screenshotted."
+        />
+        {error && <p className="error">{error}</p>}
+        <TracePanel onError={guard} privacy={privacy} />
+        <p className="small muted">
+          The image is held in temporary storage only during analysis, then deleted. Altered copies are matched against your originals, which can take up to a minute. Very small crops or heavy edits may not be traceable.
+        </p>
+      </div>
     </main>
   );
 }

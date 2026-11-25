@@ -17,7 +17,7 @@ async function errorMessage(res: Response): Promise<string> {
   }
 
   if (res.status === 504) {
-    return "The AI request timed out. Please try again or switch to the auto-routed free model.";
+    return "The request timed out. Please try again shortly.";
   }
 
   if (res.status === 502 || res.status === 503) {

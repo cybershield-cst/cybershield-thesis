@@ -72,15 +72,12 @@ function appendScriptTag(): HTMLScriptElement {
 function loadTurnstileScript(): Promise<void> {
   if (window.turnstile) return Promise.resolve();
   scriptPromise ??= new Promise<void>((resolve, reject) => {
-    // Reuse a tag that is still loading (e.g. added by another copy of this module during
-    // hot reload) so api.js never runs twice. Failed tags are always removed below.
     const script = document.querySelector<HTMLScriptElement>(`script[src^="${SCRIPT_BASE}"]`) ?? appendScriptTag();
     const fail = (reason: string) => {
       script.remove();
       scriptPromise = null;
       reject(new Error(reason));
     };
-    // A blocker can swap api.js for a stub that loads fine but defines nothing
     script.addEventListener("load", () =>
       window.turnstile ? resolve() : fail("Turnstile script loaded but defined no API")
     );
@@ -152,10 +149,8 @@ export default function Turnstile({
   }, [resetKey]);
 
   useEffect(() => {
-    // If running in jsdom or SSR without DOM, skip gracefully
     if (typeof window === "undefined" || !containerRef.current) return;
 
-    // In unit test / mock environments without external script loading, mock token
     if (process.env.NODE_ENV === "test") {
       cbRef.current.onVerify(TEST_TOKEN);
       return;
@@ -165,7 +160,6 @@ export default function Turnstile({
     let isMounted = true;
     setProblem(null);
 
-    // Callbacks are dropped once this widget instance is torn down
     const whileMounted = <A extends unknown[]>(fn: (...args: A) => void) => (...args: A) => {
       if (isMounted) fn(...args);
     };
@@ -189,7 +183,7 @@ export default function Turnstile({
           }),
           "error-callback": () => report("challenge"),
           "expired-callback": whileMounted(() => cbRef.current.onExpire?.()),
-          theme: "auto",
+          theme: "light",
           size: "flexible",
         });
         cbRef.current.onLoad?.();
@@ -212,7 +206,6 @@ export default function Turnstile({
       }
     );
 
-    // One cleanup for every path, so a widget rendered after a late script load is removed too
     return () => {
       isMounted = false;
       clearTimeout(slowTimer);
@@ -232,7 +225,7 @@ export default function Turnstile({
       <div
         ref={containerRef}
         className={className}
-        style={{ minHeight: "44px", width: "100%", margin: "8px 0" }}
+        style={{ minHeight: "44px", width: "100%" }}
       />
       {problem && (
         <p className="error" role="alert">
@@ -263,7 +256,6 @@ export function useTurnstile(action: string) {
         setToken(t);
       },
       onExpire: () => setToken(null),
-      // A late script rendered the widget after all: wait for its token again
       onLoad: () => setFailed(false),
       onError: () => {
         setToken(null);
@@ -282,12 +274,8 @@ export function useTurnstile(action: string) {
     }
   }
 
-  // Wait for a token, unless the widget failed: then the request goes without one and the
-  // backend decides (it skips the check in local dev, otherwise it answers with a clear error)
   const canSubmit = token !== null || failed;
-  // Button text while the bot check is still running, so a disabled button doesn't look broken
   const label = (ready: string) => (canSubmit ? ready : "Verifying…");
 
   return { canSubmit, label, widgetProps, withToken };
 }
-

@@ -2,8 +2,134 @@
 
 import Link from "next/link";
 import { useState } from "react";
+import { AuthShell } from "@/components/Brand";
 import Turnstile, { useTurnstile } from "@/components/Turnstile";
 import { post } from "@/lib/api";
+
+function ResetSuccessView() {
+  return (
+    <div className="stack">
+      <div className="callout success">
+        <p>Your password has been changed. Your recovery key still works for next time.</p>
+      </div>
+      <Link href="/login" className="btn block">Sign in →</Link>
+    </div>
+  );
+}
+
+function SecondFactorField({
+  useRecoveryCode,
+  code,
+  onCodeChange,
+}: {
+  useRecoveryCode: boolean;
+  code: string;
+  onCodeChange: (next: string) => void;
+}) {
+  if (useRecoveryCode) {
+    return (
+      <label key="recovery" className="field">
+        <span>Recovery code</span>
+        <input
+          name="recovery_code"
+          className="input code"
+          required
+          autoComplete="off"
+          spellCheck={false}
+          placeholder="XXXXX-XXXXX"
+          maxLength={16}
+          onChange={(e) => {
+            e.target.value = e.target.value.toUpperCase();
+          }}
+        />
+      </label>
+    );
+  }
+  return (
+    <label key="totp" className="field">
+      <span>6-digit code from your authenticator app</span>
+      <input
+        name="code"
+        className="input code"
+        required
+        inputMode="numeric"
+        pattern="\d{6}"
+        maxLength={6}
+        autoComplete="one-time-code"
+        value={code}
+        onChange={(e) => onCodeChange(e.target.value.replace(/\D/g, "").slice(0, 6))}
+      />
+    </label>
+  );
+}
+
+function ResetPasswordForm({
+  useRecoveryCode,
+  code,
+  error,
+  busy,
+  turnstile,
+  onCodeChange,
+  onToggleRecoveryCode,
+  onSubmit,
+}: {
+  useRecoveryCode: boolean;
+  code: string;
+  error: string | null;
+  busy: boolean;
+  turnstile: ReturnType<typeof useTurnstile>;
+  onCodeChange: (next: string) => void;
+  onToggleRecoveryCode: () => void;
+  onSubmit: (e: React.FormEvent<HTMLFormElement>) => void;
+}) {
+  return (
+    <form className="stack" method="post" action="#" onSubmit={onSubmit}>
+      <div className="callout alert">
+        <p className="small">
+          Without your recovery key, a forgotten password cannot be reset.
+        </p>
+      </div>
+      <label className="field">
+        <span>Email</span>
+        <input className="input" name="email" type="email" required autoComplete="username" />
+      </label>
+      <label className="field">
+        <span>Recovery key</span>
+        <input
+          name="recovery_key"
+          className="input mono-in"
+          required
+          autoComplete="off"
+          spellCheck={false}
+          placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX"
+          maxLength={64}
+          onChange={(e) => {
+            e.target.value = e.target.value.toUpperCase();
+          }}
+        />
+      </label>
+      <SecondFactorField useRecoveryCode={useRecoveryCode} code={code} onCodeChange={onCodeChange} />
+      <button type="button" className="link-button" onClick={onToggleRecoveryCode}>
+        {useRecoveryCode ? "Use authenticator code instead" : "Lost your phone too? Use a recovery code"}
+      </button>
+      <div className="grid-2">
+        <label className="field">
+          <span>New password (12+ characters)</span>
+          <input className="input" name="new_password" type="password" required minLength={12} autoComplete="new-password" />
+        </label>
+        <label className="field">
+          <span>Confirm new password</span>
+          <input className="input" name="confirm" type="password" required minLength={12} autoComplete="new-password" />
+        </label>
+      </div>
+      {error && <p className="error">{error}</p>}
+      <Turnstile {...turnstile.widgetProps} />
+      <button className="btn block" disabled={busy || !turnstile.canSubmit}>
+        {busy ? "Resetting…" : turnstile.label("Reset password")}
+      </button>
+    </form>
+  );
+}
 
 /** Forgotten password: the recovery key saved at sign-up re-secures the account's
  *  encryption key under a new password, so no files are lost. */
@@ -22,6 +148,7 @@ export default function ResetPasswordPage() {
     setBusy(true);
     setError(null);
     try {
+      const proofField = useRecoveryCode ? { recovery_code: f.get("recovery_code") } : { code };
       await turnstile.withToken((options) =>
         post(
           "/auth/password-reset",
@@ -29,7 +156,7 @@ export default function ResetPasswordPage() {
             email: f.get("email"),
             recovery_key: f.get("recovery_key"),
             new_password: f.get("new_password"),
-            ...(useRecoveryCode ? { recovery_code: f.get("recovery_code") } : { code }),
+            ...proofField,
           },
           options
         )
@@ -43,62 +170,42 @@ export default function ResetPasswordPage() {
   }
 
   return (
-    <main className="auth-split">
-      <div className="auth-intro">
-        <span className="eyebrow">Account recovery</span>
-        <h1>Reset your password</h1>
-        <p className="muted">
-          Use the recovery key you saved when you created your account. Your files stay readable: your encryption key
-          is re-secured with the new password.
-        </p>
-        <ul className="auth-points">
-          <li>You also need your authenticator, or one of your recovery codes</li>
-          <li>All devices are signed out afterwards</li>
-          <li>Without the recovery key, a forgotten password can&apos;t be reset. Your files are encrypted with it.</li>
-        </ul>
+    <AuthShell
+      artLabel="Account recovery"
+      artTitle="Locked out? Not lost."
+      artText="Your files are encrypted with a key derived from your credentials and recovery key, so that's what gets you back in."
+      artPoints={[
+        "You also need your authenticator, or one of your recovery codes",
+        "All devices are signed out afterwards",
+        "Without the recovery key, a forgotten password can't be reset",
+      ]}
+    >
+      <div className="titles">
+        <span className="label eyebrow">Account recovery</span>
+        <h1 className="h1">Reset your password</h1>
       </div>
-      <div className="auth-panel">
-        {done ? (
-          <div className="card stack">
-            <p className="note" style={{ margin: 0 }}>Your password has been changed. Your recovery key still works for next time.</p>
-            <Link href="/login" className="button" style={{ alignSelf: "flex-start" }}>Sign in →</Link>
-          </div>
-        ) : (
-          <form className="card stack" method="post" action="#" onSubmit={submit}>
-            <label>Email<input name="email" type="email" required autoComplete="username" /></label>
-            <label>
-              Recovery key
-              <input name="recovery_key" className="code" required autoComplete="off" spellCheck={false}
-                placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX" maxLength={64}
-                onChange={(e) => { e.target.value = e.target.value.toUpperCase(); }} />
-            </label>
-            {useRecoveryCode ? (
-              <label key="recovery">
-                Recovery code
-                <input name="recovery_code" className="code" required autoComplete="off" spellCheck={false}
-                  placeholder="XXXXX-XXXXX" maxLength={16}
-                  onChange={(e) => { e.target.value = e.target.value.toUpperCase(); }} />
-              </label>
-            ) : (
-              <label key="totp">
-                6-digit code from your authenticator app
-                <input name="code" className="code" required inputMode="numeric" pattern="\d{6}" maxLength={6}
-                  autoComplete="one-time-code" value={code}
-                  onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} />
-              </label>
-            )}
-            <button type="button" className="link-button" onClick={() => { setUseRecoveryCode(!useRecoveryCode); setError(null); }}>
-              {useRecoveryCode ? "Use authenticator code instead" : "Lost your phone too? Use a recovery code"}
-            </button>
-            <label>New password (12+ characters)<input name="new_password" type="password" required minLength={12} autoComplete="new-password" /></label>
-            <label>Confirm new password<input name="confirm" type="password" required minLength={12} autoComplete="new-password" /></label>
-            {error && <p className="error">{error}</p>}
-            <Turnstile {...turnstile.widgetProps} />
-            <button disabled={busy || !turnstile.canSubmit}>{busy ? "Resetting…" : turnstile.label("Reset password")}</button>
-          </form>
-        )}
-        <p className="muted">Remembered it? <Link href="/login">Sign in</Link></p>
-      </div>
-    </main>
+
+      {done ? (
+        <ResetSuccessView />
+      ) : (
+        <ResetPasswordForm
+          useRecoveryCode={useRecoveryCode}
+          code={code}
+          error={error}
+          busy={busy}
+          turnstile={turnstile}
+          onCodeChange={setCode}
+          onToggleRecoveryCode={() => {
+            setUseRecoveryCode(!useRecoveryCode);
+            setError(null);
+          }}
+          onSubmit={submit}
+        />
+      )}
+
+      <p className="small muted">
+        Remembered it? <Link href="/login">Sign in</Link>
+      </p>
+    </AuthShell>
   );
 }

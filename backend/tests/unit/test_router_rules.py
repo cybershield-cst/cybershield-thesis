@@ -330,13 +330,19 @@ def test_email_template_uses_app_design_and_escapes_text():
     page = tpl.render(tpl.Email(
         preheader="pre <x>", eyebrow="Secure share", heading="<b>ana</b> sent you a.jpg",
         paragraphs=["p & q"], code="123456", button=("Open", 'https://x/s#t"><script>'),
-        details=[("From", "<ana>")], note="watermarked"), "https://app.example/")
+        details=[("From", "<ana>")], note="watermarked"))
     assert page.startswith("<!doctype html>")
-    assert tpl.BLUE == "#0000ff" and tpl.BLUE in page and tpl.BORDER in page  # app accent + hairlines
-    assert 'src="https://app.example/email/logo.png"' in page  # shield mark as a hosted PNG
-    assert "123456" in page and "Open" in page and "watermarked" in page
-    assert "<script>" not in page and "<b>ana</b>" not in page and "<ana>" not in page
-    assert "&lt;b&gt;ana&lt;/b&gt;" in page and "p &amp; q" in page
+    assert tpl.BLUE == "#0000ff"
+    assert tpl.BLUE in page
+    assert tpl.BORDER in page  # app accent + hairlines
+    assert f'src="cid:{tpl.LOGO_CID}"' in page  # shield mark via inline CID attachment
+    assert tpl.FONTS_URL in page
+    assert "12px/1.4" in page
+    assert "11px/1.4" not in page
+    for expected in ("123456", "Open", "watermarked", "&lt;b&gt;ana&lt;/b&gt;", "p &amp; q"):
+        assert expected in page
+    for forbidden in ("<script>", "<b>ana</b>", "<ana>"):
+        assert forbidden not in page
 
 
 def test_code_email_uses_template(monkeypatch):
@@ -347,14 +353,17 @@ def test_code_email_uses_template(monkeypatch):
     assert sent["subject"] == "654321 is your CyberShield verification code"
     assert "654321" in sent["html"] and "Verification code" in sent["html"]
 
-def test_email_logo_only_for_https_origins():
+
+def test_send_email_includes_inline_logo_attachment(monkeypatch):
     from app.modules.sharing import email_templates as tpl
 
-    email = tpl.Email(preheader="p", eyebrow="e", heading="h")
-    assert "/email/logo.png" in tpl.render(email, "https://app.example")
-    for origin in ("http://localhost:8080", "http://staging.internal"):
-        page = tpl.render(email, origin)
-        assert "<img" not in page and "/email/logo.png" not in page  # blue square only
+    captured = {}
+    monkeypatch.setattr(sharing.settings, "resend_api_key", __import__("pydantic").SecretStr("re_test"))
+    monkeypatch.setattr(sharing.resend.Emails, "send", lambda payload: captured.update(payload))
+    html = tpl.render(tpl.Email(preheader="p", eyebrow="e", heading="h"))
+    assert sharing._send_email("c@mail.com", "subj", "text", html) is True
+    assert captured["attachments"] == [dict(tpl.logo_attachment())]
+    assert captured["attachments"][0]["content_id"] == tpl.LOGO_CID
 
 
 def test_email_heading_keeps_file_names_exact():
@@ -376,3 +385,17 @@ def test_send_email_failure_does_not_log_the_subject(monkeypatch, caplog):
     assert sharing._send_email("client@mail.com", "483920 is your CyberShield verification code", "t", "h") is False
     assert "483920" not in caplog.text and "client@mail.com" not in caplog.text
     assert "c***@mail.com" in caplog.text
+
+def test_share_image_name_matches_supported_formats_and_excludes_gif():
+    for ok_name in ("a.jpg", "b.JPEG", "c.png", "d.webp", "e.tif", "f.TIFF", "g.bmp", "h.heic", "i.heif", "j.mpo"):
+        assert sharing.IMAGE_NAME.search(ok_name), ok_name
+    for bad_name in ("anim.gif", "doc.pdf", "note.txt"):
+        assert not sharing.IMAGE_NAME.search(bad_name), bad_name
+
+
+def test_validate_package_mode_requires_watermark_for_proof():
+    sharing._validate_package_mode({"file_name": "a.jpg", "watermark_enabled": True}, "proof")
+    sharing._validate_package_mode({"file_name": "a.jpg", "watermark_enabled": False}, "original")
+    with pytest.raises(HTTPException) as e:
+        sharing._validate_package_mode({"file_name": "a.jpg", "watermark_enabled": False}, "proof")
+    assert e.value.status_code == 422

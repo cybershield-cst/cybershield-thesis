@@ -87,6 +87,7 @@ export type Trace =
       mark_id: string | null;
       recipient_email: string;
       file_name: string;
+      package_id?: string | null;
       downloaded_at: string;
       share_id: string | null;
       mode: "original" | "proof" | "vault_original";

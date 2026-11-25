@@ -103,7 +103,7 @@ class PackageOut(BaseModel):
 
 PACKAGE_SELECT = (
     "SELECT p.package_id, p.file_name, p.file_size_bytes, p.status::text AS status, p.created_at, "
-    "  p.folder_id, lower(p.file_name) ~ '\\.(png|jpe?g|webp|gif|bmp|tiff?|hei[cf])$' AS is_image, "
+    "  p.folder_id, lower(p.file_name) ~ '\\.(png|jpe?g|webp|tiff?|bmp|hei[cf]|mpo)$' AS is_image, "
     "  (p.rights_confirmed_at IS NOT NULL) AS shareable, "
     "  p.watermark_enabled, "
     "  (SELECT count(*) FROM share_items i JOIN transfer_shares s ON s.share_id = i.share_id "
@@ -151,6 +151,29 @@ def create_package(body: PackageCreate, user: dict = Depends(current_user), db: 
     }
 
 
+def _enqueue_ingest_or_raise(package_id: UUID) -> None:
+    try:
+        enqueue_ingest(package_id)
+    except QueueFull:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Too many uploads are processing, try again shortly",
+                            headers={"Retry-After": "30"}) from None
+    except JobError as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Processing is unavailable right now, try again") from e
+
+
+def _verify_uploaded_size(db: Session, package_id: UUID, ingest_key: str, expected_bytes: int) -> None:
+    size = ingest_object_size(ingest_key)
+    if size is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "The file hasn't been uploaded yet")
+    if size != expected_bytes:
+        # A presigned PUT can't bind the size, so it's enforced here, before any work is queued
+        db.execute(text("UPDATE transfer_packages SET status = 'FAILED' WHERE package_id = :id AND status = 'PROCESSING'"),
+                   {"id": package_id})
+        db.commit()
+        delete_ingest_object(ingest_key)
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "The uploaded file isn't the declared size")
+
+
 @router.post("/{package_id}/complete", status_code=status.HTTP_202_ACCEPTED)
 def complete_upload(
     package_id: UUID,
@@ -164,25 +187,8 @@ def complete_upload(
     if pkg["status"] != "PROCESSING":
         return {"package_id": package_id, "status": pkg["status"]}
 
-    ingest_key = ingest_key_for(user["user_id"], package_id)
-    size = ingest_object_size(ingest_key)
-    if size is None:
-        raise HTTPException(status.HTTP_409_CONFLICT, "The file hasn't been uploaded yet")
-    if size != pkg["file_size_bytes"]:
-        # A presigned PUT can't bind the size, so it's enforced here, before any work is queued
-        db.execute(text("UPDATE transfer_packages SET status = 'FAILED' WHERE package_id = :id AND status = 'PROCESSING'"),
-                   {"id": package_id})
-        db.commit()
-        delete_ingest_object(ingest_key)
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "The uploaded file isn't the declared size")
-
-    try:
-        enqueue_ingest(package_id)
-    except QueueFull:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Too many uploads are processing, try again shortly",
-                            headers={"Retry-After": "30"}) from None
-    except JobError as e:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Processing is unavailable right now, try again") from e
+    _verify_uploaded_size(db, package_id, ingest_key_for(user["user_id"], package_id), pkg["file_size_bytes"])
+    _enqueue_ingest_or_raise(package_id)
     return {"package_id": package_id, "status": "PROCESSING"}
 
 
@@ -206,10 +212,23 @@ def list_packages(
     return [dict(r) for r in rows]
 
 
-@router.patch("/{package_id}", response_model=PackageOut)
-def update_package(package_id: UUID, body: PackageUpdate, user: dict = Depends(current_user), db: Session = Depends(get_db)):
-    """Rename and/or move a file, or toggle watermark."""
-    _owned(db, package_id, user)
+def _ensure_watermark_toggle_safe(db: Session, package_id: UUID) -> None:
+    active_proof = db.execute(
+        text(
+            "SELECT 1 FROM share_items i JOIN transfer_shares s ON s.share_id = i.share_id "
+            "WHERE i.package_id = :id AND i.wrapped_dek IS NOT NULL "
+            "  AND s.mode = 'proof' AND s.status = 'ACTIVE' AND s.expires_at > now() LIMIT 1"
+        ),
+        {"id": package_id},
+    ).first()
+    if active_proof:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Cannot turn off watermarking while an active proof share uses this file",
+        )
+
+
+def _build_package_update_fields(db: Session, package_id: UUID, user: dict, body: PackageUpdate) -> dict:
     fields: dict = {}
     if body.file_name is not None:
         fields["file_name"] = body.file_name
@@ -217,17 +236,30 @@ def update_package(package_id: UUID, body: PackageUpdate, user: dict = Depends(c
         target = None if body.folder_id == ROOT else UUID(str(body.folder_id))
         owned_folder(db, target, user)
         fields["folder_id"] = target
+    if body.watermark_enabled is False:
+        _ensure_watermark_toggle_safe(db, package_id)
     if body.watermark_enabled is not None:
         fields["watermark_enabled"] = body.watermark_enabled
+    return fields
+
+
+def _invalidate_package_cache(db: Session, package_id: UUID) -> None:
+    share_ids = db.execute(text("SELECT share_id FROM share_items WHERE package_id = :id"), {"id": package_id}).scalars().all()
+    delete_cached_copies((sid, package_id) for sid in share_ids)
+
+
+@router.patch("/{package_id}", response_model=PackageOut)
+def update_package(package_id: UUID, body: PackageUpdate, user: dict = Depends(current_user), db: Session = Depends(get_db)):
+    """Rename and/or move a file, or toggle watermark."""
+    _owned(db, package_id, user)
+    fields = _build_package_update_fields(db, package_id, user, body)
     if not fields:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Nothing to change")
     sets = ", ".join(f"{k} = :{k}" for k in fields)
     db.execute(text(f"UPDATE transfer_packages SET {sets} WHERE package_id = :id"), {**fields, "id": package_id})  # nosec B608
     db.commit()
     if "watermark_enabled" in fields:
-        # Invalidate any cached recipient copies so new deliveries reflect the toggle
-        share_ids = db.execute(text("SELECT share_id FROM share_items WHERE package_id = :id"), {"id": package_id}).scalars().all()
-        delete_cached_copies((sid, package_id) for sid in share_ids)
+        _invalidate_package_cache(db, package_id)
     return get_package(package_id, user, db)
 
 
@@ -317,15 +349,18 @@ def preview(
     data = stored_thumbnail(package_id, row["storage_uuid_path"], dek)
     if data is None:
         raise no_preview()
+    return Response(_render_preview_jpeg(data), media_type="image/jpeg", headers={"Cache-Control": "private, max-age=300"})
+
+
+def _render_preview_jpeg(data: bytes) -> bytes:
     try:
         img = Image.open(io.BytesIO(data), formats=["JPEG"])  # only ever our own JPEG
         img.thumbnail((PREVIEW_PX, PREVIEW_PX))
         out = io.BytesIO()
         img.convert("RGB").save(out, "JPEG", quality=80)
+        return out.getvalue()
     except (UnidentifiedImageError, OSError, ValueError):
         raise no_preview() from None
-    # Private browser cache only, so scrolling back doesn't re-decrypt every thumbnail
-    return Response(out.getvalue(), media_type="image/jpeg", headers={"Cache-Control": "private, max-age=300"})
 
 
 @router.get("/{package_id}", response_model=PackageOut)

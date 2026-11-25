@@ -29,7 +29,7 @@ from app.storage import delete_vault_object, read_vault_object, read_vault_objec
 log = logging.getLogger("cst.jobs.forensics")
 
 MAX_TRACE_BYTES = 50 * 1024 * 1024
-MAX_CANDIDATES = 40
+MAX_CANDIDATES = 100
 REGISTRATION_BUDGET_S = 60
 NOT_FOUND = "No readable watermark: not one of your deliveries, or too little of the image remains"
 HEX_CHARS = frozenset("0123456789abcdefABCDEF")

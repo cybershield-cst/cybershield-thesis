@@ -38,7 +38,7 @@ describe("cleanErrorMessage", () => {
   it("normalizes unsupported format errors", () => {
     const err = "Cannot trace file: Cannot identify image: unsupported format or not an image file";
     expect(cleanErrorMessage(err)).toBe(
-      "The uploaded file is not a supported image format. Please upload a JPEG, PNG, WebP, or TIFF image."
+      "The uploaded file is not a supported image format. Please upload a JPEG, PNG, WebP, TIFF, BMP, HEIC/HEIF, or MPO image."
     );
   });
 
@@ -289,7 +289,7 @@ describe("TracePanel", () => {
     fireEvent.submit(input.form!);
     await waitFor(() => {
       expect(onError).toHaveBeenCalledWith(expect.objectContaining({
-        message: "Please upload a valid image file (JPEG, PNG, WebP, TIFF, or HEIC).",
+        message: "Please upload a valid image file (JPEG, PNG, WebP, TIFF, BMP, HEIC/HEIF, or MPO).",
       }));
     });
     expect(f).not.toHaveBeenCalled();
@@ -306,7 +306,7 @@ describe("TracePanel", () => {
     fireEvent.submit(input.form!);
     await waitFor(() => {
       expect(onError).toHaveBeenCalledWith(expect.objectContaining({
-        message: "Please upload a valid image file (JPEG, PNG, WebP, TIFF, or HEIC).",
+        message: "Please upload a valid image file (JPEG, PNG, WebP, TIFF, BMP, HEIC/HEIF, or MPO).",
       }));
     });
     expect(f).not.toHaveBeenCalled();
@@ -328,7 +328,7 @@ describe("TracePanel", () => {
 
     await waitFor(() => {
       expect(onError).toHaveBeenCalledWith(expect.objectContaining({
-        message: "Please upload a valid image file (JPEG, PNG, WebP, TIFF, or HEIC).",
+        message: "Please upload a valid image file (JPEG, PNG, WebP, TIFF, BMP, HEIC/HEIF, or MPO).",
       }));
     });
     expect(screen.queryByText("Match found")).not.toBeInTheDocument();

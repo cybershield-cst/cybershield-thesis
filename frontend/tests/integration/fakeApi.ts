@@ -237,7 +237,7 @@ export const handlers = [
     const b = await body<{ file_name: string; file_size_bytes: number; folder_id: string | null; rights_confirmed: boolean; accept_terms: boolean }>(request);
     const f = seedFile(b.file_name, {
       file_size_bytes: b.file_size_bytes, folder_id: b.folder_id, status: "PROCESSING", uploaded: false,
-      is_image: /\.(jpe?g|png|heic|webp)$/i.test(b.file_name), shareable: b.rights_confirmed && b.accept_terms,
+      is_image: /\.(png|jpe?g|webp|tiff?|bmp|hei[cf]|mpo)$/i.test(b.file_name), shareable: b.rights_confirmed && b.accept_terms,
     });
     return ok({ package_id: f.package_id, upload_url: `${STORAGE}/put/${f.package_id}` });
   }),

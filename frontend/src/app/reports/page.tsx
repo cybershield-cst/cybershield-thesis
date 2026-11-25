@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
+import { PageHead } from "@/components/Brand";
 import { normalize, TraceResult, type Trace } from "@/components/TracePanel";
 import { DEFAULT_PRIVACY, type ReportPrivacy } from "@/components/TraceReport";
 import { api, ApiError } from "@/lib/api";
@@ -78,31 +79,34 @@ export default function ReportsPage() {
   }
 
   return (
-    <main className="wide">
-      <span className="eyebrow">Leak tracing</span>
-      <h1>My reports</h1>
-      <p className="muted lead-narrow">
-        Trace results you chose to save. Each is stored encrypted and can be opened only while you&apos;re signed in.
-      </p>
-      {error && <p className="error">{error}</p>}
+    <main className="main">
+      <div className="main-inner">
+        <PageHead
+          eyebrow="Leak tracing"
+          title="My reports"
+          lead="Trace results you chose to save. Each is stored encrypted and can be opened only while you're signed in."
+          actions={<Link href="/trace" className="btn small">New trace</Link>}
+        />
+        {error && <p className="error">{error}</p>}
 
-      {reports === null ? (
-        <>
-          <div role="status" className="sr-only">Loading reports…</div>
-          <ReportsCardSkeleton />
-        </>
-      ) : (
-        <section className="card">
-          {reports.length === 0 ? (
-            <div className="empty">
-              <p><b>No saved reports yet</b></p>
-              <p className="muted">Run a trace, then choose <b>Save to My reports</b>. <Link href="/trace">Trace an image →</Link></p>
-            </div>
-          ) : (
-            <ReportTable reports={reports} loadingId={loadingId} onView={view} onRemove={remove} />
-          )}
-        </section>
-      )}
+        {reports === null ? (
+          <>
+            <div role="status" className="sr-only">Loading reports…</div>
+            <ReportsCardSkeleton />
+          </>
+        ) : (
+          <section className="card">
+            {reports.length === 0 ? (
+              <div className="empty">
+                <p><b>No saved reports yet</b></p>
+                <p className="muted">Run a trace, then choose <b>Save to My reports</b>. <Link href="/trace">Trace an image →</Link></p>
+              </div>
+            ) : (
+              <ReportTable reports={reports} loadingId={loadingId} onView={view} onRemove={remove} />
+            )}
+          </section>
+        )}
+      </div>
     </main>
   );
 }
@@ -122,20 +126,28 @@ function OpenReportView({
 }) {
   const i = open.info;
   return (
-    <main className="wide">
-      <button className="crumb" onClick={onBack}>← All reports</button>
-      <span className="eyebrow" style={{ display: "block", marginTop: 12 }}>Saved report · {fmtDate(i.saved_at)}</span>
-      <h1>{i.title ?? i.file_name ?? "Untitled report"}</h1>
-      <p className="muted lead-narrow">
-        Traced {fmtDate(i.analysed_at)}. Stored encrypted; only you can open it.
-      </p>
-      {error && <p className="error">{error}</p>}
-      <TraceResult
-        result={open.result}
-        raw={open.raw}
-        privacy={privacy}
-        actions={<button className="danger small" onClick={() => onRemove(i)}>Delete report</button>}
-      />
+    <main className="main">
+      <div className="main-inner">
+        <div>
+          <button type="button" className="crumb" onClick={onBack}>← All reports</button>
+        </div>
+        <PageHead
+          eyebrow={`Saved report · ${fmtDate(i.saved_at)}`}
+          title={i.title ?? i.file_name ?? "Untitled report"}
+          lead={`Traced ${fmtDate(i.analysed_at)}. Stored encrypted; only you can open it.`}
+        />
+        {error && <p className="error">{error}</p>}
+        <TraceResult
+          result={open.result}
+          raw={open.raw}
+          privacy={privacy}
+          actions={
+            <button type="button" className="btn danger small" onClick={() => onRemove(i)}>
+              Delete report
+            </button>
+          }
+        />
+      </div>
     </main>
   );
 }
@@ -153,28 +165,44 @@ function ReportTable({
 }) {
   return (
     <div className="table-wrap">
-      <table>
+      <table className="table wide">
         <thead>
           <tr><th>Report</th><th>Result</th><th>Recipient</th><th>Traced</th><th /></tr>
         </thead>
         <tbody>
           {reports.map((r) => (
             <tr key={r.report_id}>
-              <td>
-                <button className="file-name link-like" onClick={() => onView(r)} title={r.file_name ?? ""}>
+              <td className="name">
+                <button
+                  type="button"
+                  className="file-name link-like"
+                  onClick={() => onView(r)}
+                  title={r.file_name ?? ""}
+                >
                   {r.title ?? r.file_name ?? "Untitled report"}
                 </button>
-                {r.title && r.file_name && r.title !== r.file_name && <div className="muted" style={{ fontSize: 12 }}>{r.file_name}</div>}
+                {r.title && r.file_name && r.title !== r.file_name && <div className="small muted">{r.file_name}</div>}
               </td>
-              <td><span className={`badge ${r.found ? "REVOKED" : "EXPIRED"}`}>{r.found ? "Match" : "No match"}</span></td>
-              <td>{r.recipient_email ?? <span className="muted">—</span>}</td>
-              <td>{fmtDate(r.analysed_at)}</td>
-              <td style={{ textAlign: "right" }}>
-                <div className="row" style={{ justifyContent: "flex-end" }}>
-                  <button className="secondary small" onClick={() => onView(r)} disabled={loadingId === r.report_id}>
+              <td data-label="Result">
+                <span className={`badge ${r.found ? "failed" : "expired"}`}>{r.found ? "Match" : "No match"}</span>
+              </td>
+              <td data-label="Recipient" className="span">
+                {r.recipient_email ?? <span className="muted">—</span>}
+              </td>
+              <td data-label="Traced" className="mono">{fmtDate(r.analysed_at)}</td>
+              <td className="num">
+                <div className="row">
+                  <button
+                    type="button"
+                    className="btn secondary small"
+                    onClick={() => onView(r)}
+                    disabled={loadingId === r.report_id}
+                  >
                     {loadingId === r.report_id ? "Opening…" : "Open"}
                   </button>
-                  <button className="danger small" onClick={() => onRemove(r)}>Delete</button>
+                  <button type="button" className="btn danger small" onClick={() => onRemove(r)}>
+                    Delete
+                  </button>
                 </div>
               </td>
             </tr>

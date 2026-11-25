@@ -92,28 +92,37 @@ export function TraceResult({
 
   return (
     <>
-      <section className="card trace-layout">
+      <section className="card trace">
         <nav className="trace-nav" aria-label="Trace results">
           {nav.map((n) => (
             <button
               key={n.id}
-              className={`trace-tab ${section === n.id ? "active" : ""}`}
+              type="button"
+              className={`tab${section === n.id ? " on" : ""}`}
               aria-current={section === n.id}
               onClick={() => setSection(n.id)}
             >
-              <span className={`dot ${n.state}`} aria-hidden="true" />
+              <span className={`dot ${n.state === "none" ? "" : n.state}`} aria-hidden="true" />
               {n.label}
             </button>
           ))}
-          <p className="muted small-print trace-file">
-            {result.file.format} · {result.file.width}×{result.file.height} · {formatBytes(result.file.bytes)}
-          </p>
+          <div className="stack-sm" style={{ paddingTop: 12 }}>
+            <span className="small muted">
+              {result.file.format} · {result.file.width}×{result.file.height} · {formatBytes(result.file.bytes)}
+            </span>
+          </div>
           {actions && <div className="trace-actions">{actions}</div>}
           <div className="trace-actions">
-            <span className="eyebrow" style={{ margin: "0 0 2px" }}>Reports (PDF)</span>
-            <button className="small" onClick={() => printReport(result, "simple", setVariant)}>Simple report</button>
-            <button className="secondary small" onClick={() => printReport(result, "full", setVariant)}>Full forensic report</button>
-            <button className="secondary small" onClick={() => exportJson(result, raw)}>Export JSON</button>
+            <span className="label">Reports (PDF)</span>
+            <button type="button" className="btn small" onClick={() => printReport(result, "simple", setVariant)}>
+              Simple report
+            </button>
+            <button type="button" className="btn secondary small" onClick={() => printReport(result, "full", setVariant)}>
+              Full forensic report
+            </button>
+            <button type="button" className="btn secondary small" onClick={() => exportJson(result, raw)}>
+              Export JSON
+            </button>
           </div>
         </nav>
         <div className="trace-body">
@@ -155,30 +164,43 @@ function TraceLoadingCard({
     title = `Waiting in queue (Position #${queuePos})`;
     subtitle = `Estimated wait: ~${estWait ?? (queuePos! * 8)}s · ${elapsed}s elapsed`;
     pillText = `Queue #${queuePos}`;
-    pillClass = "badge PROCESSING";
+    pillClass = "badge processing";
   } else {
     title = getLoadingStatusMessage(elapsed);
     subtitle = `Forensic pipeline active · ${elapsed}s elapsed (deep alignment may take up to 45s)`;
     pillText = "Analyzing";
-    pillClass = "badge ACTIVE";
+    pillClass = "badge info";
   }
 
   return (
-    <section className="card trace-loading-card" aria-live="polite" aria-busy="true">
-      <div className="trace-loading-body">
-        <div className="trace-spinner" aria-label="Loading spinner" />
-        <div className="trace-loading-details">
-          <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "4px" }}>
-            <span className={pillClass}>{pillText}</span>
-            <h3 className="trace-loading-title" style={{ margin: 0 }}>{title}</h3>
-          </div>
-          <p className="muted small-print" style={{ margin: 0 }}>
-            {subtitle}
-          </p>
+    <section className="trace-loader-card" aria-live="polite" aria-busy="true">
+      <svg className="trace-loader-svg" viewBox="0 0 64 64" role="img" aria-label="Loading spinner">
+        <circle cx="32" cy="32" r="30" fill="none" stroke="var(--color-border)" strokeWidth="2" />
+        <circle cx="32" cy="32" r="21" fill="none" stroke="var(--color-border)" strokeWidth="2" />
+        <path
+          className="trace-arc-outer"
+          d="M32 2a30 30 0 0 1 30 30"
+          fill="none"
+          stroke="var(--color-primary)"
+          strokeWidth="2"
+          strokeLinecap="round"
+        />
+        <path
+          className="trace-arc-inner"
+          d="M32 53a21 21 0 0 1-21-21"
+          fill="none"
+          stroke="var(--color-primary)"
+          strokeWidth="2"
+          strokeLinecap="round"
+        />
+        <circle cx="32" cy="32" r="4" fill="var(--color-primary)" />
+      </svg>
+      <div className="stack-sm" style={{ flex: 1, minWidth: 0 }}>
+        <div className="row">
+          <span className={pillClass}>{pillText}</span>
+          <h3 className="h3" style={{ fontSize: 16 }}>{title}</h3>
         </div>
-      </div>
-      <div className="trace-progress-track">
-        <div className="trace-progress-bar" />
+        <p className="small muted">{subtitle}</p>
       </div>
     </section>
   );
@@ -201,22 +223,10 @@ const SUPPORTED_IMAGE_MIMES = new Set([
   "image/x-mpo",
 ]);
 
-/**
- * Checks if a candidate file is an empty placeholder emitted by some browser implementations.
- *
- * @param file - The file to inspect.
- * @returns True if the file has no name and zero bytes.
- */
 function isEmptyPlaceholderFile(file: File): boolean {
   return !file.name && file.size === 0;
 }
 
-/**
- * Extracts the uploaded file from the HTML form element or its file input.
- *
- * @param form - The HTML form submitted by the user.
- * @returns The File instance if present and valid, null otherwise.
- */
 function extractUploadedFile(form: HTMLFormElement): File | null {
   const input = form.querySelector<HTMLInputElement>("input[type=file][name=file]");
   const candidate = input?.files?.[0] ?? (new FormData(form).get("file") as File | null);
@@ -225,13 +235,6 @@ function extractUploadedFile(form: HTMLFormElement): File | null {
   return candidate;
 }
 
-/**
- * Validates that an uploaded file matches backend-supported image formats.
- * Rejects unsupported image formats such as GIF, SVG, and AVIF.
- *
- * @param file - The file to validate.
- * @returns True if the file is a supported image format, false otherwise.
- */
 export function isValidImageFile(file: File): boolean {
   const ext = file.name ? file.name.split(".").pop()?.toLowerCase() : undefined;
   const isExtSupported = Boolean(ext && SUPPORTED_IMAGE_EXTS.has(ext));
@@ -284,7 +287,7 @@ export default function TracePanel({
     setSaved(false);
 
     if (!isValidImageFile(file)) {
-      onError(new Error("Please upload a valid image file (JPEG, PNG, WebP, TIFF, or HEIC)."));
+      onError(new Error("Please upload a valid image file (JPEG, PNG, WebP, TIFF, BMP, HEIC/HEIF, or MPO)."));
       return;
     }
 
@@ -323,17 +326,25 @@ export default function TracePanel({
 
   return (
     <>
-      <section className="card">
+      <section className="dropzone">
+        <span className="ic" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--color-muted)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M12 16V4M6 10l6-6 6 6" />
+            <path d="M4 20h16" />
+          </svg>
+        </span>
+        <div>
+          <p style={{ fontWeight: 600 }}>Select a leaked image to trace</p>
+          <p className="small muted">Re-saved, cropped, resized or screenshotted copies still match.</p>
+        </div>
         <form className="row trace-upload-form" onSubmit={trace}>
           <input
             name="file"
             type="file"
-            accept=".jpg,.jpeg,.png,.webp,.tiff,.tif,.bmp,.heic,.heif,.mpo,image/jpeg,image/png,image/webp,image/tiff,image/bmp,image/heic,image/heif"
+            accept=".jpg,.jpeg,.png,.webp,.tiff,.tif,.bmp,.heic,.heif,.mpo,image/jpeg,image/png,image/webp,image/tiff,image/bmp,image/heic,image/heif,image/mpo,image/x-mpo"
             required
-            style={{ flex: "1 1 auto", minWidth: 0 }}
           />
-          <button disabled={busy} className="trace-submit-btn">
-            {busy && <span className="trace-spinner-inline" aria-hidden="true" />}
+          <button type="submit" disabled={busy} className="btn trace-submit-btn">
             {busy ? "Analysing…" : "Trace"}
           </button>
         </form>
@@ -348,11 +359,11 @@ export default function TracePanel({
           privacy={privacy}
           actions={
             saved ? (
-              <Link href="/reports" className="button secondary small">
+              <Link href="/reports" className="btn secondary small">
                 Saved · open My reports
               </Link>
             ) : (
-              <button className="small" onClick={save} disabled={saving}>
+              <button type="button" className="btn small" onClick={save} disabled={saving}>
                 {saving ? "Saving…" : "Save to My reports"}
               </button>
             )

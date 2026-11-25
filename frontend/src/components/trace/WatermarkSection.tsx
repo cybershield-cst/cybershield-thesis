@@ -11,7 +11,7 @@ function NoMatchWatermark({ r }: { r: Extract<Trace, { found: false }> }) {
     <>
       <h3>No match</h3>
       <p className="muted">{r.reason}</p>
-      {reg.attempted && <p className="muted small-print">{alignmentText}</p>}
+      {reg.attempted && <p className="small muted">{alignmentText}</p>}
     </>
   );
 }
@@ -32,11 +32,11 @@ function VaultMatchWatermark({ r }: { r: Extract<Trace, { found: true }> }) {
   return (
     <>
       <div className="callout alert">
-        <span className="eyebrow">Visual match found</span>
-        <p style={{ margin: 0 }}>
+        <span className="label eyebrow danger">Visual match found</span>
+        <p>
           This image visually matches your vault original <b>{r.file_name}</b> ({reg.inliers ?? 0} feature alignment points).
         </p>
-        <p className="muted small-print" style={{ margin: "8px 0 0" }}>
+        <p className="small muted">
           No delivery watermark was found in the pixels (indicating this copy originated directly from your unwatermarked vault upload or was acquired prior to watermarked delivery).
         </p>
       </div>
@@ -59,25 +59,25 @@ function DeliveredMatchCallout({
     ? "AI-Resistant Deep Neural Match"
     : "Match found";
   return (
-    <div className={lowConfidence ? "callout" : `callout alert ${isDeep ? "deep-recovery" : ""}`}>
-      <span className="eyebrow">{eyebrow}</span>
-      <p style={{ margin: 0 }}>
+    <div className={lowConfidence ? "callout" : "callout alert"}>
+      <span className={`label eyebrow${lowConfidence ? "" : " danger"}`}>{eyebrow}</span>
+      <p>
         This {r.mode === "proof" ? "proof" : "copy"} of <b>{r.file_name}</b> {lowConfidence ? "may have been" : "was"}{" "}
         delivered to <b>{r.recipient_email}</b> on {fmtDate(r.downloaded_at)}.
       </p>
       {isDeep && !lowConfidence && (
-        <p style={{ margin: "8px 0 0", color: "var(--accent-text, #4f46e5)", fontWeight: 500 }}>
+        <p className="small" style={{ color: "var(--color-primary)", fontWeight: 500 }}>
           ⚡ Watermark survived generative AI removal / inpainting. Recovered via {r.analysis.tier4_deep_recovery?.tier ?? "Deep Semantic Neural Layer"} (BCH_SUPER error correction).
         </p>
       )}
       {lowConfidence && (
-        <p style={{ margin: "8px 0 0" }}>
+        <p className="small">
           <b>Low confidence.</b> This match was only found after turning an older reference image, so it is not
           conclusive. Confirm it another way before acting on it.
         </p>
       )}
       {r.redistribution && (
-        <p style={{ margin: "8px 0 0" }}>
+        <p className="small">
           The leaked copy was not yours directly: your delivery was {viaText(r.redistribution)}, and this file
           came from one of those later deliveries ({fmtDate(r.redistribution.leaked_delivered_at)}). Their
           recipients aren&apos;t shown to you; that account can trace it to its client.
@@ -111,12 +111,12 @@ function buildDeliveredMatchRows(
     ["File", r.file_name],
     ["Delivered as", r.mode === "proof" ? "Proof (visibly marked)" : "Original"],
     ["Downloaded", fmtDate(r.downloaded_at)],
-    ["Mark ID", <code key="m">{r.mark_id}</code>],
+    ["Mark ID", <code key="m" className="mono">{r.mark_id}</code>],
   ];
 
   if (r.redistribution) {
     rows.push(["Re-shared by", r.redistribution.via.join(" → ")]);
-    rows.push(["Mark in the leak", <code key="l">{r.redistribution.leaked_mark_id}</code>]);
+    rows.push(["Mark in the leak", <code key="l" className="mono">{r.redistribution.leaked_mark_id}</code>]);
   }
 
   rows.push(["How it was read", howRead]);
@@ -150,7 +150,7 @@ function DeliveredMatchWatermark({ r }: { r: Extract<Trace, { found: true }> }) 
     <>
       <DeliveredMatchCallout r={r} isDeep={isDeep} />
       <Facts rows={rows} />
-      <p className="muted small-print">{getWatermarkExplanation(isDeep, recovered, reg.inliers, lowConfidence)}</p>
+      <p className="small muted">{getWatermarkExplanation(isDeep, recovered, reg.inliers, lowConfidence)}</p>
     </>
   );
 }

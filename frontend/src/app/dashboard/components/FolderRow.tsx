@@ -45,8 +45,8 @@ export function FolderRow({
       </button>
       <span className="meta muted">Folder</span>
       <div className="row-actions">
-        <button className="secondary small" onClick={onToggleShare}>
-          {sharing ? "Close" : "Share gallery"}
+        <button className="secondary small" onClick={onToggleShare} aria-expanded={sharing}>
+          Share gallery
         </button>
         <MoveMenu
           currentParent={folderId}
@@ -64,7 +64,9 @@ export function FolderRow({
       {sharing && (
         <div className="share-drawer">
           <SharePanel
-            target={{ kind: "folder", id: folder.folder_id }}
+            target={{ kind: "folder", id: folder.folder_id, name: folder.name }}
+            title={folder.name}
+            onClose={onToggleShare}
             onChanged={onChanged}
             onError={onError}
           />
@@ -73,4 +75,3 @@ export function FolderRow({
     </li>
   );
 }
-

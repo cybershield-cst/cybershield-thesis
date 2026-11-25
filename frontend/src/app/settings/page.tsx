@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
+import { PageHead } from "@/components/Brand";
 import { api, ApiError } from "@/lib/api";
 import { AccountSkeleton } from "@/components/skeleton/Skeleton";
 
@@ -71,29 +72,46 @@ export default function SettingsPage() {
   const shown = profile.report_recipient === "full" ? example : profile.report_recipient === "masked" ? "c***@example.com" : "(not shown)";
 
   return (
-    <main>
-      <span className="eyebrow">Profile</span>
-      <h1>Your settings</h1>
-      <p className="muted">Applied to every photo you share from now on. Location and camera details are always removed.</p>
+    <main className="main">
+      <div className="main-inner">
+        <PageHead
+          eyebrow="Profile"
+          title="Your settings"
+          lead="Applied to every photo you share from now on. Location and camera details are always removed."
+        />
 
-      <form onSubmit={save} className="stack">
-        <CreditSection name={name} website={profile.website ?? ""} copyright={profile.copyright_notice ?? ""} onChange={set} />
-        <AiSection profile={profile} reservedCount={reservedCount} onChange={set} />
-        <ReportPrivacySection profile={profile} shown={shown} onChange={set} />
+        {saved && (
+          <div className="callout success" role="status">
+            Saved. New downloads and reports use these settings.
+          </div>
+        )}
 
-        {error && <p className="error">{error}</p>}
-        <div className="row">
-          <button disabled={busy}>{busy ? "Saving…" : "Save settings"}</button>
-          {saved && <span className="note">Saved. New downloads and reports use these settings.</span>}
-        </div>
-      </form>
-      <p><Link href="/dashboard">← Back to files</Link></p>
+        <form onSubmit={save} className="stack">
+          <CreditSection name={name} website={profile.website ?? ""} copyright={profile.copyright_notice ?? ""} onChange={set} />
+          <AiSection profile={profile} reservedCount={reservedCount} onChange={set} />
+          <ReportPrivacySection profile={profile} shown={shown} onChange={set} />
+
+          {error && <p className="error">{error}</p>}
+          <div className="row" style={{ gap: 16 }}>
+            <button className="btn" disabled={busy}>{busy ? "Saving…" : "Save settings"}</button>
+            <Link href="/dashboard" className="small">← Back to files</Link>
+          </div>
+        </form>
+      </div>
     </main>
   );
 }
 
 function SettingsFallback({ error }: { error: string | null }) {
-  if (error) return <main><p className="muted">{error}</p></main>;
+  if (error) {
+    return (
+      <main className="main">
+        <div className="main-inner">
+          <p className="error">{error}</p>
+        </div>
+      </main>
+    );
+  }
   return <AccountSkeleton loadingMessage="Loading settings…" />;
 }
 
@@ -109,23 +127,46 @@ function CreditSection({
   onChange: <K extends keyof Profile>(k: K, v: Profile[K]) => void;
 }) {
   return (
-    <section className="card stack form-grid">
-      <h2 className="grid-full" style={{ margin: 0 }}>Your credit</h2>
-      <label>
-        Name or organisation (creator)
-        <input value={name} onChange={(e) => onChange("creator_name", e.target.value)} maxLength={200} placeholder="Ana Petrauskaitė" />
-      </label>
-      <label>
-        Website
-        <input type="url" value={website} onChange={(e) => onChange("website", e.target.value)} maxLength={300} placeholder="https://your-site.com" />
-      </label>
-      <label className="grid-full">
-        Copyright notice
-        <input
-          value={copyright} onChange={(e) => onChange("copyright_notice", e.target.value)} maxLength={500}
-          placeholder={`© ${new Date().getFullYear()} ${name || "Your Name"}. All rights reserved.`}
-        />
-      </label>
+    <section className="section">
+      <header>
+        <h2 className="h2">Your credit</h2>
+        <p>Written into every copy you share, as IPTC and C2PA metadata.</p>
+      </header>
+      <div className="body">
+        <div className="grid-2">
+          <label className="field">
+            <span>Name or organisation (creator)</span>
+            <input
+              className="input"
+              value={name}
+              onChange={(e) => onChange("creator_name", e.target.value)}
+              maxLength={200}
+              placeholder="Ana Petrauskaitė"
+            />
+          </label>
+          <label className="field">
+            <span>Website</span>
+            <input
+              className="input"
+              type="url"
+              value={website}
+              onChange={(e) => onChange("website", e.target.value)}
+              maxLength={300}
+              placeholder="https://your-site.com"
+            />
+          </label>
+        </div>
+        <label className="field">
+          <span>Copyright notice</span>
+          <input
+            className="input"
+            value={copyright}
+            onChange={(e) => onChange("copyright_notice", e.target.value)}
+            maxLength={500}
+            placeholder={`© ${new Date().getFullYear()} ${name || "Your Name"}. All rights reserved.`}
+          />
+        </label>
+      </div>
     </section>
   );
 }
@@ -140,46 +181,58 @@ function AiSection({
   onChange: <K extends keyof Profile>(k: K, v: Profile[K]) => void;
 }) {
   return (
-    <section className="card stack">
-      <div className="spread">
-        <h2 style={{ margin: 0 }}>AI &amp; machine learning</h2>
-        <span className={`badge ${reservedCount ? "REVOKED" : "READY"}`}>
-          {reservedCount === AI_USES.length ? "All reserved" : reservedCount ? `${reservedCount} of ${AI_USES.length} reserved` : "All allowed"}
-        </span>
-      </div>
-      <p className="muted small-print" style={{ margin: 0 }}>
-        Written into every shared copy as a machine-readable notice (IPTC &ldquo;Data Mining&rdquo;, TDMRep and C2PA
-        Content Credentials). Under EU law (Directive 2019/790, Art. 4(3)) this reserves your rights against
-        commercial text-and-data mining. It&apos;s a legal notice: it can&apos;t technically stop a scraper that ignores it.
-      </p>
-      <div className="ai-grid">
-        {AI_USES.map((u) => (
-          <div key={u.key} className="ai-row">
-            <div>
-              <b>{u.title}</b>
-              <div className="muted small-print">{u.help}</div>
+    <section className="section">
+      <header>
+        <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+          <h2 className="h2">AI &amp; machine learning</h2>
+          <span className={`badge ${reservedCount ? "failed" : "ready"}`}>
+            {reservedCount === AI_USES.length ? "All reserved" : reservedCount ? `${reservedCount} of ${AI_USES.length} reserved` : "All allowed"}
+          </span>
+        </div>
+        <p>
+          Written into every shared copy as a machine-readable notice (IPTC &ldquo;Data Mining&rdquo;, TDMRep and C2PA
+          Content Credentials). Under EU law (Directive 2019/790, Art. 4(3)) this reserves your rights against
+          commercial text-and-data mining.
+        </p>
+      </header>
+      <div className="body">
+        <div className="ai-grid">
+          {AI_USES.map((u) => (
+            <div key={u.key} className="ai-row">
+              <div>
+                <b>{u.title}</b>
+                <div className="small muted">{u.help}</div>
+              </div>
+              <div className="segmented" role="radiogroup" aria-label={u.title}>
+                {(["notAllowed", "allowed"] as Use[]).map((v) => (
+                  <button
+                    type="button"
+                    key={v}
+                    role="radio"
+                    aria-checked={profile[u.key] === v}
+                    className={profile[u.key] === v ? "on" : ""}
+                    onClick={() => onChange(u.key, v)}
+                  >
+                    {v === "notAllowed" ? "Reserved" : "Allowed"}
+                  </button>
+                ))}
+              </div>
             </div>
-            <div className="segmented" role="radiogroup" aria-label={u.title}>
-              {(["notAllowed", "allowed"] as Use[]).map((v) => (
-                <button
-                  type="button" key={v} role="radio" aria-checked={profile[u.key] === v}
-                  className={profile[u.key] === v ? "on" : ""} onClick={() => onChange(u.key, v)}
-                >
-                  {v === "notAllowed" ? "Reserved" : "Allowed"}
-                </button>
-              ))}
-            </div>
-          </div>
-        ))}
+          ))}
+        </div>
+        <label className="field">
+          <span>AI licensing page (optional)</span>
+          <input
+            className="input"
+            type="url"
+            value={profile.ai_policy_url ?? ""}
+            onChange={(e) => onChange("ai_policy_url", e.target.value)}
+            maxLength={300}
+            placeholder="https://your-site.com/ai-licensing"
+          />
+        </label>
+        <p className="small muted">Where AI companies can ask to license your work. Included with the reservation.</p>
       </div>
-      <label>
-        AI licensing page (optional)
-        <input
-          type="url" value={profile.ai_policy_url ?? ""} onChange={(e) => onChange("ai_policy_url", e.target.value)}
-          maxLength={300} placeholder="https://your-site.com/ai-licensing"
-        />
-      </label>
-      <p className="muted small-print" style={{ margin: 0 }}>Where AI companies can ask to license your work. Included with the reservation.</p>
     </section>
   );
 }
@@ -194,34 +247,54 @@ function ReportPrivacySection({
   onChange: <K extends keyof Profile>(k: K, v: Profile[K]) => void;
 }) {
   return (
-    <section className="card stack">
-      <h2 style={{ margin: 0 }}>Shareable trace report</h2>
-      <p className="muted small-print" style={{ margin: 0 }}>
-        What the <b>simple report</b> reveals when you send it to someone else (a client, a platform, a lawyer).
-        The full forensic report always includes everything: it&apos;s your own record.
-      </p>
-      <div className="ai-row">
-        <div>
-          <b>Recipient&apos;s email</b>
-          <div className="muted small-print">Shown as: <code>{shown}</code></div>
+    <section className="section">
+      <header>
+        <h2 className="h2">Shareable trace report</h2>
+        <p>
+          What the <b>simple report</b> reveals when you send it to someone else (a client, a platform, a lawyer).
+          The full forensic report always includes everything: it&apos;s your own record.
+        </p>
+      </header>
+      <div className="body">
+        <div className="ai-grid">
+          <div className="ai-row">
+            <div>
+              <b>Recipient&apos;s email</b>
+              <div className="small muted">Shown as: <code className="mono">{shown}</code></div>
+            </div>
+            <div className="segmented" role="radiogroup" aria-label="Recipient's email">
+              {(["full", "masked", "hidden"] as const).map((v) => (
+                <button
+                  type="button"
+                  key={v}
+                  role="radio"
+                  aria-checked={profile.report_recipient === v}
+                  className={profile.report_recipient === v ? "on" : ""}
+                  onClick={() => onChange("report_recipient", v)}
+                >
+                  {v[0].toUpperCase() + v.slice(1)}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
-        <div className="segmented" role="radiogroup" aria-label="Recipient's email">
-          {(["full", "masked", "hidden"] as const).map((v) => (
-            <button type="button" key={v} role="radio" aria-checked={profile.report_recipient === v}
-              className={profile.report_recipient === v ? "on" : ""} onClick={() => onChange("report_recipient", v)}>
-              {v[0].toUpperCase() + v.slice(1)}
-            </button>
-          ))}
-        </div>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={profile.report_show_file_name}
+            onChange={(e) => onChange("report_show_file_name", e.target.checked)}
+          />
+          <span>Include the original file name</span>
+        </label>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={profile.report_show_analyst}
+            onChange={(e) => onChange("report_show_analyst", e.target.checked)}
+          />
+          <span>Include my account email (&ldquo;checked by&rdquo;)</span>
+        </label>
       </div>
-      <label className="check-row">
-        <input type="checkbox" checked={profile.report_show_file_name} onChange={(e) => onChange("report_show_file_name", e.target.checked)} />
-        Include the original file name
-      </label>
-      <label className="check-row">
-        <input type="checkbox" checked={profile.report_show_analyst} onChange={(e) => onChange("report_show_analyst", e.target.checked)} />
-        Include my account email (&ldquo;checked by&rdquo;)
-      </label>
     </section>
   );
 }

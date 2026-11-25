@@ -157,11 +157,13 @@ def get_admin_users(db: Session = Depends(get_db)):
         ),
         share_agg AS (
             SELECT
-                p.sender_id,
+                COALESCE(p.sender_id, f.owner_id) AS sender_id,
                 COUNT(s.share_id) AS shares_count
-            FROM transfer_packages p
-            JOIN transfer_shares s ON s.transfer_package_id = p.package_id
-            GROUP BY p.sender_id
+            FROM transfer_shares s
+            LEFT JOIN transfer_packages p ON p.package_id = s.transfer_package_id
+            LEFT JOIN folders f ON f.folder_id = s.folder_id
+            WHERE COALESCE(p.sender_id, f.owner_id) IS NOT NULL
+            GROUP BY COALESCE(p.sender_id, f.owner_id)
         )
         SELECT
             u.user_id,

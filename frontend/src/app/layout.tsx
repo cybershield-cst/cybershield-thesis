@@ -1,29 +1,17 @@
 import { Geist, Geist_Mono } from "next/font/google";
-import SiteFooter from "@/components/SiteFooter";
-import SiteNav from "@/components/SiteNav";
+import AppShell from "@/components/AppShell";
 import "./globals.css";
 
 const sans = Geist({ subsets: ["latin"], variable: "--font-sans" });
 const mono = Geist_Mono({ subsets: ["latin"], variable: "--font-mono" });
 
-export const metadata = { title: "CyberShield Transfer" };
+export const metadata = { title: "CyberShield — Every copy carries a name" };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" suppressHydrationWarning className={`${sans.variable} ${mono.variable}`}>
-      <head>
-        <script
-          dangerouslySetInnerHTML={{
-            __html: `(function(){try{var t=localStorage.getItem("cst-theme");if(t==="dark"||t==="light"){document.documentElement.setAttribute("data-theme",t);}var c=localStorage.getItem("cst-nav-collapsed");if(c==="true"){document.documentElement.setAttribute("data-nav-collapsed","true");}}catch(e){}})();`,
-          }}
-        />
-      </head>
+    <html lang="en" className={`${sans.variable} ${mono.variable}`}>
       <body>
-        <SiteNav />
-        <div className="site-layout-wrapper">
-          <div className="site-main">{children}</div>
-          <SiteFooter />
-        </div>
+        <AppShell>{children}</AppShell>
       </body>
     </html>
   );

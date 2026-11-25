@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { PageHead } from "@/components/Brand";
 import { api, post } from "@/lib/api";
 import {
   type MetricsData,
@@ -104,7 +105,9 @@ export default function AdminDashboardPage() {
     try {
       await post(`/admin/users/${userId}/status`, { is_active: targetActive });
       setUsers((prev) =>
-        prev.map((u) => (u.user_id === userId ? { ...u, is_active: targetActive } : u))
+        prev.map((u) =>
+          u.user_id === userId ? { ...u, is_active: targetActive, suspended_by_admin: !targetActive } : u
+        )
       );
       if (metrics) {
         setMetrics({
@@ -125,109 +128,76 @@ export default function AdminDashboardPage() {
 
   if (loading) {
     return (
-      <div className="panel" style={{ maxWidth: "800px", margin: "40px auto", textAlign: "center" }}>
-        <p className="dim">Verifying administrator credentials...</p>
-      </div>
+      <main className="main">
+        <div className="main-inner">
+          <p className="muted" role="status">Verifying administrator credentials…</p>
+        </div>
+      </main>
     );
   }
 
   if (isAdmin === false) {
     return (
-      <div className="panel" style={{ maxWidth: "560px", margin: "60px auto", textAlign: "center" }}>
-        <div style={{ display: "inline-flex", justifyContent: "center", marginBottom: "14px", color: "var(--dim)" }}>
-          <LockSkeletonIcon />
+      <main className="main">
+        <div className="main-inner">
+          <section className="card stack access-denied">
+            <span className="muted"><LockSkeletonIcon /></span>
+            <span className="label eyebrow danger">Admin only</span>
+            <h1 className="h2">Access restricted</h1>
+            <p className="muted">This control center requires administrator privileges.</p>
+            <div>
+              <Link href="/dashboard" className="btn">Return to My files</Link>
+            </div>
+          </section>
         </div>
-        <h2 style={{ marginBottom: "8px" }}>Access Restricted</h2>
-        <p className="dim" style={{ marginBottom: "24px" }}>
-          This control plane requires administrator privileges.
-        </p>
-        <Link href="/dashboard" className="btn btn-primary">
-          Return to My Files
-        </Link>
-      </div>
+      </main>
     );
   }
 
+  const healthy = health?.status === "healthy";
+
   return (
-    <div style={{ maxWidth: "1200px", margin: "0 auto", padding: "16px 8px 60px" }}>
-      {/* Top Header */}
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", flexWrap: "wrap", gap: "16px", marginBottom: "24px" }}>
-        <div>
-          <span className="eyebrow">Platform Control Center</span>
-          <h1 style={{ margin: "4px 0 0", fontSize: "1.75rem", fontWeight: "600", letterSpacing: "-0.02em" }}>Admin Dashboard</h1>
+    <main className="main">
+      <div className="main-inner">
+        <PageHead
+          eyebrow="Platform control center"
+          title="Admin dashboard"
+          actions={
+            <>
+              {health && (
+                <span className={`badge ${healthy ? "ready" : "processing"}`} role="status">
+                  {healthy ? "All systems healthy" : "Degraded"}
+                </span>
+              )}
+              <button type="button" onClick={loadData} disabled={refreshing} className="btn secondary small">
+                <RefreshSkeletonIcon />
+                <span>{refreshing ? "Refreshing…" : "Refresh"}</span>
+              </button>
+            </>
+          }
+        />
+
+        {actionError && (
+          <div className="callout alert" role="alert">
+            {actionError}
+          </div>
+        )}
+
+        <AdminKpiCards metrics={metrics} />
+
+        <div className="split-main">
+          <AdminActivityChart timeline={metrics?.timeline} />
+          {health && <AdminInfrastructurePanel health={health} />}
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-          {health && (
-            <div
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "8px",
-                padding: "6px 12px",
-                background: "var(--surface)",
-                border: "1px solid var(--border)",
-                borderRadius: "6px",
-                fontSize: "0.82rem",
-              }}
-            >
-              <span
-                style={{
-                  width: "6px",
-                  height: "6px",
-                  borderRadius: "50%",
-                  background: health.status === "healthy" ? "#10b981" : "var(--dim)",
-                }}
-              />
-              <span style={{ color: "var(--fg)" }}>
-                {health.status === "healthy" ? "Operational" : "Degraded"}
-              </span>
-            </div>
-          )}
-          <button
-            onClick={loadData}
-            disabled={refreshing}
-            className="btn btn-secondary"
-            style={{ fontSize: "0.82rem", padding: "6px 12px", display: "inline-flex", alignItems: "center", gap: "6px" }}
-          >
-            <RefreshSkeletonIcon />
-            <span>{refreshing ? "Refreshing..." : "Refresh"}</span>
-          </button>
-        </div>
+
+        <AdminUserTable
+          users={users}
+          currentUserId={currentUserId}
+          actionLoadingId={actionLoadingId}
+          onToggleRole={handleToggleRole}
+          onToggleStatus={handleToggleStatus}
+        />
       </div>
-
-      {actionError && (
-        <div
-          style={{
-            padding: "10px 14px",
-            marginBottom: "20px",
-            background: "transparent",
-            border: "1px solid rgba(239, 68, 68, 0.4)",
-            borderRadius: "6px",
-            color: "#f87171",
-            fontSize: "0.85rem",
-          }}
-        >
-          {actionError}
-        </div>
-      )}
-
-      {/* KPI Cards */}
-      <AdminKpiCards metrics={metrics} />
-
-      {/* Infrastructure & Queue Health */}
-      {health && <AdminInfrastructurePanel health={health} />}
-
-      {/* Activity Timeline Chart */}
-      <AdminActivityChart timeline={metrics?.timeline} />
-
-      {/* User Directory Table */}
-      <AdminUserTable
-        users={users}
-        currentUserId={currentUserId}
-        actionLoadingId={actionLoadingId}
-        onToggleRole={handleToggleRole}
-        onToggleStatus={handleToggleStatus}
-      />
-    </div>
+    </main>
   );
 }

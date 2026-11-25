@@ -19,36 +19,321 @@ type Share = {
 };
 
 /** What is being shared: one file, or a whole folder (gallery, incl. subfolders). */
-export type ShareTarget = { kind: "file"; id: string; isImage: boolean; watermarkEnabled?: boolean } | { kind: "folder"; id: string };
+export type ShareTarget =
+  | { kind: "file"; id: string; name?: string; isImage: boolean; watermarkEnabled?: boolean }
+  | { kind: "folder"; id: string; name?: string };
 
-const fmtDate = (s: string) => new Date(s).toLocaleString();
+const fmtDate = (s: string) => new Date(s).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 
 const VERIFY_HINT = "Verify your email address to have links emailed for you. You can still create a link and send it yourself.";
 
 type Issued = { link: string; to: string; emailed: boolean; blocked?: string };
 
-/** The API's 403 for an emailed share from an unverified account. */
 const isVerifyEmailRefusal = (err: unknown): err is ApiError =>
   err instanceof ApiError && err.status === 403 && /verify your email/i.test(err.message);
 
-export default function SharePanel({ target, onChanged, onError }: {
-  target: ShareTarget; onChanged: () => void; onError: (e: unknown) => void;
+function resolveHeading(gallery: boolean, displayName?: string): string {
+  if (gallery) {
+    return displayName ? `Share “${displayName}” as a gallery` : "Share folder as a gallery";
+  }
+  return displayName ? `Share “${displayName}”` : "Share file";
+}
+
+function resolveWatermarkEnabled(target: ShareTarget): boolean {
+  if (target.kind !== "file") return true;
+  return target.watermarkEnabled ?? true;
+}
+
+function buildSharePayload(
+  form: FormData,
+  target: ShareTarget,
+  canProof: boolean,
+  mode: "proof" | "original",
+  canEmail: boolean,
+) {
+  const chosen = canProof ? mode : "original";
+  const targetRef = target.kind === "folder" ? { folder_id: target.id } : { package_id: target.id };
+  const proofField = chosen === "proof" ? { proof_px: Number(form.get("proof_px")) } : {};
+  return {
+    ...targetRef,
+    recipient_email: String(form.get("email")),
+    max_downloads: Number(form.get("max")),
+    expires_at: new Date(Date.now() + Number(form.get("days")) * 86_400_000).toISOString(),
+    email_link: canEmail && form.get("notify") === "on",
+    mode: chosen,
+    ...proofField,
+  };
+}
+
+function IssuedCallout({ issued }: { issued: Issued }) {
+  const [copied, setCopied] = useState(false);
+
+  return (
+    <div className="callout stack">
+      <span className="note">
+        {issued.emailed ? (
+          <>Link emailed to <b>{issued.to}</b>. </>
+        ) : (
+          <>
+            Link for <b>{issued.to}</b> <b>was not emailed</b>
+            {issued.blocked ? <> ({issued.blocked.toLowerCase()})</> : null}; send it yourself.{" "}
+          </>
+        )}
+        It isn&apos;t stored, so this is the only time it&apos;s shown. Lost it? Use <b>New link</b>.
+      </span>
+      <code className="code-box">{issued.link}</code>
+      <div className="row">
+        <button
+          type="button"
+          className="btn secondary small"
+          onClick={() => navigator.clipboard.writeText(issued.link).then(() => setCopied(true))}
+        >
+          {copied ? "Copied" : "Copy link"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ShareRowActions({
+  share,
+  onRelease,
+  onRotate,
+  onRevoke,
+}: {
+  share: Share;
+  onRelease: (s: Share) => void;
+  onRotate: (s: Share) => void;
+  onRevoke: (id: string) => void;
+}) {
+  if (share.status !== "ACTIVE") return null;
+  return (
+    <div className="row">
+      {share.mode === "proof" && (
+        <button type="button" className="btn small" onClick={() => onRelease(share)}>Release originals</button>
+      )}
+      <button type="button" className="btn secondary small" onClick={() => onRotate(share)}>New link</button>
+      <button type="button" className="btn danger small" onClick={() => onRevoke(share.share_id)}>Revoke</button>
+    </div>
+  );
+}
+
+function ShareHistoryTable({
+  shares,
+  gallery,
+  onRelease,
+  onRotate,
+  onRevoke,
+}: {
+  shares: Share[];
+  gallery: boolean;
+  onRelease: (s: Share) => void;
+  onRotate: (s: Share) => void;
+  onRevoke: (id: string) => void;
+}) {
+  if (shares.length === 0) return null;
+  return (
+    <div className="table-wrap">
+      <table className="table">
+        <thead>
+          <tr><th>Recipient</th><th>Sends</th><th>Status</th><th>Downloads</th><th>Expires</th><th /></tr>
+        </thead>
+        <tbody>
+          {shares.map((s) => (
+            <tr key={s.share_id}>
+              <td data-label="Recipient" className="span">
+                {s.recipient_email}
+                {s.gallery && !gallery && <div className="small muted">via gallery “{s.title}”</div>}
+              </td>
+              <td data-label="Sends">
+                <span className={`badge mode-${s.mode}`}>{s.mode === "proof" ? `proof ${s.proof_px}px` : "original"}</span>
+                {s.gallery && <div className="small muted">{s.items} files</div>}
+              </td>
+              <td data-label="Status"><span className={`badge ${s.status}`}>{s.status}</span></td>
+              <td data-label="Downloads">
+                {s.gallery ? `${s.downloads} total · ${s.max_downloads}/file` : `${s.downloads} / ${s.max_downloads}`}
+              </td>
+              <td data-label="Expires" className="mono">{fmtDate(s.expires_at)}</td>
+              <td className="num">
+                <ShareRowActions share={s} onRelease={onRelease} onRotate={onRotate} onRevoke={onRevoke} />
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function ProofFields({
+  canProof,
+  gallery,
+  mode,
+  onModeChange,
+}: {
+  canProof: boolean;
+  gallery: boolean;
+  mode: "proof" | "original";
+  onModeChange: (m: "proof" | "original") => void;
+}) {
+  if (!canProof) return null;
+  return (
+    <>
+      <label className="field">
+        <span>Send as</span>
+        <select className="input" value={mode} onChange={(e) => onModeChange(e.target.value as "proof" | "original")}>
+          <option value="proof">{gallery ? "Proofs (images only)" : "Proof"}</option>
+          <option value="original">{gallery ? "Full originals" : "Full original"}</option>
+        </select>
+      </label>
+      {mode === "proof" && (
+        <label className="field">
+          <span>Proof size</span>
+          <select name="proof_px" defaultValue="1200" className="input">
+            <option value="800">800 px</option>
+            <option value="1200">1200 px</option>
+            <option value="1600">1600 px</option>
+            <option value="2500">2500 px</option>
+            <option value="5000">5000 px (Enterprise High-Res)</option>
+          </select>
+        </label>
+      )}
+    </>
+  );
+}
+
+function WatermarkToggle({
+  show,
+  enabled,
+  busy,
+  onToggle,
+}: {
+  show: boolean;
+  enabled: boolean;
+  busy: boolean;
+  onToggle: () => void;
+}) {
+  if (!show) return null;
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={enabled}
+      className={`toggle${enabled ? "" : " off"}`}
+      onClick={onToggle}
+      disabled={busy}
+    >
+      <i aria-hidden="true" />
+      <span>Forensic watermark</span>
+    </button>
+  );
+}
+
+function ShareNotices({ gallery, watermarkOff }: { gallery: boolean; watermarkOff: boolean }) {
+  return (
+    <>
+      {gallery && (
+        <p className="small muted">
+          Shares every ready file in this folder and its subfolders as one gallery. Files added later aren&apos;t included.
+        </p>
+      )}
+      {watermarkOff && (
+        <div className="callout">
+          <p className="small">
+            Notice: Watermarking is toggled off for this image. Recipients will download the original unmodified file.
+          </p>
+        </div>
+      )}
+    </>
+  );
+}
+
+function ShareForm({
+  gallery,
+  canProof,
+  mode,
+  onModeChange,
+  canEmail,
+  busy,
+  showWmToggle,
+  wmEnabled,
+  wmBusy,
+  onToggleWatermark,
+  onSubmit,
+}: {
+  gallery: boolean;
+  canProof: boolean;
+  mode: "proof" | "original";
+  onModeChange: (m: "proof" | "original") => void;
+  canEmail: boolean;
+  busy: boolean;
+  showWmToggle: boolean;
+  wmEnabled: boolean;
+  wmBusy: boolean;
+  onToggleWatermark: () => void;
+  onSubmit: (e: React.FormEvent<HTMLFormElement>) => void;
+}) {
+  return (
+    <form className="stack" onSubmit={onSubmit}>
+      <div className="share-form">
+        <label className="field">
+          <span>Recipient</span>
+          <input className="input" name="email" type="email" placeholder="client@example.com" required />
+        </label>
+        <label className="field">
+          <span>{gallery ? "Downloads per file" : "Downloads"}</span>
+          <input className="input" name="max" type="number" min={1} max={100} defaultValue={3} />
+        </label>
+        <label className="field">
+          <span>Expires (days)</span>
+          <input className="input" name="days" type="number" min={1} max={30} defaultValue={7} />
+        </label>
+        <ProofFields canProof={canProof} gallery={gallery} mode={mode} onModeChange={onModeChange} />
+      </div>
+      <div className="share-controls">
+        <div className="share-controls-options">
+          <WatermarkToggle show={showWmToggle} enabled={wmEnabled} busy={wmBusy} onToggle={onToggleWatermark} />
+          <label className="share-notify-label">
+            {/* key: re-mount with the right default once verification status is known */}
+            <input key={String(canEmail)} name="notify" type="checkbox" defaultChecked={canEmail} disabled={!canEmail} />
+            <span>Email the link to the recipient</span>
+          </label>
+        </div>
+        <button disabled={busy} className="btn share-submit-btn">{busy ? "Creating…" : "Create link"}</button>
+      </div>
+    </form>
+  );
+}
+
+export default function SharePanel({
+  target,
+  title,
+  onClose,
+  onToggleWatermark,
+  onChanged,
+  onError,
+}: {
+  target: ShareTarget;
+  title?: string;
+  onClose?: () => void;
+  onToggleWatermark?: () => void | Promise<void>;
+  onChanged: () => void;
+  onError: (e: unknown) => void;
 }) {
   const [shares, setShares] = useState<Share[]>([]);
   const [issued, setIssued] = useState<Issued | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  // Unverified accounts can't have links emailed (the API refuses with 403); null = unknown
   const emailVerified = useEmailVerified();
   const canEmail = emailVerified !== false;
-  const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [wmBusy, setWmBusy] = useState(false);
   const [mode, setMode] = useState<"proof" | "original">("proof");
 
   const gallery = target.kind === "folder";
-  const wmEnabled = target.kind === "file" ? (target.watermarkEnabled ?? true) : true;
-  // Folders may hold images: offer proofs (non-images and unwatermarked images are delivered as originals)
-  const canProof = gallery || (target.isImage && wmEnabled);
+  const wmEnabled = resolveWatermarkEnabled(target);
+  const canProof = gallery || (target.kind === "file" && target.isImage && wmEnabled);
   const query = gallery ? `folder_id=${target.id}` : `package_id=${target.id}`;
+  const heading = resolveHeading(gallery, title ?? target.name);
 
   const load = useCallback(
     () => api<Share[]>(`/shares?${query}`).then(setShares).catch(onError),
@@ -56,35 +341,27 @@ export default function SharePanel({ target, onChanged, onError }: {
   );
   useEffect(() => { load(); }, [load]);
 
+  async function toggleWatermark() {
+    if (!onToggleWatermark || wmBusy) return;
+    setWmBusy(true);
+    try { await onToggleWatermark(); } finally { setWmBusy(false); }
+  }
+
   async function create(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    const form = new FormData(e.currentTarget);
-    const days = Number(form.get("days"));
+    const formEl = e.currentTarget;
+    const payload = buildSharePayload(new FormData(formEl), target, canProof, mode, canEmail);
     setBusy(true);
     setNotice(null);
     try {
-      const to = String(form.get("email"));
-      const chosen = canProof ? mode : "original";
-      const r = await post<{ link: string; emailed: boolean }>("/shares", {
-        ...(gallery ? { folder_id: target.id } : { package_id: target.id }),
-        recipient_email: to,
-        max_downloads: Number(form.get("max")),
-        expires_at: new Date(Date.now() + days * 86_400_000).toISOString(),
-        email_link: canEmail && form.get("notify") === "on",
-        mode: chosen,
-        ...(chosen === "proof" ? { proof_px: Number(form.get("proof_px")) } : {}),
-      });
-      setIssued({ link: r.link, to, emailed: r.emailed });
-      setCopied(false);
-      (e.target as HTMLFormElement).reset();
+      const r = await post<{ link: string; emailed: boolean }>("/shares", payload);
+      setIssued({ link: r.link, to: payload.recipient_email, emailed: r.emailed });
+      formEl.reset();
       load();
       onChanged();
     } catch (err) {
-      if (isVerifyEmailRefusal(err)) {
-        setNotice(`${err.message}. Untick “Email the link” to create a link you send yourself.`);
-      } else {
-        onError(err);
-      }
+      if (isVerifyEmailRefusal(err)) setNotice(`${err.message}. Untick “Email the link” to create a link you send yourself.`);
+      else onError(err);
     } finally {
       setBusy(false);
     }
@@ -95,10 +372,7 @@ export default function SharePanel({ target, onChanged, onError }: {
     try {
       const r = await post<{ link: string; emailed: boolean; email_blocked?: string }>(`/shares/${s.share_id}/rotate`);
       setIssued({ link: r.link, to: s.recipient_email, emailed: r.emailed, blocked: r.email_blocked });
-      setCopied(false);
-    } catch (err) {
-      onError(err);
-    }
+    } catch (err) { onError(err); }
   }
 
   async function release(s: Share) {
@@ -115,105 +389,36 @@ export default function SharePanel({ target, onChanged, onError }: {
     onChanged();
   }
 
+  const isImgFile = target.kind === "file" && target.isImage;
+
   return (
-    <div className="stack" style={{ padding: "8px 0" }}>
-      {gallery && (
-        <p className="muted" style={{ margin: 0, fontSize: 14 }}>
-          Shares every ready file in this folder and its subfolders as one gallery. Files added later aren&apos;t included.
-        </p>
-      )}
-      {target.kind === "file" && target.isImage && !wmEnabled && (
-        <p className="muted" style={{ margin: 0, fontSize: 13, color: "var(--accent, #6366f1)" }}>
-          Notice: Watermarking is toggled off for this image. Recipients will download the original unmodified file.
-        </p>
-      )}
-      <form className="row share-form" onSubmit={create}>
-        <input name="email" type="email" placeholder="client@example.com" required className="share-email-input" />
-        <label>{gallery ? "Downloads per file" : "Downloads"}<input name="max" type="number" min={1} max={100} defaultValue={3} style={{ width: 80 }} /></label>
-        <label>Expires (days)<input name="days" type="number" min={1} max={30} defaultValue={7} style={{ width: 80 }} /></label>
-        {canProof && (
-          <label>
-            Send as
-            <select className="select" value={mode} onChange={(e) => setMode(e.target.value as "proof" | "original")}>
-              <option value="proof">{gallery ? "Proofs (images only)" : "Proof"}</option>
-              <option value="original">{gallery ? "Full originals" : "Full original"}</option>
-            </select>
-          </label>
-        )}
-        {canProof && mode === "proof" && (
-          <label>
-            Proof size
-            <select name="proof_px" defaultValue="1200" className="select">
-              <option value="800">800 px</option>
-              <option value="1200">1200 px</option>
-              <option value="1600">1600 px</option>
-              <option value="2500">2500 px</option>
-              <option value="5000">5000 px (Enterprise High-Res)</option>
-            </select>
-          </label>
-        )}
-        <button disabled={busy} className="share-submit-btn">{busy ? "Creating…" : "Create link"}</button>
-        <label className="row share-notify-label">
-          {/* key: re-mount with the right default once verification status is known */}
-          <input key={String(canEmail)} name="notify" type="checkbox" defaultChecked={canEmail} disabled={!canEmail} />
-          <span>Email the link to the recipient</span>
-        </label>
-      </form>
-      {!canEmail && <p className="muted small-print share-verify-hint" style={{ margin: 0 }}>{VERIFY_HINT}</p>}
-      {notice && <p className="error" style={{ margin: 0 }}>{notice}</p>}
-
-      {issued && (
-        <div className="callout stack">
-          <span className="note">
-            {issued.emailed
-              ? <>Link emailed to <b>{issued.to}</b>. </>
-              : <>Link for <b>{issued.to}</b> <b>was not emailed</b>{issued.blocked ? <> ({issued.blocked.toLowerCase()})</> : null}; send it yourself. </>}
-            It isn&apos;t stored, so this is the only time it&apos;s shown. Lost it? Use <b>New link</b>.
-          </span>
-          <code className="link">{issued.link}</code>
-          <div className="row">
-            <button className="secondary small" onClick={() => navigator.clipboard.writeText(issued.link).then(() => setCopied(true))}>
-              {copied ? "Copied" : "Copy link"}
-            </button>
-          </div>
+    <section className="share-panel" aria-label="Share">
+      <div className="page-head share-panel-head">
+        <div className="titles">
+          <span className="label eyebrow">Share</span>
+          <h2 className="h2 share-panel-title">{heading}</h2>
         </div>
-      )}
+        {onClose && <button type="button" className="btn secondary small" onClick={onClose}>Close</button>}
+      </div>
 
-      {shares.length > 0 && (
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr><th>Recipient</th><th>Sends</th><th>Status</th><th>Downloads</th><th>Expires</th><th /></tr>
-            </thead>
-            <tbody>
-              {shares.map((s) => (
-                <tr key={s.share_id}>
-                  <td>
-                    {s.recipient_email}
-                    {s.gallery && !gallery && <div className="muted" style={{ fontSize: 12 }}>via gallery “{s.title}”</div>}
-                  </td>
-                  <td>
-                    <span className={`badge mode-${s.mode}`}>{s.mode === "proof" ? `proof ${s.proof_px}px` : "original"}</span>
-                    {s.gallery && <div className="muted" style={{ fontSize: 12 }}>{s.items} files</div>}
-                  </td>
-                  <td><span className={`badge ${s.status}`}>{s.status}</span></td>
-                  <td>{s.gallery ? `${s.downloads} total · ${s.max_downloads}/file` : `${s.downloads} / ${s.max_downloads}`}</td>
-                  <td>{fmtDate(s.expires_at)}</td>
-                  <td style={{ textAlign: "right" }}>
-                    {s.status === "ACTIVE" && (
-                      <div className="row" style={{ justifyContent: "flex-end" }}>
-                        {s.mode === "proof" && <button className="small" onClick={() => release(s)}>Release originals</button>}
-                        <button className="secondary small" onClick={() => rotate(s)}>New link</button>
-                        <button className="danger small" onClick={() => revoke(s.share_id)}>Revoke</button>
-                      </div>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </div>
+      <ShareNotices gallery={gallery} watermarkOff={isImgFile && !wmEnabled} />
+      <ShareForm
+        gallery={gallery}
+        canProof={canProof}
+        mode={mode}
+        onModeChange={setMode}
+        canEmail={canEmail}
+        busy={busy}
+        showWmToggle={isImgFile && Boolean(onToggleWatermark)}
+        wmEnabled={wmEnabled}
+        wmBusy={wmBusy}
+        onToggleWatermark={toggleWatermark}
+        onSubmit={create}
+      />
+      {!canEmail && <p className="muted small share-verify-hint">{VERIFY_HINT}</p>}
+      {notice && <p className="error">{notice}</p>}
+      {issued && <IssuedCallout key={issued.link} issued={issued} />}
+      <ShareHistoryTable shares={shares} gallery={gallery} onRelease={release} onRotate={rotate} onRevoke={revoke} />
+    </section>
   );
 }

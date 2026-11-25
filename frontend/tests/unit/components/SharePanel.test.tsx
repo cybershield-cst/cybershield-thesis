@@ -77,6 +77,27 @@ describe("SharePanel", () => {
     expect(f).toHaveBeenCalledWith("http://api.test/shares?package_id=p1", expect.anything());
   });
 
+  it("renders the Share header with filename, close button, and forensic watermark switch", async () => {
+    mockFetch([{ path: /^\/shares\?/, body: [] }]);
+    const onClose = vi.fn();
+    const onToggleWatermark = vi.fn();
+    render(
+      <SharePanel
+        target={{ kind: "file", id: "p1", name: "harbour_dawn.tif", isImage: true, watermarkEnabled: true }}
+        onClose={onClose}
+        onToggleWatermark={onToggleWatermark}
+        {...props()}
+      />,
+    );
+    expect(await screen.findByRole("heading", { name: "Share “harbour_dawn.tif”" })).toBeInTheDocument();
+    const toggle = screen.getByRole("switch", { name: "Forensic watermark" });
+    expect(toggle).toHaveAttribute("aria-checked", "true");
+    await userEvent.click(toggle);
+    expect(onToggleWatermark).toHaveBeenCalledTimes(1);
+    await userEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it("uses folder query and gallery labels for folders", async () => {
     mockFetch([{ path: "/shares?folder_id=f1", body: [share({ gallery: true, items: 4, downloads: 2 })] }]);
     render(<SharePanel target={{ kind: "folder", id: "f1" }} {...props()} />);

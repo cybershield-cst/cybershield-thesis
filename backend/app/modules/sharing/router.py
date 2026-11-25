@@ -68,7 +68,7 @@ OTP_MAX_ATTEMPTS = 5
 DOWNLOAD_TOKEN_TTL = timedelta(minutes=15)
 MAX_SHARE_LIFETIME = timedelta(days=30)
 MAX_GALLERY_ITEMS = 1000
-IMAGE_NAME = re.compile(r"\.(png|jpe?g|webp|tiff?|bmp|hei[cf])$", re.IGNORECASE)
+IMAGE_NAME = re.compile(r"\.(png|jpe?g|webp|tiff?|bmp|hei[cf]|mpo)$", re.IGNORECASE)
 GONE = "This link is invalid or no longer available"
 
 
@@ -163,8 +163,11 @@ def _validate_package_ready(pkg: dict) -> None:
 
 
 def _validate_package_mode(pkg: dict, mode: str) -> None:
-    if mode == "proof" and not IMAGE_NAME.search(pkg["file_name"]):
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Proofs are only available for images")
+    if mode == "proof":
+        if not IMAGE_NAME.search(pkg["file_name"]):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Proofs are only available for images")
+        if not pkg.get("watermark_enabled", True):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Proofs require watermarking to be enabled")
 
 
 def _validate_package_shareable(pkg: dict, mode: str) -> None:
@@ -174,7 +177,7 @@ def _validate_package_shareable(pkg: dict, mode: str) -> None:
 
 def _share_single_package(db: Session, package_id: UUID, mode: str, user_id: UUID) -> tuple[list[dict], str]:
     rows = db.execute(
-        text("SELECT package_id, file_name, sealed_dek, status, rights_confirmed_at FROM transfer_packages "
+        text("SELECT package_id, file_name, sealed_dek, status, rights_confirmed_at, watermark_enabled FROM transfer_packages "
              "WHERE package_id = :id AND sender_id = :uid"),
         {"id": package_id, "uid": user_id},
     ).mappings().all()
@@ -182,6 +185,10 @@ def _share_single_package(db: Session, package_id: UUID, mode: str, user_id: UUI
         raise HTTPException(status.HTTP_404_NOT_FOUND, "File not found")
     _validate_package_shareable(rows[0], mode)
     return [dict(r) for r in rows], rows[0]["file_name"]
+
+
+def _filter_proof_items(rows) -> list:
+    return [r for r in rows if IMAGE_NAME.search(r["file_name"]) and r.get("watermark_enabled", True)]
 
 
 def _share_folder_packages(db: Session, folder_id: UUID | None, mode: str, user: dict) -> tuple[list[dict], str]:
@@ -192,7 +199,7 @@ def _share_folder_packages(db: Session, folder_id: UUID | None, mode: str, user:
             "WITH RECURSIVE down AS ("
             "  SELECT folder_id FROM folders WHERE folder_id = :f AND owner_id = :uid "
             "  UNION ALL SELECT f.folder_id FROM folders f JOIN down d ON f.parent_id = d.folder_id"
-            ") SELECT package_id, file_name, sealed_dek FROM transfer_packages "
+            ") SELECT package_id, file_name, sealed_dek, watermark_enabled FROM transfer_packages "
             "WHERE folder_id IN (SELECT folder_id FROM down) AND sender_id = :uid "
             "  AND status = 'READY' AND sealed_dek IS NOT NULL "
             "  AND rights_confirmed_at IS NOT NULL "
@@ -201,9 +208,9 @@ def _share_folder_packages(db: Session, folder_id: UUID | None, mode: str, user:
         {"f": folder_id, "uid": user["user_id"], "lim": MAX_GALLERY_ITEMS + 1},
     ).mappings().all()
     if mode == "proof":
-        rows = [r for r in rows if IMAGE_NAME.search(r["file_name"])]
+        rows = _filter_proof_items(rows)
     if not rows:
-        msg = ("No shareable images in this folder (ready, with rights confirmed)"
+        msg = ("No shareable watermarked images in this folder (ready, with rights confirmed and watermark enabled)"
                if mode == "proof" else "No shareable files in this folder (ready, with rights confirmed)")
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, msg)
     if len(rows) > MAX_GALLERY_ITEMS:
@@ -552,10 +559,13 @@ def _send_email(to: str, subject: str, text_body: str, html_body: str, *, dev_lo
         return True
     resend.api_key = settings.resend_api_key.get_secret_value()
     try:
-        resend.Emails.send({
+        payload: dict = {
             "from": settings.email_from, "to": [to], "subject": subject,
             "text": text_body, "html": html_body,
-        })
+        }
+        if f"cid:{email_templates.LOGO_CID}" in html_body:
+            payload["attachments"] = [dict(email_templates.logo_attachment())]
+        resend.Emails.send(payload)
         return True
     except resend.exceptions.ResendError:
         # Not the subject: the code email's subject contains the one-time code
@@ -583,7 +593,7 @@ def _send_code(email: str, code: str, what: str) -> None:
             code=code,
             paragraphs=[f"Use it to open {what}. It expires in {minutes} minutes and works once."],
             note="If you weren't expecting files, ignore this email.",
-        ), settings.frontend_origin),
+        )),
         dev_log=f"recipient code for {email}: {code}",
     )
     if not sent:
@@ -610,7 +620,7 @@ def _email_link(to: str, link: str, sender_email: str, what: str, expires_at: da
             button=("Open secure download", link),
             details=[("Link expires", expires)],
             note="Your copies are watermarked to you, so please don't forward this link.",
-        ), settings.frontend_origin),
+        )),
         dev_log=f"share link for {to}: {link}",
     )
 

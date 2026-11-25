@@ -11,6 +11,11 @@ type Account = { email: string; display_name: string | null; created_at: string;
 
 const fmt = (s: string) => new Date(s).toLocaleDateString(undefined, { dateStyle: "long" });
 
+function isSessionExpired(err: unknown): boolean {
+  if (!(err instanceof ApiError) || err.status !== 401) return false;
+  return !/password|code/i.test(err.message);
+}
+
 export default function AccountPage() {
   const router = useRouter();
   const [acct, setAcct] = useState<Account | null>(null);
@@ -18,7 +23,7 @@ export default function AccountPage() {
 
   const guard = useCallback(
     (err: unknown) => {
-      if (err instanceof ApiError && err.status === 401 && !String((err as Error).message).match(/password|code/i)) router.push("/login");
+      if (isSessionExpired(err)) router.push("/login");
       else setError((err as Error).message);
     },
     [router],

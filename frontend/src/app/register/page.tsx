@@ -8,6 +8,85 @@ import RecoveryCodes from "@/components/RecoveryCodes";
 import Turnstile, { useTurnstile } from "@/components/Turnstile";
 import { post } from "@/lib/api";
 
+function TwoFactorSetupView({
+  qr,
+  secret,
+  codes,
+  recoveryKey,
+  email,
+  saved,
+  onSavedChange,
+}: {
+  qr: string;
+  secret: string | null;
+  codes: string[];
+  recoveryKey: string;
+  email: string;
+  saved: boolean;
+  onSavedChange: (v: boolean) => void;
+}) {
+  return (
+    <AuthShell
+      artLabel="Two-factor"
+      artTitle="Two keys, never one."
+      artText="Your password plus your phone. If you ever lose both, your recovery key is the only way back in."
+      artPoints={[
+        "Shown once. We can't show it again",
+        "Store codes somewhere offline",
+        "Each recovery code works one time",
+      ]}
+    >
+      <div className="steps" aria-hidden="true">
+        <i className="on" />
+        <i className="on" />
+      </div>
+
+      <div className="titles">
+        <span className="label eyebrow">Two-factor</span>
+        <h1 className="h1">Set up your authenticator</h1>
+      </div>
+
+      <div className="callout alert">
+        <p><b>Everything on this page is shown only once.</b></p>
+        <p>Save it before you continue.</p>
+      </div>
+
+      <div className="stack">
+        <h2 className="h3">1. Scan the QR code</h2>
+        <p className="small muted">
+          Use Google Authenticator, 1Password or similar. You&apos;ll enter its 6-digit code every time you sign in.
+        </p>
+        <div className="qr-row">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img className="qr-img" src={qr} alt="Authenticator QR code" width={168} height={168} />
+          <div className="stack-sm">
+            <span className="small muted">Or enter the key manually:</span>
+            <code className="code-box">{secret}</code>
+          </div>
+        </div>
+      </div>
+
+      <div className="stack">
+        <h2 className="h3">2. Save your recovery key and codes</h2>
+        <p className="small muted">
+          The <b>recovery key</b> resets a forgotten password without losing your files. Each <b>recovery code</b> signs you in once if you lose your phone.
+        </p>
+        <RecoveryCodes codes={codes} recoveryKey={recoveryKey} email={email} />
+        <label className="check">
+          <input type="checkbox" checked={saved} onChange={(e) => onSavedChange(e.target.checked)} />
+          <span>I&apos;ve saved my recovery key and codes</span>
+        </label>
+      </div>
+
+      {saved ? (
+        <Link href="/login" className="btn block">Continue to sign in →</Link>
+      ) : (
+        <span className="small muted">Save your recovery key and codes to continue.</span>
+      )}
+    </AuthShell>
+  );
+}
+
 export default function RegisterPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -50,64 +129,15 @@ export default function RegisterPage() {
 
   if (qr) {
     return (
-      <AuthShell
-        artLabel="Two-factor"
-        artTitle="Two keys, never one."
-        artText="Your password plus your phone. If you ever lose both, your recovery key is the only way back in."
-        artPoints={[
-          "Shown once. We can't show it again",
-          "Store codes somewhere offline",
-          "Each recovery code works one time",
-        ]}
-      >
-        <div className="steps" aria-hidden="true">
-          <i className="on" />
-          <i className="on" />
-        </div>
-
-        <div className="titles">
-          <span className="label eyebrow">Two-factor</span>
-          <h1 className="h1">Set up your authenticator</h1>
-        </div>
-
-        <div className="callout alert">
-          <p><b>Everything on this page is shown only once.</b></p>
-          <p>Save it before you continue.</p>
-        </div>
-
-        <div className="stack">
-          <h2 className="h3">1. Scan the QR code</h2>
-          <p className="small muted">
-            Use Google Authenticator, 1Password or similar. You&apos;ll enter its 6-digit code every time you sign in.
-          </p>
-          <div className="qr-row">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img className="qr-img" src={qr} alt="Authenticator QR code" width={168} height={168} />
-            <div className="stack-sm">
-              <span className="small muted">Or enter the key manually:</span>
-              <code className="code-box">{secret}</code>
-            </div>
-          </div>
-        </div>
-
-        <div className="stack">
-          <h2 className="h3">2. Save your recovery key and codes</h2>
-          <p className="small muted">
-            The <b>recovery key</b> resets a forgotten password without losing your files. Each <b>recovery code</b> signs you in once if you lose your phone.
-          </p>
-          <RecoveryCodes codes={codes} recoveryKey={recoveryKey} email={email} />
-          <label className="check">
-            <input type="checkbox" checked={saved} onChange={(e) => setSaved(e.target.checked)} />
-            <span>I&apos;ve saved my recovery key and codes</span>
-          </label>
-        </div>
-
-        {saved ? (
-          <Link href="/login" className="btn block">Continue to sign in →</Link>
-        ) : (
-          <span className="small muted">Save your recovery key and codes to continue.</span>
-        )}
-      </AuthShell>
+      <TwoFactorSetupView
+        qr={qr}
+        secret={secret}
+        codes={codes}
+        recoveryKey={recoveryKey}
+        email={email}
+        saved={saved}
+        onSavedChange={setSaved}
+      />
     );
   }
 

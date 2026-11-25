@@ -139,56 +139,119 @@ function getInitials(displayName?: string | null, email?: string | null): string
   return (em.slice(0, 2) || "CS").toUpperCase();
 }
 
-export default function SiteNav() {
-  const pathname = usePathname() ?? "/";
-  const router = useRouter();
-  const [signedIn, setSignedIn] = useState<boolean | null>(null);
-  const [isAdmin, setIsAdmin] = useState(false);
-  const [email, setEmail] = useState<string>("");
-  const [displayName, setDisplayName] = useState<string | null>(null);
+function getWhoLabel(displayName: string | null, email: string): string {
+  const trimmed = displayName?.trim();
+  if (trimmed) return trimmed;
+  return email ? email.split("@")[0] : "Vault";
+}
+
+function navItemsFor(signedIn: boolean | null): NavLinkItem[] {
+  if (signedIn === null) return [];
+  return signedIn ? APP_NAV_ITEMS : PUBLIC_NAV_ITEMS;
+}
+
+type SessionInfo = {
+  signedIn: boolean | null;
+  isAdmin: boolean;
+  email: string;
+  displayName: string | null;
+};
+
+const EMPTY_SESSION: SessionInfo = { signedIn: false, isAdmin: false, email: "", displayName: null };
+
+function useNavSession(pathname: string) {
+  const [session, setSession] = useState<SessionInfo>({
+    signedIn: null,
+    isAdmin: false,
+    email: "",
+    displayName: null,
+  });
 
   useEffect(() => {
     let cancelled = false;
     api<{ id?: string; email?: string; display_name?: string | null; is_admin?: boolean }>("/auth/me")
       .then((data) => {
-        if (!cancelled) {
-          setSignedIn(true);
-          setIsAdmin(Boolean(data?.is_admin));
-          setEmail(data?.email ?? "");
-          setDisplayName(data?.display_name ?? null);
-        }
+        if (cancelled) return;
+        setSession({
+          signedIn: true,
+          isAdmin: Boolean(data?.is_admin),
+          email: data?.email ?? "",
+          displayName: data?.display_name ?? null,
+        });
       })
       .catch(() => {
-        if (!cancelled) {
-          setSignedIn(false);
-          setIsAdmin(false);
-          setEmail("");
-          setDisplayName(null);
-        }
+        if (!cancelled) setSession(EMPTY_SESSION);
       });
     return () => {
       cancelled = true;
     };
   }, [pathname]);
 
+  return { session, clearSession: () => setSession(EMPTY_SESSION) };
+}
+
+function AdminNavSection({ cleanPath }: { cleanPath: string }) {
+  return (
+    <>
+      <span className="label nav-label">Admin</span>
+      <nav className="nav nav-admin" aria-label="Admin">
+        <Link href="/admin" title="Control center" {...activeProps("/admin", cleanPath)}>
+          <AdminIcon />
+          <span>Control center</span>
+        </Link>
+      </nav>
+    </>
+  );
+}
+
+function SidebarFooter({
+  displayName,
+  email,
+  onSignOut,
+}: {
+  displayName: string | null;
+  email: string;
+  onSignOut: () => void;
+}) {
+  return (
+    <div className="sidebar-foot">
+      <span className="avatar" aria-hidden="true">{getInitials(displayName, email)}</span>
+      <div className="who">
+        {getWhoLabel(displayName, email)}
+        {email && <span>{email}</span>}
+      </div>
+      <button
+        type="button"
+        className="btn secondary small sidebar-signout"
+        onClick={onSignOut}
+        aria-label="Sign out"
+        title="Sign out"
+      >
+        <SignOutIcon />
+        <span className="signout-label">Sign out</span>
+      </button>
+    </div>
+  );
+}
+
+export default function SiteNav() {
+  const pathname = usePathname() ?? "/";
+  const router = useRouter();
+  const { session, clearSession } = useNavSession(pathname);
+
   async function handleSignOut() {
     await post("/auth/logout").catch(() => {});
-    setSignedIn(false);
-    setIsAdmin(false);
-    setEmail("");
-    setDisplayName(null);
+    clearSession();
     router.push("/login");
   }
 
-  const navItems = signedIn === null ? [] : signedIn ? APP_NAV_ITEMS : PUBLIC_NAV_ITEMS;
+  const navItems = navItemsFor(session.signedIn);
   const cleanPath = normalizePath(pathname);
-  const initials = getInitials(displayName, email);
-  const whoLabel = displayName?.trim() || (email ? email.split("@")[0] : "Vault");
 
   return (
     <aside className="sidebar" aria-label="App navigation">
       <div className="sidebar-head">
-        <Link href={signedIn ? "/dashboard" : "/"} className="brand" title="CyberShield">
+        <Link href={session.signedIn ? "/dashboard" : "/"} className="brand" title="CyberShield">
           <Mark />
           <span>CyberShield</span>
         </Link>
@@ -203,36 +266,10 @@ export default function SiteNav() {
         ))}
       </nav>
 
-      {signedIn === true && isAdmin && (
-        <>
-          <span className="label nav-label">Admin</span>
-          <nav className="nav nav-admin" aria-label="Admin">
-            <Link href="/admin" title="Control center" {...activeProps("/admin", cleanPath)}>
-              <AdminIcon />
-              <span>Control center</span>
-            </Link>
-          </nav>
-        </>
-      )}
+      {session.signedIn === true && session.isAdmin && <AdminNavSection cleanPath={cleanPath} />}
 
-      {signedIn === true && (
-        <div className="sidebar-foot">
-          <span className="avatar" aria-hidden="true">{initials}</span>
-          <div className="who">
-            {whoLabel}
-            {email && <span>{email}</span>}
-          </div>
-          <button
-            type="button"
-            className="btn secondary small sidebar-signout"
-            onClick={handleSignOut}
-            aria-label="Sign out"
-            title="Sign out"
-          >
-            <SignOutIcon />
-            <span className="signout-label">Sign out</span>
-          </button>
-        </div>
+      {session.signedIn === true && (
+        <SidebarFooter displayName={session.displayName} email={session.email} onSignOut={handleSignOut} />
       )}
     </aside>
   );

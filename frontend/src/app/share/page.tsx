@@ -8,6 +8,252 @@ import { apiRaw, fileNameFrom, formatBytes, post, saveBlob } from "@/lib/api";
 type Claim = { title: string; gallery: boolean; items: number; proof: boolean; code_sent_to: string; downloads_per_file: number };
 type Item = { package_id: string; file_name: string; file_size_bytes: number; downloads_left: number; is_image: boolean };
 type Session = { token: string; download_token: string };
+type TurnstileHandle = ReturnType<typeof useTurnstile>;
+
+function readShareTokenFromLocation(): string | null {
+  const hashToken = window.location.hash.slice(1);
+  if (hashToken) return hashToken;
+  const sp = new URLSearchParams(window.location.search);
+  const queryToken = sp.get("token") || sp.get("t");
+  if (queryToken) return queryToken;
+  const path = decodeURIComponent(window.location.pathname);
+  const hashIdx = path.indexOf("#");
+  return hashIdx !== -1 ? path.slice(hashIdx + 1) || null : null;
+}
+
+function MissingTokenNotice() {
+  return (
+    <div className="callout alert">
+      <p className="err">This link is incomplete. Ask the sender to send it again.</p>
+    </div>
+  );
+}
+
+function ClaimCodeStep({
+  busy,
+  turnstile,
+  onRequestCode,
+}: {
+  busy: boolean;
+  turnstile: TurnstileHandle;
+  onRequestCode: () => void;
+}) {
+  return (
+    <div className="stack">
+      <p className="muted">
+        Someone has sent you protected files. To confirm it&apos;s you, we&apos;ll email a one-time code
+        to the address they were sent to.
+      </p>
+      <Turnstile {...turnstile.widgetProps} />
+      <button className="btn block" onClick={onRequestCode} disabled={busy || !turnstile.canSubmit}>
+        {busy ? "Checking link…" : turnstile.label("Email me a code")}
+      </button>
+    </div>
+  );
+}
+
+function VerifyOtpStep({
+  claim,
+  busy,
+  turnstile,
+  onVerify,
+  onRequestCode,
+}: {
+  claim: Claim;
+  busy: boolean;
+  turnstile: TurnstileHandle;
+  onVerify: (e: React.FormEvent<HTMLFormElement>) => void;
+  onRequestCode: () => void;
+}) {
+  return (
+    <form className="stack" method="post" action="#" onSubmit={onVerify}>
+      <p>
+        <b>{claim.title}</b>
+        {claim.gallery && <span className="muted"> · {claim.items} files</span>}
+      </p>
+      <label className="field">
+        <span>Code sent to {claim.code_sent_to}</span>
+        <input
+          name="code"
+          className="input code"
+          required
+          autoFocus
+          inputMode="numeric"
+          pattern="\d{6}"
+          maxLength={6}
+          autoComplete="one-time-code"
+        />
+      </label>
+      <button className="btn block" disabled={busy}>{busy ? "Verifying…" : "Verify"}</button>
+      <Turnstile {...turnstile.widgetProps} />
+      <button
+        type="button"
+        className="btn secondary block"
+        onClick={onRequestCode}
+        disabled={busy || !turnstile.canSubmit}
+      >
+        {turnstile.label("Send a new code")}
+      </button>
+    </form>
+  );
+}
+
+function GalleryItemCard({
+  session,
+  item,
+  busy,
+  onDownload,
+}: {
+  session: Session;
+  item: Item;
+  busy: boolean;
+  onDownload: (item: Item) => void;
+}) {
+  return (
+    <li className="gallery-card">
+      <Preview session={session} item={item} />
+      <div className="gallery-meta">
+        <span className="file-name" title={item.file_name}>
+          <span className="name-text">{item.file_name}</span>
+        </span>
+        <button
+          className="btn secondary small"
+          onClick={() => onDownload(item)}
+          disabled={busy || item.downloads_left <= 0}
+        >
+          {item.downloads_left <= 0 ? "Limit reached" : "Download"}
+        </button>
+      </div>
+    </li>
+  );
+}
+
+function SingleFileItemRow({
+  item,
+  busy,
+  onDownload,
+}: {
+  item: Item;
+  busy: boolean;
+  onDownload: (item: Item) => void;
+}) {
+  const exhausted = item.downloads_left <= 0;
+  const label = busy ? "Decrypting…" : exhausted ? "Limit reached" : "Download";
+  const countWord = item.downloads_left === 1 ? "download" : "downloads";
+  return (
+    <li className="stack-sm" style={{ padding: "12px 0", borderBottom: "1px solid var(--color-border)" }}>
+      <span className="small muted">
+        {item.file_name} · {formatBytes(item.file_size_bytes)} · {item.downloads_left} {countWord} left
+      </span>
+      <button className="btn block" onClick={() => onDownload(item)} disabled={busy || exhausted}>
+        {label}
+      </button>
+    </li>
+  );
+}
+
+function DownloadsStep({
+  claim,
+  items,
+  session,
+  inGallery,
+  busy,
+  progress,
+  onDownloadOne,
+  onDownloadAll,
+}: {
+  claim: Claim;
+  items: Item[];
+  session: Session;
+  inGallery: boolean;
+  busy: boolean;
+  progress: string | null;
+  onDownloadOne: (item: Item) => void;
+  onDownloadAll: () => void;
+}) {
+  const fileWord = items.length === 1 ? "file" : "files";
+  const perFileWord = claim.downloads_per_file === 1 ? "time" : "times";
+  return (
+    <div className="stack">
+      <div className="row" style={{ justifyContent: "space-between" }}>
+        <p>
+          <b>{claim.title}</b> <span className="muted">· {items.length} {fileWord}</span>
+        </p>
+        {items.length > 1 && (
+          <button
+            className="btn small"
+            onClick={onDownloadAll}
+            disabled={busy || items.every((i) => i.downloads_left <= 0)}
+          >
+            {progress ?? "Download all"}
+          </button>
+        )}
+      </div>
+      <p className="small muted">
+        {claim.proof
+          ? "These are preview proofs (reduced size, visibly marked). The sender can release the full originals later."
+          : "Every copy is uniquely watermarked to you."}{" "}
+        Each file can be downloaded {claim.downloads_per_file} {perFileWord}.
+      </p>
+      <ul className={inGallery ? "gallery-grid" : "file-list"}>
+        {items.map((item) =>
+          inGallery ? (
+            <GalleryItemCard key={item.package_id} session={session} item={item} busy={busy} onDownload={onDownloadOne} />
+          ) : (
+            <SingleFileItemRow key={item.package_id} item={item} busy={busy} onDownload={onDownloadOne} />
+          ),
+        )}
+      </ul>
+    </div>
+  );
+}
+
+function ShareStepBody({
+  token,
+  claim,
+  items,
+  session,
+  inGallery,
+  busy,
+  progress,
+  turnstile,
+  onRequestCode,
+  onVerify,
+  onDownloadOne,
+  onDownloadAll,
+}: {
+  token: string | null | undefined;
+  claim: Claim | null;
+  items: Item[] | null;
+  session: Session | null;
+  inGallery: boolean;
+  busy: boolean;
+  progress: string | null;
+  turnstile: TurnstileHandle;
+  onRequestCode: () => void;
+  onVerify: (e: React.FormEvent<HTMLFormElement>) => void;
+  onDownloadOne: (item: Item) => void;
+  onDownloadAll: () => void;
+}) {
+  if (token === undefined) return null;
+  if (token === null) return <MissingTokenNotice />;
+  if (!claim) return <ClaimCodeStep busy={busy} turnstile={turnstile} onRequestCode={onRequestCode} />;
+  if (!items || !session) {
+    return <VerifyOtpStep claim={claim} busy={busy} turnstile={turnstile} onVerify={onVerify} onRequestCode={onRequestCode} />;
+  }
+  return (
+    <DownloadsStep
+      claim={claim}
+      items={items}
+      session={session}
+      inGallery={inGallery}
+      busy={busy}
+      progress={progress}
+      onDownloadOne={onDownloadOne}
+      onDownloadAll={onDownloadAll}
+    />
+  );
+}
 
 // Link format: /share#<token>. The fragment never reaches any server or log.
 export default function SharePage() {
@@ -26,19 +272,7 @@ export default function SharePage() {
     // would see the hash already cleared below and report the link as incomplete
     if (tokenRead.current) return;
     tokenRead.current = true;
-    let t = window.location.hash.slice(1) || null;
-    if (!t) {
-      const sp = new URLSearchParams(window.location.search);
-      t = sp.get("token") || sp.get("t") || null;
-    }
-    if (!t) {
-      const path = decodeURIComponent(window.location.pathname);
-      const hashIdx = path.indexOf("#");
-      if (hashIdx !== -1) {
-        t = path.slice(hashIdx + 1) || null;
-      }
-    }
-    setToken(t);
+    setToken(readShareTokenFromLocation());
     // Drop the token from the address bar so it isn't left in browser history
     history.replaceState(null, "", "/share/");
   }, []);
@@ -92,128 +326,11 @@ export default function SharePage() {
     });
 
   const session: Session | null = token && downloadToken ? { token, download_token: downloadToken } : null;
-  const inGallery = !!(items && claim?.gallery);
-
-  let body: React.ReactNode;
-  if (token === undefined) {
-    body = null;
-  } else if (token === null) {
-    body = (
-      <div className="callout alert">
-        <p className="err">This link is incomplete. Ask the sender to send it again.</p>
-      </div>
-    );
-  } else if (!claim) {
-    body = (
-      <div className="stack">
-        <p className="muted">
-          Someone has sent you protected files. To confirm it&apos;s you, we&apos;ll email a one-time code
-          to the address they were sent to.
-        </p>
-        <Turnstile {...turnstile.widgetProps} />
-        <button className="btn block" onClick={requestCode} disabled={busy || !turnstile.canSubmit}>
-          {busy ? "Checking link…" : turnstile.label("Email me a code")}
-        </button>
-      </div>
-    );
-  } else if (!items) {
-    body = (
-      <form className="stack" method="post" action="#" onSubmit={verify}>
-        <p>
-          <b>{claim.title}</b>
-          {claim.gallery && <span className="muted"> · {claim.items} files</span>}
-        </p>
-        <label className="field">
-          <span>Code sent to {claim.code_sent_to}</span>
-          <input
-            name="code"
-            className="input code"
-            required
-            autoFocus
-            inputMode="numeric"
-            pattern="\d{6}"
-            maxLength={6}
-            autoComplete="one-time-code"
-          />
-        </label>
-        <button className="btn block" disabled={busy}>{busy ? "Verifying…" : "Verify"}</button>
-        <Turnstile {...turnstile.widgetProps} />
-        <button
-          type="button"
-          className="btn secondary block"
-          onClick={requestCode}
-          disabled={busy || !turnstile.canSubmit}
-        >
-          {turnstile.label("Send a new code")}
-        </button>
-      </form>
-    );
-  } else {
-    body = (
-      <div className="stack">
-        <div className="row" style={{ justifyContent: "space-between" }}>
-          <p>
-            <b>{claim.title}</b> <span className="muted">· {items.length} file{items.length === 1 ? "" : "s"}</span>
-          </p>
-          {items.length > 1 && (
-            <button
-              className="btn small"
-              onClick={downloadAll}
-              disabled={busy || items.every((i) => i.downloads_left <= 0)}
-            >
-              {progress ?? "Download all"}
-            </button>
-          )}
-        </div>
-        <p className="small muted">
-          {claim.proof
-            ? "These are preview proofs (reduced size, visibly marked). The sender can release the full originals later."
-            : "Every copy is uniquely watermarked to you."}{" "}
-          Each file can be downloaded {claim.downloads_per_file} time{claim.downloads_per_file === 1 ? "" : "s"}.
-        </p>
-        <ul className={inGallery ? "gallery-grid" : "file-list"}>
-          {items.map((item) =>
-            inGallery ? (
-              <li key={item.package_id} className="gallery-card">
-                <Preview session={session!} item={item} />
-                <div className="gallery-meta">
-                  <span className="file-name" title={item.file_name}>
-                    <span className="name-text">{item.file_name}</span>
-                  </span>
-                  <button
-                    className="btn secondary small"
-                    onClick={() => downloadOne(item)}
-                    disabled={busy || item.downloads_left <= 0}
-                  >
-                    {item.downloads_left <= 0 ? "Limit reached" : "Download"}
-                  </button>
-                </div>
-              </li>
-            ) : (
-              <li key={item.package_id} className="stack-sm" style={{ padding: "12px 0", borderBottom: "1px solid var(--color-border)" }}>
-                <span className="small muted">
-                  {item.file_name} · {formatBytes(item.file_size_bytes)} · {item.downloads_left} download{item.downloads_left === 1 ? "" : "s"} left
-                </span>
-                <button
-                  className="btn block"
-                  onClick={() => downloadOne(item)}
-                  disabled={busy || item.downloads_left <= 0}
-                >
-                  {busy ? "Decrypting…" : item.downloads_left <= 0 ? "Limit reached" : "Download"}
-                </button>
-              </li>
-            ),
-          )}
-        </ul>
-      </div>
-    );
-  }
+  const inGallery = Boolean(items && claim?.gallery);
+  const contextLabel = inGallery ? "Protected gallery" : "Secure transfer";
 
   return (
-    <SoloShell
-      wide={inGallery}
-      right={<span className="label">{claim?.code_sent_to ?? (inGallery ? "Protected gallery" : "Secure transfer")}</span>}
-    >
+    <SoloShell wide={inGallery} right={<span className="label">{claim?.code_sent_to ?? contextLabel}</span>}>
       <div className="stack-sm">
         <span className="label eyebrow">{claim?.gallery ? "Protected gallery" : "Protected file"}</span>
         <h1 className="h1">Secure download</h1>
@@ -225,7 +342,20 @@ export default function SharePage() {
       </div>
 
       <div className="card stack">
-        {body}
+        <ShareStepBody
+          token={token}
+          claim={claim}
+          items={items}
+          session={session}
+          inGallery={inGallery}
+          busy={busy}
+          progress={progress}
+          turnstile={turnstile}
+          onRequestCode={requestCode}
+          onVerify={verify}
+          onDownloadOne={downloadOne}
+          onDownloadAll={downloadAll}
+        />
         {error && <p className="error">{error}</p>}
       </div>
 
@@ -238,8 +368,16 @@ export default function SharePage() {
   );
 }
 
-/** Watermarked thumbnail, fetched with the session (POST, so no token in any URL). */
-function Preview({ session, item }: { session: Session; item: Item }) {
+function loadPreviewBlobUrl(session: Session, packageId: string) {
+  return apiRaw("/shares/preview", {
+    method: "POST",
+    body: JSON.stringify({ ...session, package_id: packageId }),
+  })
+    .then((r) => r.blob())
+    .then((b) => URL.createObjectURL(b));
+}
+
+function usePreviewSrc(session: Session, item: Item) {
   const [src, setSrc] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
 
@@ -247,24 +385,36 @@ function Preview({ session, item }: { session: Session; item: Item }) {
     if (!item.is_image) return;
     let url: string | null = null;
     let cancelled = false;
-    apiRaw("/shares/preview", { method: "POST", body: JSON.stringify({ ...session, package_id: item.package_id }) })
-      .then((r) => r.blob())
-      .then((b) => {
-        if (cancelled) return;
-        url = URL.createObjectURL(b);
-        setSrc(url);
+    loadPreviewBlobUrl(session, item.package_id)
+      .then((nextUrl) => {
+        if (cancelled) {
+          URL.revokeObjectURL(nextUrl);
+          return;
+        }
+        url = nextUrl;
+        setSrc(nextUrl);
       })
-      .catch(() => !cancelled && setFailed(true));
+      .catch(() => {
+        if (!cancelled) setFailed(true);
+      });
     return () => {
       cancelled = true;
       if (url) URL.revokeObjectURL(url);
     };
   }, [session.token, session.download_token, item.package_id, item.is_image]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  return { src, failed };
+}
+
+/** Watermarked thumbnail, fetched with the session (POST, so no token in any URL). */
+function Preview({ session, item }: { session: Session; item: Item }) {
+  const { src, failed } = usePreviewSrc(session, item);
+  const ext = item.file_name.split(".").pop()?.toUpperCase();
+  const placeholder = failed || !item.is_image ? ext : "…";
   return (
     <div className="gallery-thumb">
       {/* eslint-disable-next-line @next/next/no-img-element */}
-      {src ? <img src={src} alt={item.file_name} /> : <span className="ext">{failed || !item.is_image ? item.file_name.split(".").pop()?.toUpperCase() : "…"}</span>}
+      {src ? <img src={src} alt={item.file_name} /> : <span className="ext">{placeholder}</span>}
     </div>
   );
 }

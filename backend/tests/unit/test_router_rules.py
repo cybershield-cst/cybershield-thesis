@@ -332,13 +332,17 @@ def test_email_template_uses_app_design_and_escapes_text():
         paragraphs=["p & q"], code="123456", button=("Open", 'https://x/s#t"><script>'),
         details=[("From", "<ana>")], note="watermarked"))
     assert page.startswith("<!doctype html>")
-    assert tpl.BLUE == "#0000ff" and tpl.BLUE in page and tpl.BORDER in page  # app accent + hairlines
+    assert tpl.BLUE == "#0000ff"
+    assert tpl.BLUE in page
+    assert tpl.BORDER in page  # app accent + hairlines
     assert f'src="cid:{tpl.LOGO_CID}"' in page  # shield mark via inline CID attachment
     assert tpl.FONTS_URL in page
-    assert "12px/1.4" in page and "11px/1.4" not in page
-    assert "123456" in page and "Open" in page and "watermarked" in page
-    assert "<script>" not in page and "<b>ana</b>" not in page and "<ana>" not in page
-    assert "&lt;b&gt;ana&lt;/b&gt;" in page and "p &amp; q" in page
+    assert "12px/1.4" in page
+    assert "11px/1.4" not in page
+    for expected in ("123456", "Open", "watermarked", "&lt;b&gt;ana&lt;/b&gt;", "p &amp; q"):
+        assert expected in page
+    for forbidden in ("<script>", "<b>ana</b>", "<ana>"):
+        assert forbidden not in page
 
 
 def test_code_email_uses_template(monkeypatch):

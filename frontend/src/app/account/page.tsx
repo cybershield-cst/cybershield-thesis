@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { PageHead } from "@/components/Brand";
@@ -42,16 +41,7 @@ export default function AccountPage() {
   return (
     <main className="main">
       <div className="main-inner">
-        <PageHead
-          eyebrow="Account"
-          title="Account settings"
-          lead={
-            <>
-              Signed in as <b>{acct.email}</b> · member since {fmt(acct.created_at)}. Your photo credit and AI terms are on{" "}
-              <Link href="/settings">Profile</Link>.
-            </>
-          }
-        />
+        <PageHead eyebrow="Account" title="Account settings" />
 
         <VerifyEmailBanner />
 
@@ -142,7 +132,7 @@ function PasswordSection() {
     <section className="section">
       <header>
         <h2 className="h2">Change password</h2>
-        <p>Your files stay readable: your encryption key is re-secured with the new password. Other devices are signed out.</p>
+        <p>Signs out every other device.</p>
       </header>
       <div className="body">
         <form
@@ -177,11 +167,12 @@ function PasswordSection() {
               <input className="input" name="confirm" type="password" required autoComplete="new-password" />
             </label>
           </div>
-          <label className="field" style={{ maxWidth: 220 }}>
+          <label className="field" style={{ maxWidth: 200 }}>
             <span>Authenticator code</span>
             <input
               name="code"
               className="input mono-in"
+              placeholder="123456"
               required
               inputMode="numeric"
               pattern="\d{6}"
@@ -205,11 +196,7 @@ function ExportSection({ onError }: { onError: (e: unknown) => void }) {
     <section className="section">
       <header>
         <h2 className="h2">Download your data</h2>
-        <p>
-          A JSON file with everything we hold about you: account, profile, folders, file list, shares, deliveries and your
-          saved reports (GDPR Articles 15 and 20). Your photos themselves can be downloaded from My files. Security secrets
-          aren&apos;t included.
-        </p>
+        <p>A JSON file of your account details, share history and saved reports.</p>
       </header>
       <div className="body">
         <button
@@ -230,7 +217,7 @@ function ExportSection({ onError }: { onError: (e: unknown) => void }) {
             })
           }
         >
-          {busy ? "Preparing…" : "Download my data"}
+          {busy ? "Preparing…" : "Download your data"}
         </button>
         <Feedback error={error} note={note} />
       </div>
@@ -272,10 +259,7 @@ function DeactivateSection({ acct, onChanged }: { acct: Account; onChanged: (a: 
     <section className="section danger-zone">
       <header>
         <h2 className="h2">Deactivate account</h2>
-        <p>
-          A reversible pause: all your share links stop working and nothing can be shared, but your files and settings are
-          kept. You can still sign in and reactivate at any time.
-        </p>
+        <p>Your share links stop working. Nothing is deleted. You can reactivate any time.</p>
       </header>
       <div className="body">
         <form
@@ -315,22 +299,9 @@ function DeleteSection({ onDeleted }: { onDeleted: () => void }) {
     <section className="section danger-zone">
       <header>
         <h2 className="h2">Delete account</h2>
-        <p>This <b>permanently erases</b> your account and cannot be undone.</p>
+        <p>Permanently deletes your vault, keys and every share. This can&apos;t be undone.</p>
       </header>
       <div className="body">
-        <ul className="erase-list">
-          <li>all your files, and their encrypted copies in storage</li>
-          <li>every share and link (your recipients&apos; links stop working)</li>
-          <li>your folders and saved trace reports</li>
-          <li>your account, profile and settings</li>
-        </ul>
-        <p className="small muted">
-          Records of the copies you delivered are kept, not deleted, but your account, your recipients&apos; emails and
-          the file names are removed from them. What remains (watermark IDs, sizes, dates and internal file and share
-          references) is de-identified, not anonymous, and is kept so that leak evidence other accounts rely on stays
-          intact. People who delivered files to you keep their own records of those deliveries. Consider{" "}
-          <b>Download your data</b> first.
-        </p>
         <form
           className="stack"
           onSubmit={(e) => {
@@ -347,39 +318,40 @@ function DeleteSection({ onDeleted }: { onDeleted: () => void }) {
             });
           }}
         >
-          <label className="check">
-            <input type="checkbox" checked={agree} onChange={(e) => setAgree(e.target.checked)} />
-            <span>I understand all my data will be permanently erased</span>
-          </label>
-          <label className="field" style={{ maxWidth: 220 }}>
-            <span>Type DELETE to confirm</span>
-            <input
-              value={phrase}
-              onChange={(e) => setPhrase(e.target.value)}
-              placeholder="DELETE"
-              className="input mono-in"
-            />
-          </label>
           <div className="grid-2">
+            <label className="field">
+              <span>Type DELETE to confirm</span>
+              <input
+                value={phrase}
+                onChange={(e) => setPhrase(e.target.value)}
+                placeholder="DELETE"
+                className="input mono-in"
+              />
+            </label>
             <label className="field">
               <span>Password</span>
               <input className="input" name="password" type="password" required autoComplete="current-password" />
             </label>
-            <label className="field">
-              <span>Authenticator code</span>
-              <input
-                className="input mono-in"
-                name="code"
-                required
-                inputMode="numeric"
-                pattern="\d{6}"
-                maxLength={6}
-                autoComplete="one-time-code"
-              />
-            </label>
           </div>
+          <label className="field" style={{ maxWidth: 200 }}>
+            <span>Authenticator code</span>
+            <input
+              className="input mono-in"
+              name="code"
+              placeholder="123456"
+              required
+              inputMode="numeric"
+              pattern="\d{6}"
+              maxLength={6}
+              autoComplete="one-time-code"
+            />
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={agree} onChange={(e) => setAgree(e.target.checked)} />
+            <span>I understand all my data will be permanently erased (de-identified delivery logs stay for leak tracing).</span>
+          </label>
           <button className="btn danger-solid" disabled={!ready || busy} style={{ alignSelf: "flex-start" }}>
-            {busy ? "Erasing…" : "Delete my account and erase my data"}
+            {busy ? "Erasing…" : "Delete account"}
           </button>
         </form>
         {error && <p className="error">{error}</p>}

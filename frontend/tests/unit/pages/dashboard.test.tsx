@@ -186,6 +186,19 @@ describe("DashboardPage", () => {
     expect(within(row("a.jpg")).queryByRole("button", { name: "Create link" })).toBeNull();
   });
 
+  it("toggles forensic watermark from inside the share panel", async () => {
+    const f = setup([file("a", { watermark_enabled: true })]);
+    render(<DashboardPage />);
+    const r = await screen.findByText("a.jpg").then(() => row("a.jpg"));
+    expect(within(r).queryByRole("button", { name: /WM:/ })).toBeNull();
+    await userEvent.click(within(r).getByRole("button", { name: "Share" }));
+    expect(within(r).getByRole("heading", { name: "Share “a.jpg”" })).toBeInTheDocument();
+    const toggle = within(r).getByRole("switch", { name: "Forensic watermark" });
+    expect(toggle).toHaveAttribute("aria-checked", "true");
+    await userEvent.click(toggle);
+    expect(patches(f)).toContainEqual(["/transfers/a", { watermark_enabled: false }]);
+  });
+
   it("confirms rights for a non-shareable file", async () => {
     const f = setup([file("b", { shareable: false })], [], [{ method: "POST", path: "/transfers/b/confirm-rights" }]);
     render(<DashboardPage />);

@@ -153,7 +153,7 @@ describe("Account lifecycle", () => {
     await userEvent.type(screen.getByPlaceholderText("DELETE"), "DELETE");
     await type("Password", "correct horse battery");
     await userEvent.type(screen.getAllByLabelText("Authenticator code")[1], TOTP);
-    await userEvent.click(screen.getByRole("button", { name: /Delete my account/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Delete account" }));
     await waitFor(() => expect(nav.push).toHaveBeenCalledWith("/"));
     expect(db.users.has("ana@studio.com")).toBe(false);
     cleanup();

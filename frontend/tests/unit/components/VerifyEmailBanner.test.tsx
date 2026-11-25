@@ -25,8 +25,9 @@ describe("VerifyEmailBanner", () => {
       { method: "POST", path: "/auth/verify-email/resend", body: { verified: false, sent: true } },
     ]);
     render(<VerifyEmailBanner />);
-    expect(await screen.findByText("Confirm your email address.")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Resend verification email" }));
+    expect(await screen.findByText("Confirm your email")).toBeInTheDocument();
+    expect(screen.getByText(/so CyberShield can email share links for you\./)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Resend email" }));
     expect(await screen.findByText(/Check your inbox/)).toBeInTheDocument();
     expect(f).toHaveBeenCalledWith("http://api.test/auth/verify-email/resend", expect.objectContaining({ method: "POST" }));
   });
@@ -38,7 +39,7 @@ describe("VerifyEmailBanner", () => {
         body: { detail: "Too many verification emails. Please wait before requesting another." } },
     ]);
     render(<VerifyEmailBanner />);
-    await userEvent.click(await screen.findByRole("button", { name: "Resend verification email" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Resend email" }));
     expect(await screen.findByText(/Too many verification emails/)).toBeInTheDocument();
   });
 });

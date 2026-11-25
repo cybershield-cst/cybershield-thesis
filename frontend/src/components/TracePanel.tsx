@@ -337,13 +337,12 @@ export default function TracePanel({
           <p style={{ fontWeight: 600 }}>Select a leaked image to trace</p>
           <p className="small muted">Re-saved, cropped, resized or screenshotted copies still match.</p>
         </div>
-        <form className="row trace-upload-form" onSubmit={trace} style={{ flex: "1 1 280px" }}>
+        <form className="row trace-upload-form" onSubmit={trace}>
           <input
             name="file"
             type="file"
             accept=".jpg,.jpeg,.png,.webp,.tiff,.tif,.bmp,.heic,.heif,.mpo,image/jpeg,image/png,image/webp,image/tiff,image/bmp,image/heic,image/heif"
             required
-            style={{ flex: "1 1 auto" }}
           />
           <button type="submit" disabled={busy} className="btn trace-submit-btn">
             {busy ? "Analysing…" : "Trace"}

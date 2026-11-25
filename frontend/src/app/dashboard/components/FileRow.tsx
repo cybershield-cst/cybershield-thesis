@@ -40,31 +40,6 @@ function FileTags({ file, ready }: { file: FileItem; ready: boolean }) {
   );
 }
 
-function WatermarkToggleButton({
-  file,
-  onToggle,
-}: {
-  file: FileItem;
-  onToggle: () => void;
-}) {
-  const isOn = file.watermark_enabled !== false;
-  return (
-    <button
-      type="button"
-      className={`toggle-wm-btn ${isOn ? "active" : "inactive"}`}
-      onClick={onToggle}
-      title={
-        isOn
-          ? "Watermarking is ON: click to turn OFF (delivers original file unchanged)"
-          : "Watermarking is OFF: click to turn ON"
-      }
-    >
-      <span className="toggle-wm-dot" />
-      <span className="toggle-wm-text">{isOn ? "WM: On" : "WM: Off"}</span>
-    </button>
-  );
-}
-
 function ShareButton({
   ready,
   shareable,
@@ -83,8 +58,8 @@ function ShareButton({
   if (!ready) return null;
   if (shareable) {
     return (
-      <button className="secondary small" onClick={onShare}>
-        {sharing ? "Close" : "Share"}
+      <button className="secondary small" onClick={onShare} aria-expanded={sharing}>
+        Share
       </button>
     );
   }
@@ -103,7 +78,6 @@ function FileRowActions(props: {
   folderId: string | null;
   content: string;
   onShare: () => void;
-  onToggleWatermark: () => void;
   onToggleConfirming: () => void;
   onMove: (t: string) => void;
   onRename: () => void;
@@ -113,9 +87,6 @@ function FileRowActions(props: {
   const { file, ready } = props;
   return (
     <div className="row-actions">
-      {ready && file.is_image && (
-        <WatermarkToggleButton file={file} onToggle={props.onToggleWatermark} />
-      )}
       {ready && (
         <a className="button secondary small" href={props.content}>
           Download
@@ -149,7 +120,7 @@ export function FileRow(props: {
   folderId: string | null;
   sharing: boolean;
   onShare: () => void;
-  onToggleWatermark: () => void;
+  onToggleWatermark: () => void | Promise<void>;
   onRename: () => void;
   onDelete: () => void;
   onMove: (target: string) => void;
@@ -185,7 +156,6 @@ export function FileRow(props: {
         folderId={props.folderId}
         content={content}
         onShare={props.onShare}
-        onToggleWatermark={props.onToggleWatermark}
         onToggleConfirming={() => setConfirming(!confirming)}
         onMove={props.onMove}
         onRename={props.onRename}
@@ -198,9 +168,13 @@ export function FileRow(props: {
             target={{
               kind: "file",
               id: f.package_id,
+              name: f.file_name,
               isImage: f.is_image,
               watermarkEnabled: f.watermark_enabled !== false,
             }}
+            title={f.file_name}
+            onClose={props.onShare}
+            onToggleWatermark={props.onToggleWatermark}
             onChanged={props.onChanged}
             onError={props.onError}
           />

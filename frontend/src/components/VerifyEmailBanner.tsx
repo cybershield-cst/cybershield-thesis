@@ -27,13 +27,14 @@ export default function VerifyEmailBanner() {
 
   return (
     <div className="banner verify-email-banner" role="status">
-      <div style={{ flex: "1 1 280px", minWidth: 0 }}>
-        <b>Confirm your email address.</b> We emailed you a link when you signed up. Until you open it, share links
-        can&apos;t be emailed to recipients for you; you can still create links and send them yourself.
-        {status && <div className="small" style={{ marginTop: 4 }}>{status}</div>}
+      <div className="banner-text">
+        <span>
+          <b>Confirm your email</b> so CyberShield can email share links for you.
+        </span>
+        {status && <div className="small">{status}</div>}
       </div>
       <button type="button" className="btn secondary small" onClick={resend} disabled={busy}>
-        {busy ? "Sending…" : "Resend verification email"}
+        {busy ? "Sending…" : "Resend email"}
       </button>
     </div>
   );

@@ -179,12 +179,17 @@ function FileBrowser() {
         {error && <p className="error">{error}</p>}
 
         {folderId && sharing === folderId && (
-          <section className="stack-sm">
-            <h2 className="h2">
-              Share &ldquo;{path[path.length - 1]?.name ?? "this folder"}&rdquo; as a gallery
-            </h2>
-            <SharePanel target={{ kind: "folder", id: folderId }} onChanged={refresh} onError={guard} />
-          </section>
+          <SharePanel
+            target={{
+              kind: "folder",
+              id: folderId,
+              name: path[path.length - 1]?.name ?? "this folder",
+            }}
+            title={path[path.length - 1]?.name ?? "this folder"}
+            onClose={() => setSharing(null)}
+            onChanged={refresh}
+            onError={guard}
+          />
         )}
 
         <UploadsList uploads={uploads} onDismiss={dismissUpload} />

@@ -2,6 +2,7 @@
 
 import React from "react";
 import { formatBytes } from "@/lib/api";
+import { ArtShield } from "./Brand";
 import { describeChanges, viaText, type Trace } from "./TracePanel";
 
 export type ReportVariant = "simple" | "full";
@@ -23,16 +24,28 @@ function maskEmail(email: string) {
 }
 
 const fmt = (s: string | null | undefined) => (s ? new Date(s).toLocaleString(undefined, { dateStyle: "long", timeStyle: "long" }) : "—");
+const fmtShortDate = (s: string | null | undefined) => (s ? new Date(s).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }).toUpperCase() : "—");
+
+function SectionHead({ num, title, first = false }: { num: string; title: string; first?: boolean }) {
+  return (
+    <div className={`report-sec-head${first ? " first" : ""}`}>
+      <span className="report-sec-num" aria-hidden="true">{num}</span>
+      <h2>{title}</h2>
+    </div>
+  );
+}
 
 function Rows({ rows }: { rows: [string, React.ReactNode][] }) {
   return (
-    <table className="report-table">
-      <tbody>
-        {rows.map(([k, v]) => (
-          <tr key={k}><th>{k}</th><td>{v === null || v === undefined || v === "" ? "—" : v}</td></tr>
-        ))}
-      </tbody>
-    </table>
+    <div className="report-card">
+      <table className="report-table">
+        <tbody>
+          {rows.map(([k, v]) => (
+            <tr key={k}><th>{k}</th><td>{v === null || v === undefined || v === "" ? "—" : v}</td></tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -69,6 +82,12 @@ function verdictClass(r: Trace): string {
   return isLowConfidence(r) ? "warn" : "hit";
 }
 
+function verdictEyebrow(r: Trace): string {
+  if (!r.found) return "No match found";
+  if (isVaultMatch(r)) return "Vault original match";
+  return isLowConfidence(r) ? "Possible leak source (low confidence)" : "Match found";
+}
+
 // The delivery verdict: definitive, or hedged for a low-confidence match
 function copyVerdict(r: Extract<Trace, { found: true }>, toText: string, fileText: string): string {
   const what = `delivered${toText} on ${fmt(r.downloaded_at)} (${r.mode === "proof" ? "proof" : "original"}${fileText})`;
@@ -90,6 +109,13 @@ function verdictText(r: Trace) {
     return `This file visually matches your vault original “${r.file_name}” via geometric feature alignment (unwatermarked original).`;
   }
   return copyVerdict(r, ` to ${r.recipient_email}`, ` of “${r.file_name}”`);
+}
+
+function resolveHeaderTitle(r: Trace): string {
+  if (!r.found) return "No match found";
+  if (isVaultMatch(r)) return "Matched vault original";
+  if (isLowConfidence(r)) return "Possible leak source (low confidence)";
+  return "Leak traced to recipient";
 }
 
 function hasMatchedTransform(r: Trace): boolean {
@@ -126,24 +152,41 @@ function rightsSummary(r: Trace): string {
   return parts.join(" ");
 }
 
-function Header({ r, title }: { r: Trace; title: string }) {
-  const headerTitle = !r.found
-    ? "No match found"
-    : isVaultMatch(r)
-    ? "Matched vault original"
-    : isLowConfidence(r)
-    ? "Possible leak source (low confidence)"
-    : "Leak traced to recipient";
+function CoverHeader({
+  r,
+  variant,
+  lead,
+  indexItems,
+  leadIsVerdict = false,
+}: {
+  r: Trace;
+  variant: ReportVariant;
+  lead: React.ReactNode;
+  indexItems: [string, string][];
+  leadIsVerdict?: boolean;
+}) {
+  const headerTitle = resolveHeaderTitle(r);
+  const topLabel = variant === "simple" ? "Trace summary" : "Forensic trace report";
 
   return (
-    <header className="report-head">
-      <div>
-        <div className="report-kicker">CyberShield · Forensic Audit &amp; Verification · {title}</div>
-        <h1>{headerTitle}</h1>
+    <header className={`report-cover ${variant === "simple" ? "compact" : "full-page full-cover-page"}`}>
+      <ArtShield className="cover-shield" />
+      <div className="cover-top">
+        <div className="cover-top-meta">{topLabel}</div>
+        <div className="cover-top-meta">Report {r.analysis.report_id} · {fmtShortDate(r.analysis.analysed_at)}</div>
       </div>
-      <div className="report-id">
-        <div>Report {r.analysis.report_id}</div>
-        <div>{fmt(r.analysis.analysed_at)}</div>
+      <div className="cover-center">
+        <div className="cover-eyebrow">Forensic Audit &amp; Verification</div>
+        <h1>{headerTitle}</h1>
+        <p className={leadIsVerdict ? `cover-lead report-verdict ${verdictClass(r)}` : "cover-lead"}>{lead}</p>
+      </div>
+      <div className="cover-index">
+        {indexItems.map(([num, label]) => (
+          <div className="cover-index-item" key={num}>
+            <span className="cover-index-num">{num}</span>
+            <span className="cover-index-label">{label}</span>
+          </div>
+        ))}
       </div>
     </header>
   );
@@ -177,7 +220,7 @@ function buildSimpleVerdict(r: Trace, recipient: string | null, fileName: string
   return verdictText(r);
 }
 
-function buildSimpleKeyFacts(r: Trace, recipient: string | null, fileName: string | null): [string, React.ReactNode][] {
+function buildSimpleKeyFacts(r: Trace, recipient: string | null, fileName: string | null, privacy: ReportPrivacy): [string, React.ReactNode][] {
   if (r.found && isVaultMatch(r)) {
     return [
       ["Matched file", r.file_name],
@@ -188,7 +231,17 @@ function buildSimpleKeyFacts(r: Trace, recipient: string | null, fileName: strin
   if (r.found) {
     const modeLabel = r.mode === "proof" ? "a proof (reduced size, visibly marked)" : "the full original";
     return [
-      ["Recipient", recipient ?? "Identified; withheld in this summary"],
+      [
+        "Recipient",
+        recipient ? (
+          <>
+            <b>{recipient}</b>
+            {privacy.report_recipient === "masked" && <span className="r-badge info" style={{ marginLeft: 8 }}>Privacy-masked</span>}
+          </>
+        ) : (
+          "Identified; withheld in this summary"
+        ),
+      ],
       ...(fileName ? [["Original file", fileName]] as [string, React.ReactNode][] : []),
       ["Delivered", `${fmt(r.downloaded_at)} as ${modeLabel}`],
       ["Changes made to the copy", alterations(r)],
@@ -204,7 +257,7 @@ function SimpleReport({ r, privacy }: { r: Trace; privacy: ReportPrivacy }) {
   const recipient = resolveRecipientDisplay(r, privacy);
   const fileName = r.found && privacy.report_show_file_name ? r.file_name : null;
   const verdict = buildSimpleVerdict(r, recipient, fileName);
-  const keyFacts = buildSimpleKeyFacts(r, recipient, fileName);
+  const keyFacts = buildSimpleKeyFacts(r, recipient, fileName, privacy);
 
   const fileExamined = `${privacy.report_show_file_name ? `${a.file_name} · ` : ""}${r.file.format} · ${r.file.width} × ${r.file.height} px · ${formatBytes(r.file.bytes)}`;
   const checkedAt = privacy.report_show_analyst ? `${a.analysed_by} · ${fmt(a.analysed_at)}` : fmt(a.analysed_at);
@@ -221,48 +274,86 @@ function SimpleReport({ r, privacy }: { r: Trace; privacy: ReportPrivacy }) {
 
   return (
     <>
-      <Header r={r} title="Trace summary" />
-      <section className={`report-verdict big ${verdictClass(r)}`}>{verdict}</section>
+      <CoverHeader
+        r={r}
+        variant="simple"
+        lead={verdict}
+        leadIsVerdict
+        indexItems={[
+          ["01", r.found ? "Recipient match" : "Trace outcome"],
+          ["02", "Delivery record"],
+          ["03", "Alterations & method"],
+          ["04", "Evidence SHA-256"],
+        ]}
+      />
+      <div className="report-body">
+        <SectionHead num="01" title="Key facts" first />
+        <Rows rows={[
+          ...keyFacts,
+          ["File examined", fileExamined],
+          ["Analysed image fingerprint (SHA-256)", <code key="h">{a.sha256}</code>],
+          ["Rights", rightsSummary(r)],
+          ["Checked", checkedAt],
+        ]} />
 
-      <h2>Key facts</h2>
-      <Rows rows={[
-        ...keyFacts,
-        ["File examined", fileExamined],
-        ["Analysed image fingerprint (SHA-256)", <code key="h">{a.sha256}</code>],
-        ["Rights", rightsSummary(r)],
-        ["Checked", checkedAt],
-      ]} />
-
-      <p className="report-small">
-        {summaryParagraph}{" "}
-        A full forensic report with technical details is available from the sender on request. The fingerprint above
-        identifies the exact file examined.
-      </p>
-      <Footer r={r} />
+        <div className="report-note">
+          {summaryParagraph}{" "}
+          A full forensic report with technical details is available from the sender on request. The fingerprint above
+          identifies the exact file examined.
+        </div>
+        <Footer r={r} />
+      </div>
     </>
   );
 }
 
-function formatC2paSummary(p: Trace["provenance"]): string {
+function formatC2paSummary(p: Trace["provenance"]): React.ReactNode {
   if (!p) return "Not present";
   const untrusted = p.issues.length > 0 && p.issues.every((i) => i === "signingCredential.untrusted");
-  return `${p.state}${untrusted ? " (development certificate)" : ""}`;
+  const tone = p.state === "Valid" ? "ready" : "warn";
+  return (
+    <>
+      <span className={`r-badge ${tone}`} style={{ marginRight: 8 }}>{p.state}</span>
+      {p.state}{untrusted ? " (development certificate)" : ""}
+    </>
+  );
 }
 
-function formatExifSummary(exif: Trace["exif"]): string {
+function formatExifSummary(exif: Trace["exif"]): React.ReactNode {
   if (!exif.present) return "Not present";
-  return `Present${exif.gps ? ", includes GPS location" : ", no GPS"}`;
+  return (
+    <>
+      <span className={`r-badge ${exif.gps ? "warn" : "info"}`} style={{ marginRight: 8 }}>
+        {exif.gps ? "GPS present" : "Present"}
+      </span>
+      {`Present${exif.gps ? ", includes GPS location" : ", no GPS"}`}
+    </>
+  );
 }
 
-function formatXmpSummary(xmp: Trace["xmp"]): string {
+function formatXmpSummary(xmp: Trace["xmp"]): React.ReactNode {
   if (!xmp.present) return "Not present";
-  return xmp.ai_opt_out ? "Present, AI training reserved" : "Present, no AI opt-out";
+  return (
+    <>
+      <span className={`r-badge ${xmp.ai_opt_out ? "ready" : "info"}`} style={{ marginRight: 8 }}>
+        {xmp.ai_opt_out ? "Protected" : "Present"}
+      </span>
+      {xmp.ai_opt_out ? "Present, AI training reserved" : "Present, no AI opt-out"}
+    </>
+  );
 }
 
-function formatWatermarkSummary(r: Trace, isVault: boolean): string {
+function formatWatermarkSummary(r: Trace, isVault: boolean): React.ReactNode {
   if (!r.found) return "No match";
   if (isVault) return "Unwatermarked copy";
-  return `Match: ${r.recipient_email}`;
+  return (
+    <>
+      <span className={`r-badge ${isLowConfidence(r) ? "warn" : "leak"}`} style={{ marginRight: 8 }}>
+        {isLowConfidence(r) ? "Low confidence" : "Match"}
+      </span>
+      {`Match: ${r.recipient_email}`}
+    </>
+  );
 }
 
 function FindingsSummarySection({ r }: { r: Trace }) {
@@ -272,7 +363,7 @@ function FindingsSummarySection({ r }: { r: Trace }) {
 
   return (
     <>
-      <h2>1. Summary of findings</h2>
+      <SectionHead num="01" title="Summary of findings" />
       <Rows rows={[
         ["Forensic watermark", watermarkText],
         ["Vault original match", vaultMatchText],
@@ -289,7 +380,7 @@ function FileExaminedSection({ r }: { r: Trace }) {
   const a = r.analysis;
   return (
     <>
-      <h2>2. File examined</h2>
+      <SectionHead num="02" title="File examined" />
       <Rows rows={[
         ["File name (as uploaded)", a.file_name],
         ["SHA-256", <code key="h">{a.sha256}</code>],
@@ -334,7 +425,7 @@ function DeliveryMatchRows({ r }: { r: TraceFound }) {
   return (
     <Rows rows={[
       ["Result", "Match found in the sender's delivery records"],
-      ["Recipient", r.recipient_email],
+      ["Recipient", <b key="rec">{r.recipient_email}</b>],
       ["Original file", r.file_name],
       ["Delivered as", r.mode === "proof" ? "Proof (reduced size, visibly marked)" : "Original"],
       ["Downloaded", fmt(r.downloaded_at)],
@@ -376,6 +467,7 @@ function GeometricRegistrationSection({ reg }: { reg: Trace["registration"] }) {
   if (!reg.attempted) return null;
   const t = reg.transform;
   const outcomeText = reg.error ? "Error during registration" : reg.matched ? "Aligned and decoded" : "No original matched";
+  const outcomeNode = reg.matched ? <span className="r-badge ready">{outcomeText}</span> : outcomeText;
 
   return (
     <>
@@ -383,7 +475,7 @@ function GeometricRegistrationSection({ reg }: { reg: Trace["registration"] }) {
       <Rows rows={[
         ["Attempted", "Yes (direct decoding did not succeed)"],
         ["Originals screened", reg.candidates_checked ?? 0],
-        ["Outcome", outcomeText],
+        ["Outcome", outcomeNode],
         ...(t
           ? ([
               ["Matching feature points (RANSAC inliers)", reg.inliers],
@@ -417,7 +509,7 @@ function C2paHistorySubSection({ history }: { history?: NonNullable<Trace["prove
 function C2paReportSection({ p }: { p: Trace["provenance"] }) {
   if (!p) {
     return (
-      <p>
+      <p className="report-empty-box">
         No C2PA manifest present. Re-saving, editing or uploading to most platforms removes it; its absence does not
         affect the watermark result.
       </p>
@@ -464,8 +556,8 @@ function C2paReportSection({ p }: { p: Trace["provenance"] }) {
       )}
       <h3>Validation checks</h3>
       <ul className="report-list report-codes">
-        {p.checks_passed.map((c, i) => <li key={`ok${i}`}>✓ <code>{c}</code></li>)}
-        {p.issues.map((c, i) => <li key={`no${i}`}>✗ <code>{c}</code></li>)}
+        {p.checks_passed.map((c, i) => <li key={`ok${i}`}><span className="check-ok">✓</span> <code>{c}</code></li>)}
+        {p.issues.map((c, i) => <li key={`no${i}`}><span className="check-no">✗</span> <code>{c}</code></li>)}
       </ul>
     </>
   );
@@ -474,23 +566,23 @@ function C2paReportSection({ p }: { p: Trace["provenance"] }) {
 function MetadataReportSections({ r }: { r: Trace }) {
   return (
     <>
-      <h2>5. EXIF metadata</h2>
+      <SectionHead num="05" title="EXIF metadata" />
       {r.exif.present ? (
         <Rows rows={[
-          ["GPS location", r.exif.gps ? "PRESENT — the file reveals a location" : "None"],
+          ["GPS location", r.exif.gps ? <span key="g" className="r-badge warn">PRESENT — the file reveals a location</span> : "None"],
           ["Tag count", r.exif.tag_count],
           ...Object.entries(r.exif.fields) as [string, string][],
           ...(r.exif.other_tags.length ? [["Other tags", r.exif.other_tags.join(", ")] as [string, string]] : []),
         ]} />
-      ) : <p>No EXIF metadata present.</p>}
+      ) : <p className="report-empty-box">No EXIF metadata present.</p>}
 
-      <h2>6. XMP rights metadata</h2>
+      <SectionHead num="06" title="XMP rights metadata" />
       {r.xmp.present ? (
         <Rows rows={[
           ["AI training / TDM", r.xmp.ai_opt_out ? "Reserved (opt-out present)" : "No opt-out found"],
           ...Object.entries(r.xmp.fields) as [string, string][],
         ]} />
-      ) : <p>No XMP metadata present.</p>}
+      ) : <p className="report-empty-box">No XMP metadata present.</p>}
     </>
   );
 }
@@ -498,7 +590,7 @@ function MetadataReportSections({ r }: { r: Trace }) {
 function CustodyMethodSections({ a }: { a: Trace["analysis"] }) {
   return (
     <>
-      <h2>8. Chain of custody and reproducibility</h2>
+      <SectionHead num="07" title="Chain of custody and reproducibility" />
       <Rows rows={[
         ["Report ID", <code key="r">{a.report_id}</code>],
         ["Analysis performed", `${fmt(a.analysed_at)} (server time)`],
@@ -507,36 +599,65 @@ function CustodyMethodSections({ a }: { a: Trace["analysis"] }) {
         ["Evidence retained by service", "No. The uploaded file is held in temporary storage only during analysis, then deleted"],
         ["Delivery record source", "The sender's watermark log (mark ID → recipient, share, time, delivered size)"],
       ]} />
-      <p className="report-small">
+      <div className="report-note">
         To confirm this report refers to a given image, compute the <b>image&apos;s</b> SHA-256 (not this PDF&apos;s, which
         changes each time it is printed) and compare it with the value above, e.g.
         Windows PowerShell <code>Get-FileHash -Algorithm SHA256 &lt;file&gt;</code>, macOS/Linux{" "}
         <code>shasum -a 256 &lt;file&gt;</code>. Keep the original evidence file unchanged; any modification changes the fingerprint.
-      </p>
+      </div>
 
-      <h2>9. Method and limitations</h2>
-      <p className="report-small">
-        <b>Forensic watermark.</b> Every copy delivered receives a multi-tiered forensic signature. The spatial and frequency
-        cascade embeds a 112-bit payload (64-bit recipient identifier, 16-bit CRC checksum, and 32-bit Reed-Solomon forward
-        error correction) into luminance across 8×8 (fine) and 16×16 (coarse) DCT blocks with perceptual masking. Released
-        originals also embed a Tier 4 Deep Semantic Neural Watermark (Adobe TrustMark ONNX INT8 with pure-Python BCH_SUPER ECC),
-        engineered specifically to persist through diffusion re-synthesis, inpainting, and aggressive watermark scrubbing.
-        Decoding keys are cryptographically derived and never stored in client copies.
-      </p>
-      <p className="report-small">
-        <b>Decoding.</b> The file is evaluated through a multi-stage recovery pipeline: (1) direct blind extraction and
-        multi-scale resynchronisation to test all delivered resolutions; (2) geometric registration against vault originals
-        via OpenCV SIFT feature matching with RANSAC homography estimation to reverse cropping, rotation, scaling, mirroring,
-        and perspective skew; (3) blind deep semantic neural decoding; and (4) SIFT-aligned deep neural decoding on unwarped
-        patches. A delivery match is confirmed only when recovered payloads pass cyclic redundancy or BCH error correction
-        and resolve strictly to the sender&apos;s authenticated delivery logs.
-      </p>
-      <p className="report-small">
-        <b>Limitations.</b> Extreme crops reducing the image below viable feature counts, extreme downscaling, or complete
-        structural destruction may prevent recovery; a &ldquo;no match&rdquo; result is therefore not proof that a file is
-        unrelated. C2PA Content Credentials and EXIF/XMP metadata are reported as found; because metadata is commonly
-        stripped by social networks and messaging platforms, its absence does not affect forensic pixel watermark validation.
-      </p>
+      <SectionHead num="08" title="Method and limitations" />
+      <div className="method-grid">
+        <div className="method-card">
+          <div className="method-card-title">Forensic watermark</div>
+          <p>
+            Every copy delivered receives a multi-tiered forensic signature. The spatial and frequency cascade embeds a
+            112-bit payload (64-bit recipient identifier, 16-bit CRC checksum, and 32-bit Reed-Solomon forward error
+            correction) into luminance across 8×8 (fine) and 16×16 (coarse) DCT blocks with perceptual masking. Released
+            originals also embed a Tier 4 Deep Semantic Neural Watermark (Adobe TrustMark ONNX INT8 with pure-Python
+            BCH_SUPER ECC), engineered specifically to persist through diffusion re-synthesis, inpainting, and
+            aggressive watermark scrubbing. Decoding keys are cryptographically derived and never stored in client copies.
+          </p>
+        </div>
+        <div className="method-card">
+          <div className="method-card-title">Multi-stage decoding</div>
+          <p>
+            The file is evaluated through a multi-stage recovery pipeline: (1) direct blind extraction and multi-scale
+            resynchronisation to test all delivered resolutions; (2) geometric registration against vault originals via
+            OpenCV SIFT feature matching with RANSAC homography estimation to reverse cropping, rotation, scaling,
+            mirroring, and perspective skew; (3) blind deep semantic neural decoding; and (4) SIFT-aligned deep neural
+            decoding on unwarped patches. A delivery match is confirmed only when recovered payloads pass cyclic
+            redundancy or BCH error correction and resolve strictly to the sender&apos;s authenticated delivery logs.
+          </p>
+        </div>
+        <div className="method-card dashed">
+          <div className="method-card-title">Limitations</div>
+          <p>
+            Extreme crops reducing the image below viable feature counts, extreme downscaling, or complete structural
+            destruction may prevent recovery; a &ldquo;no match&rdquo; result is therefore not proof that a file is
+            unrelated. C2PA Content Credentials and EXIF/XMP metadata are reported as found; because metadata is commonly
+            stripped by social networks and messaging platforms, its absence does not affect forensic pixel watermark
+            validation.
+          </p>
+        </div>
+      </div>
+    </>
+  );
+}
+
+function fullCoverLead(r: Trace): React.ReactNode {
+  if (!r.found) {
+    return (
+      <>
+        Complete evidentiary log for <b>{r.analysis.file_name}</b> — watermark search, geometric alignment screening,
+        Content Credentials, and metadata inspection.
+      </>
+    );
+  }
+  return (
+    <>
+      Complete evidentiary log for <b>{r.file_name}</b> — watermark recovery, geometric registration, Content Credentials,
+      metadata, and chain of custody.
     </>
   );
 }
@@ -544,25 +665,47 @@ function CustodyMethodSections({ a }: { a: Trace["analysis"] }) {
 function FullReport({ r }: { r: Trace }) {
   return (
     <>
-      <Header r={r} title="Forensic trace report" />
-      <section className={`report-verdict ${verdictClass(r)}`}>{verdictText(r)}</section>
+      <CoverHeader
+        r={r}
+        variant="full"
+        lead={fullCoverLead(r)}
+        indexItems={[
+          ["01", "Summary"],
+          ["02", "File examined"],
+          ["03", "Watermark"],
+          ["04", "C2PA"],
+          ["05", "EXIF & XMP"],
+          ["06", "Custody & raw"],
+        ]}
+      />
+      <div className="report-body">
+        <div className="report-running-head">
+          <span>Forensic trace report · Evidence log</span>
+          <span>Report {r.analysis.report_id}</span>
+        </div>
 
-      <FindingsSummarySection r={r} />
-      <FileExaminedSection r={r} />
+        <section className={`report-verdict ${verdictClass(r)}`}>
+          <div className="report-verdict-eyebrow">{verdictEyebrow(r)}</div>
+          <div className="report-verdict-text">{verdictText(r)}</div>
+        </section>
 
-      <h2>3. Forensic watermark &amp; matching</h2>
-      <WatermarkDetailsSection r={r} />
-      <GeometricRegistrationSection reg={r.registration} />
+        <FindingsSummarySection r={r} />
+        <FileExaminedSection r={r} />
 
-      <h2>4. Content Credentials (C2PA)</h2>
-      <C2paReportSection p={r.provenance} />
+        <SectionHead num="03" title="Forensic watermark & matching" />
+        <WatermarkDetailsSection r={r} />
+        <GeometricRegistrationSection reg={r.registration} />
 
-      <MetadataReportSections r={r} />
-      <CustodyMethodSections a={r.analysis} />
+        <SectionHead num="04" title="Content Credentials (C2PA)" />
+        <C2paReportSection p={r.provenance} />
 
-      <h2>Appendix A. Raw analysis data</h2>
-      <pre className="report-raw">{JSON.stringify(r, null, 2)}</pre>
-      <Footer r={r} />
+        <MetadataReportSections r={r} />
+        <CustodyMethodSections a={r.analysis} />
+
+        <SectionHead num="A" title="Appendix A. Raw analysis data" />
+        <pre className="report-raw">{JSON.stringify(r, null, 2)}</pre>
+        <Footer r={r} />
+      </div>
     </>
   );
 }
@@ -572,7 +715,7 @@ export default function TraceReport({ r, variant, privacy = DEFAULT_PRIVACY }: {
   r: Trace; variant: ReportVariant; privacy?: ReportPrivacy;
 }) {
   return (
-    <article className="trace-report print-only" aria-hidden="true">
+    <article className={`trace-report print-only ${variant === "simple" ? "simple-sheet" : "full-sheet"}`} aria-hidden="true">
       {variant === "simple" ? <SimpleReport r={r} privacy={privacy} /> : <FullReport r={r} />}
     </article>
   );

@@ -19,9 +19,11 @@ type Share = {
 };
 
 /** What is being shared: one file, or a whole folder (gallery, incl. subfolders). */
-export type ShareTarget = { kind: "file"; id: string; isImage: boolean; watermarkEnabled?: boolean } | { kind: "folder"; id: string };
+export type ShareTarget =
+  | { kind: "file"; id: string; name?: string; isImage: boolean; watermarkEnabled?: boolean }
+  | { kind: "folder"; id: string; name?: string };
 
-const fmtDate = (s: string) => new Date(s).toLocaleString();
+const fmtDate = (s: string) => new Date(s).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 
 const VERIFY_HINT = "Verify your email address to have links emailed for you. You can still create a link and send it yourself.";
 
@@ -31,8 +33,20 @@ type Issued = { link: string; to: string; emailed: boolean; blocked?: string };
 const isVerifyEmailRefusal = (err: unknown): err is ApiError =>
   err instanceof ApiError && err.status === 403 && /verify your email/i.test(err.message);
 
-export default function SharePanel({ target, onChanged, onError }: {
-  target: ShareTarget; onChanged: () => void; onError: (e: unknown) => void;
+export default function SharePanel({
+  target,
+  title,
+  onClose,
+  onToggleWatermark,
+  onChanged,
+  onError,
+}: {
+  target: ShareTarget;
+  title?: string;
+  onClose?: () => void;
+  onToggleWatermark?: () => void | Promise<void>;
+  onChanged: () => void;
+  onError: (e: unknown) => void;
 }) {
   const [shares, setShares] = useState<Share[]>([]);
   const [issued, setIssued] = useState<Issued | null>(null);
@@ -42,6 +56,7 @@ export default function SharePanel({ target, onChanged, onError }: {
   const canEmail = emailVerified !== false;
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [wmBusy, setWmBusy] = useState(false);
   const [mode, setMode] = useState<"proof" | "original">("proof");
 
   const gallery = target.kind === "folder";
@@ -49,12 +64,30 @@ export default function SharePanel({ target, onChanged, onError }: {
   // Folders may hold images: offer proofs (non-images and unwatermarked images are delivered as originals)
   const canProof = gallery || (target.isImage && wmEnabled);
   const query = gallery ? `folder_id=${target.id}` : `package_id=${target.id}`;
+  const displayName = title ?? target.name;
+  const heading = gallery
+    ? displayName
+      ? `Share “${displayName}” as a gallery`
+      : "Share folder as a gallery"
+    : displayName
+      ? `Share “${displayName}”`
+      : "Share file";
 
   const load = useCallback(
     () => api<Share[]>(`/shares?${query}`).then(setShares).catch(onError),
     [query, onError],
   );
   useEffect(() => { load(); }, [load]);
+
+  async function toggleWatermark() {
+    if (!onToggleWatermark || wmBusy) return;
+    setWmBusy(true);
+    try {
+      await onToggleWatermark();
+    } finally {
+      setWmBusy(false);
+    }
+  }
 
   async function create(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -116,7 +149,19 @@ export default function SharePanel({ target, onChanged, onError }: {
   }
 
   return (
-    <div className="share-panel">
+    <section className="share-panel" aria-label="Share">
+      <div className="page-head share-panel-head">
+        <div className="titles">
+          <span className="label eyebrow">Share</span>
+          <h2 className="h2 share-panel-title">{heading}</h2>
+        </div>
+        {onClose && (
+          <button type="button" className="btn secondary small" onClick={onClose}>
+            Close
+          </button>
+        )}
+      </div>
+
       {gallery && (
         <p className="small muted">
           Shares every ready file in this folder and its subfolders as one gallery. Files added later aren&apos;t included.
@@ -164,13 +209,30 @@ export default function SharePanel({ target, onChanged, onError }: {
               </select>
             </label>
           )}
+        </div>
+        <div className="share-controls">
+          <div className="share-controls-options">
+            {target.kind === "file" && target.isImage && onToggleWatermark && (
+              <button
+                type="button"
+                role="switch"
+                aria-checked={wmEnabled}
+                className={`toggle${wmEnabled ? "" : " off"}`}
+                onClick={toggleWatermark}
+                disabled={wmBusy}
+              >
+                <i aria-hidden="true" />
+                <span>Forensic watermark</span>
+              </button>
+            )}
+            <label className="share-notify-label">
+              {/* key: re-mount with the right default once verification status is known */}
+              <input key={String(canEmail)} name="notify" type="checkbox" defaultChecked={canEmail} disabled={!canEmail} />
+              <span>Email the link to the recipient</span>
+            </label>
+          </div>
           <button disabled={busy} className="btn share-submit-btn">{busy ? "Creating…" : "Create link"}</button>
         </div>
-        <label className="share-notify-label">
-          {/* key: re-mount with the right default once verification status is known */}
-          <input key={String(canEmail)} name="notify" type="checkbox" defaultChecked={canEmail} disabled={!canEmail} />
-          <span>Email the link to the recipient</span>
-        </label>
       </form>
       {!canEmail && <p className="muted small share-verify-hint">{VERIFY_HINT}</p>}
       {notice && <p className="error">{notice}</p>}
@@ -227,6 +289,6 @@ export default function SharePanel({ target, onChanged, onError }: {
           </table>
         </div>
       )}
-    </div>
+    </section>
   );
 }

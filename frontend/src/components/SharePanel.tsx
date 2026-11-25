@@ -282,11 +282,11 @@ function ShareForm({
         </label>
         <label className="field">
           <span>{gallery ? "Downloads per file" : "Downloads"}</span>
-          <input className="input" name="max" type="number" min={1} max={100} defaultValue={3} />
+          <input className="input" name="max" type="number" min={1} max={100} defaultValue={3} required />
         </label>
         <label className="field">
           <span>Expires (days)</span>
-          <input className="input" name="days" type="number" min={1} max={30} defaultValue={7} />
+          <input className="input" name="days" type="number" min={1} max={30} defaultValue={7} required />
         </label>
         <ProofFields canProof={canProof} gallery={gallery} mode={mode} onModeChange={onModeChange} />
       </div>

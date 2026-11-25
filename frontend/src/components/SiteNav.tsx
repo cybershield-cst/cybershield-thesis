@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import React, { useEffect, useState } from "react";
 import { Mark } from "@/components/Brand";
-import { api, post } from "@/lib/api";
+import { ACCOUNT_UPDATED_EVENT, api, post } from "@/lib/api";
 
 export { Mark };
 
@@ -169,7 +169,7 @@ function useNavSession(pathname: string) {
 
   useEffect(() => {
     let cancelled = false;
-    api<{ id?: string; email?: string; display_name?: string | null; is_admin?: boolean }>("/auth/me")
+    api<{ user_id?: string; email?: string; display_name?: string | null; is_admin?: boolean }>("/auth/me")
       .then((data) => {
         if (cancelled) return;
         setSession({
@@ -186,6 +186,15 @@ function useNavSession(pathname: string) {
       cancelled = true;
     };
   }, [pathname]);
+
+  useEffect(() => {
+    const onAccountUpdated = (e: Event) => {
+      const displayName = (e as CustomEvent<{ display_name: string | null }>).detail?.display_name ?? null;
+      setSession((s) => ({ ...s, displayName }));
+    };
+    window.addEventListener(ACCOUNT_UPDATED_EVENT, onAccountUpdated);
+    return () => window.removeEventListener(ACCOUNT_UPDATED_EVENT, onAccountUpdated);
+  }, []);
 
   return { session, clearSession: () => setSession(EMPTY_SESSION) };
 }

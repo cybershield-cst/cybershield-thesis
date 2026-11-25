@@ -78,7 +78,7 @@ def _fetch_forensic_metrics(db: Session) -> dict:
         SELECT
             (SELECT COUNT(*) FROM watermark_log) AS total_watermarks,
             (SELECT COUNT(*) FROM trace_reports) AS total_traces,
-            (SELECT COUNT(*) FROM trace_reports WHERE found = TRUE) AS leaks_identified;
+            (SELECT COUNT(*) FROM trace_reports WHERE found = TRUE AND recipient_email IS NOT NULL) AS leaks_identified;
     """)).mappings().first()
     return dict(row) if row else {}
 

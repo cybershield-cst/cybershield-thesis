@@ -39,7 +39,7 @@ def test_full_delivery_each_copy_is_watermarked_to_its_recipient(engine, minio, 
     assert client.verify().status_code == 200
     items = client.items().json()["items"]
     assert items == [{"package_id": pid, "file_name": "bride.jpg", "file_size_bytes": len(original),
-                      "downloads_left": 2, "is_image": True}]
+                      "downloads_left": 2, "is_image": True, "watermarked": True}]
 
     r = client.download()
     assert r.status_code == 200

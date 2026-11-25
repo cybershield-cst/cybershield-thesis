@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { PageHead } from "@/components/Brand";
-import { api, apiRaw, ApiError, fileNameFrom, post, saveBlob } from "@/lib/api";
+import { announceDisplayName, api, apiRaw, ApiError, fileNameFrom, post, saveBlob } from "@/lib/api";
 import { AccountSkeleton } from "@/components/skeleton/Skeleton";
 import VerifyEmailBanner from "@/components/VerifyEmailBanner";
 
@@ -111,7 +111,9 @@ function NameSection({ acct, onSaved }: { acct: Account; onSaved: (a: Account) =
           onSubmit={(e) => {
             e.preventDefault();
             run(async () => {
-              onSaved(await api<Account>("/account", { method: "PATCH", body: JSON.stringify({ display_name: name }) }));
+              const updated = await api<Account>("/account", { method: "PATCH", body: JSON.stringify({ display_name: name }) });
+              onSaved(updated);
+              announceDisplayName(updated.display_name);
               return "Saved.";
             });
           }}

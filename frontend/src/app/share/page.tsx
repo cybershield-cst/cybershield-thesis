@@ -3,10 +3,18 @@
 import { useEffect, useRef, useState } from "react";
 import { SoloShell } from "@/components/Brand";
 import Turnstile, { useTurnstile } from "@/components/Turnstile";
-import { apiRaw, fileNameFrom, formatBytes, post, saveBlob } from "@/lib/api";
+import { ApiError, apiRaw, fileNameFrom, formatBytes, post, saveBlob } from "@/lib/api";
 
 type Claim = { title: string; gallery: boolean; items: number; proof: boolean; code_sent_to: string; downloads_per_file: number };
-type Item = { package_id: string; file_name: string; file_size_bytes: number; downloads_left: number; is_image: boolean };
+type Item = {
+  package_id: string;
+  file_name: string;
+  file_size_bytes: number;
+  downloads_left: number;
+  is_image: boolean;
+  watermarked?: boolean; // older APIs omit it: assume watermarked, as before
+};
+type ItemsResponse = { items: Item[]; proof?: boolean };
 type Session = { token: string; download_token: string };
 type TurnstileHandle = ReturnType<typeof useTurnstile>;
 
@@ -152,6 +160,15 @@ function SingleFileItemRow({
   );
 }
 
+/** What the recipient's copies carry: only promise a watermark where there will be one. */
+function deliveryNote(proof: boolean, items: Item[]): string {
+  if (proof) return "These are preview proofs (reduced size, visibly marked). The sender can release the full originals later.";
+  const marked = items.filter((i) => i.watermarked !== false).length;
+  if (marked === items.length) return "Every copy is uniquely watermarked to you.";
+  if (marked === 0) return "These files are delivered exactly as the sender uploaded them.";
+  return "Images are uniquely watermarked to you; other files are delivered as uploaded.";
+}
+
 function DownloadsStep({
   claim,
   items,
@@ -190,9 +207,7 @@ function DownloadsStep({
         )}
       </div>
       <p className="small muted">
-        {claim.proof
-          ? "These are preview proofs (reduced size, visibly marked). The sender can release the full originals later."
-          : "Every copy is uniquely watermarked to you."}{" "}
+        {deliveryNote(claim.proof, items)}{" "}
         Each file can be downloaded {claim.downloads_per_file} {perFileWord}.
       </p>
       <ul className={inGallery ? "gallery-grid" : "file-list"}>
@@ -255,6 +270,11 @@ function ShareStepBody({
   );
 }
 
+const SESSION_EXPIRED = "Your download session has expired. Request a new code to continue.";
+
+// 401 after verifying: the 15-minute download token expired (the link itself answers 410)
+const isSessionExpired = (err: unknown) => err instanceof ApiError && err.status === 401;
+
 // Link format: /share#<token>. The fragment never reaches any server or log.
 export default function SharePage() {
   const [token, setToken] = useState<string | null | undefined>(undefined);
@@ -283,7 +303,15 @@ export default function SharePage() {
     try {
       await action();
     } catch (err) {
-      setError((err as Error).message);
+      if (downloadToken && isSessionExpired(err)) {
+        // Back to the code step: the link token is still in memory, so a new code works
+        setDownloadToken(null);
+        setItems(null);
+        setProgress(null);
+        setError(SESSION_EXPIRED);
+      } else {
+        setError((err as Error).message);
+      }
     } finally {
       setBusy(false);
     }
@@ -300,7 +328,13 @@ export default function SharePage() {
     run(async () => {
       const r = await post<{ download_token: string }>("/shares/claim/verify", { token, code });
       setDownloadToken(r.download_token);
-      setItems((await post<{ items: Item[] }>("/shares/items", { token, download_token: r.download_token })).items);
+      const res = await post<ItemsResponse>("/shares/items", { token, download_token: r.download_token });
+      // The share's mode can change after the claim (originals released): trust the fresh value
+      if (typeof res.proof === "boolean") {
+        const proof = res.proof;
+        setClaim((c) => (c ? { ...c, proof } : c));
+      }
+      setItems(res.items);
     });
   }
 
@@ -318,11 +352,23 @@ export default function SharePage() {
   const downloadAll = () =>
     run(async () => {
       const todo = (items ?? []).filter((i) => i.downloads_left > 0);
-      for (const [n, item] of todo.entries()) {
-        setProgress(`Preparing ${n + 1} of ${todo.length}…`);
-        await fetchItem(item);
+      const failed: string[] = [];
+      try {
+        for (const [n, item] of todo.entries()) {
+          setProgress(`Preparing ${n + 1} of ${todo.length}…`);
+          try {
+            await fetchItem(item);
+          } catch (err) {
+            if (isSessionExpired(err)) throw err; // every later file would fail the same way
+            failed.push(item.file_name);
+          }
+        }
+      } finally {
+        setProgress(null);
       }
-      setProgress(null);
+      if (failed.length) {
+        throw new Error(`Couldn't download ${failed.length} of ${todo.length} files (${failed.join(", ")}). Try them again individually.`);
+      }
     });
 
   const session: Session | null = token && downloadToken ? { token, download_token: downloadToken } : null;
@@ -361,7 +407,7 @@ export default function SharePage() {
 
       {!inGallery && (
         <p className="small muted">
-          Your copies carry an invisible watermark tied to this delivery, with download limits and expiry set by the sender.
+          Download limits and expiry are set by the sender. Watermarked copies carry an invisible mark tied to this delivery.
         </p>
       )}
     </SoloShell>

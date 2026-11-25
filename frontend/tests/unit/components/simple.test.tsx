@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import RecoveryCodes from "@/components/RecoveryCodes";
 import SiteFooter from "@/components/SiteFooter";
 import SiteNav from "@/components/SiteNav";
+import { announceDisplayName } from "@/lib/api";
 import { mockFetch } from "../../helpers";
 import { nav } from "../../setup";
 
@@ -47,6 +48,16 @@ describe("SiteNav", () => {
     expect(f).toHaveBeenCalledWith("http://api.test/auth/logout", expect.objectContaining({ method: "POST" }));
     expect(nav.push).toHaveBeenCalledWith("/login");
     expect(screen.getByRole("link", { name: "Sign in" })).toBeInTheDocument();
+  });
+
+  it("shows the display name from /auth/me and follows account renames", async () => {
+    mockFetch([{ path: "/auth/me", body: { user_id: "u1", email: "a@b.c", display_name: "Ana Lee" } }]);
+    render(<SiteNav />);
+    expect(await screen.findByText("Ana Lee")).toBeInTheDocument();
+    act(() => announceDisplayName("Ana L."));
+    expect(await screen.findByText("Ana L.")).toBeInTheDocument();
+    act(() => announceDisplayName(null));
+    expect(await screen.findByText("a")).toBeInTheDocument();
   });
 
   it("still signs out locally if logout fails", async () => {

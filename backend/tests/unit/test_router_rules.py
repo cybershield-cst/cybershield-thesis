@@ -399,3 +399,26 @@ def test_validate_package_mode_requires_watermark_for_proof():
     with pytest.raises(HTTPException) as e:
         sharing._validate_package_mode({"file_name": "a.jpg", "watermark_enabled": False}, "proof")
     assert e.value.status_code == 422
+
+
+# --- saved trace reports ------------------------------------------------------------
+
+@pytest.mark.parametrize("trace, recipient", [
+    ({"found": True, "mode": "original", "recipient_email": "c@x.com"}, "c@x.com"),
+    ({"found": True, "mode": "vault_original", "visual_only": True,
+      "recipient_email": "None (unwatermarked vault original)"}, None),
+    ({"found": True, "visual_only": True, "recipient_email": "placeholder"}, None),
+    ({"found": False, "reason": "no mark"}, None),
+])
+def test_saved_report_recipient_is_null_for_vault_matches(trace, recipient):
+    assert forensics._report_recipient(trace) == recipient
+
+
+@pytest.mark.parametrize("name, enabled, watermarked", [
+    ("a.jpg", True, True), ("a.jpg", False, False), ("a.pdf", True, False), ("a.png", None, True),
+])
+def test_recipient_item_says_whether_its_copy_is_watermarked(name, enabled, watermarked):
+    row = {"package_id": "p", "file_name": name, "file_size_bytes": 1, "downloads_left": 1, "watermark_enabled": enabled}
+    item = sharing._recipient_item(row)
+    assert item["watermarked"] is watermarked
+    assert "watermark_enabled" not in item

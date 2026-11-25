@@ -316,6 +316,21 @@ def _update_existing_report(db: Session, user_id: UUID | str, report_id: UUID, t
     return True
 
 
+def _is_vault_match(trace_data: dict) -> bool:
+    """A visual match to an unwatermarked vault original: no delivery, so no recipient."""
+    return bool(trace_data.get("found")) and (
+        trace_data.get("mode") == "vault_original" or bool(trace_data.get("visual_only"))
+    )
+
+
+def _report_recipient(trace_data: dict) -> str | None:
+    # The worker labels vault matches with a placeholder recipient string for display;
+    # the saved-report row keeps NULL so lists and leak counts don't treat it as a leak
+    if _is_vault_match(trace_data):
+        return None
+    return trace_data.get("recipient_email")
+
+
 def _insert_trace_report(
     db: Session,
     user_id: UUID | str,
@@ -335,7 +350,7 @@ def _insert_trace_report(
         ),
         {"id": data.report_id, "uid": user_id, "title": data.title, "file": data.trace_data["analysis"]["file_name"],
          "sha": data.trace_data["analysis"]["sha256"], "found": data.trace_data["found"],
-         "recipient": data.trace_data.get("recipient_email"),
+         "recipient": _report_recipient(data.trace_data),
          "at": data.trace_data["analysis"]["analysed_at"], "key": key, "sealed": sealed},
     )
     db.commit()

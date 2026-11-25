@@ -583,6 +583,7 @@ def me(user: dict = Depends(current_user)):
     return {
         "user_id": user["user_id"],
         "email": user["email"],
+        "display_name": user.get("display_name"),
         "email_verified": user.get("email_verified", False),
         "is_admin": user.get("is_admin", False),
     }

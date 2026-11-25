@@ -102,6 +102,55 @@ describe("SharePage", () => {
     await screen.findByRole("button", { name: "Download all" });
   });
 
+  it("only promises a watermark for files that get one", async () => {
+    await toItems(claim, [item("a", { watermarked: false }), item("b", { watermarked: false })]);
+    expect(await screen.findByText(/delivered exactly as the sender uploaded them/)).toBeInTheDocument();
+    expect(screen.queryByText(/Every copy is uniquely watermarked/)).toBeNull();
+  });
+
+  it("describes a mixed share of watermarked images and other files", async () => {
+    await toItems(claim, [item("a", { watermarked: true }), item("c", { is_image: false, file_name: "doc.pdf", watermarked: false })]);
+    expect(await screen.findByText(/Images are uniquely watermarked to you; other files are delivered as uploaded/)).toBeInTheDocument();
+  });
+
+  it("uses the share's current mode from /shares/items, not the claim", async () => {
+    mockFetch([
+      { method: "POST", path: "/shares/claim", body: { ...claim, proof: true } },
+      { method: "POST", path: "/shares/claim/verify", body: { download_token: "dt" } },
+      { method: "POST", path: "/shares/items", body: { items: [item("a")], proof: false } },
+    ]);
+    render(<SharePage />);
+    await userEvent.click(screen.getByRole("button", { name: "Email me a code" }));
+    await userEvent.type(await screen.findByLabelText(/Code sent to/), "123456");
+    await userEvent.click(screen.getByRole("button", { name: "Verify" }));
+    expect(await screen.findByText(/Every copy is uniquely watermarked to you/)).toBeInTheDocument();
+    expect(screen.queryByText(/preview proofs/)).toBeNull();
+  });
+
+  it("keeps downloading the rest of a gallery when one file fails", async () => {
+    const f = mockFetch([
+      { method: "POST", path: "/shares/claim", body: { ...claim, gallery: true, items: 3 } },
+      { method: "POST", path: "/shares/claim/verify", body: { download_token: "dt" } },
+      { method: "POST", path: "/shares/items", body: { items: [item("a"), item("b"), item("c")] } },
+      { method: "POST", path: "/shares/preview", body: {} },
+    ]);
+    const download = vi.fn(async (_url: string, init: RequestInit) => {
+      const failing = JSON.parse(String(init.body)).package_id === "b";
+      return new Response(failing ? JSON.stringify({ detail: "boom" }) : "x", { status: failing ? 503 : 200 });
+    });
+    const base = f.getMockImplementation()!;
+    f.mockImplementation(async (url: string, init: RequestInit = {}) =>
+      url.endsWith("/shares/download") ? download(url, init) : base(url, init),
+    );
+    render(<SharePage />);
+    await userEvent.click(screen.getByRole("button", { name: "Email me a code" }));
+    await userEvent.type(await screen.findByLabelText(/Code sent to/), "123456");
+    await userEvent.click(screen.getByRole("button", { name: "Verify" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Download all" }));
+    expect(await screen.findByText(/Couldn't download 1 of 3 files \(b\.jpg\)/)).toBeInTheDocument();
+    expect(download).toHaveBeenCalledTimes(3);
+  });
+
   it("shows the extension when a preview fails", async () => {
     mockFetch([
       { method: "POST", path: "/shares/claim", body: { ...claim, gallery: true } },

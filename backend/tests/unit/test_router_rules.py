@@ -412,3 +412,13 @@ def test_validate_package_mode_requires_watermark_for_proof():
 ])
 def test_saved_report_recipient_is_null_for_vault_matches(trace, recipient):
     assert forensics._report_recipient(trace) == recipient
+
+
+@pytest.mark.parametrize("name, enabled, watermarked", [
+    ("a.jpg", True, True), ("a.jpg", False, False), ("a.pdf", True, False), ("a.png", None, True),
+])
+def test_recipient_item_says_whether_its_copy_is_watermarked(name, enabled, watermarked):
+    row = {"package_id": "p", "file_name": name, "file_size_bytes": 1, "downloads_left": 1, "watermark_enabled": enabled}
+    item = sharing._recipient_item(row)
+    assert item["watermarked"] is watermarked
+    assert "watermark_enabled" not in item

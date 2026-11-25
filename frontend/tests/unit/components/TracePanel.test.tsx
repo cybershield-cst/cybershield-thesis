@@ -312,6 +312,21 @@ describe("TracePanel", () => {
     expect(f).not.toHaveBeenCalled();
   });
 
+  it("rejects images over the 50 MB trace limit before uploading", async () => {
+    const onError = vi.fn();
+    const f = mockFetch([]);
+    render(<TracePanel onError={onError} />);
+    const input = document.querySelector("input[type=file]") as HTMLInputElement;
+    const big = new File(["x"], "huge.jpg", { type: "image/jpeg" });
+    Object.defineProperty(big, "size", { value: 50 * 1024 * 1024 + 1 });
+    fireEvent.change(input, { target: { files: [big] } });
+    fireEvent.submit(input.form!);
+    await waitFor(() => {
+      expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining("larger than 50 MB") }));
+    });
+    expect(f).not.toHaveBeenCalled();
+  });
+
   it("clears prior results when a subsequent upload is rejected", async () => {
     const onError = vi.fn();
     mockFetch([{ method: "POST", path: /^\/forensics\/trace/, body: found }]);

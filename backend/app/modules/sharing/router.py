@@ -761,7 +761,7 @@ def list_items(body: SessionBody, db: Session = Depends(get_db)):
     share = _verified_share(db, body)
     rows = db.execute(
         text(
-            "SELECT i.package_id, p.file_name, p.file_size_bytes, "
+            "SELECT i.package_id, p.file_name, p.file_size_bytes, p.watermark_enabled, "
             "  greatest(:max - i.download_count, 0) AS downloads_left "
             "FROM share_items i JOIN transfer_packages p ON p.package_id = i.package_id "
             "WHERE i.share_id = :sid AND i.wrapped_dek IS NOT NULL AND p.status = 'READY' "
@@ -771,8 +771,18 @@ def list_items(body: SessionBody, db: Session = Depends(get_db)):
     ).mappings().all()
     return {
         "title": share["title"], "gallery": share["gallery"], "proof": share["mode"] == "proof",
-        "items": [{**dict(r), "is_image": bool(IMAGE_NAME.search(r["file_name"]))} for r in rows],
+        "items": [_recipient_item(r) for r in rows],
     }
+
+
+def _recipient_item(row) -> dict:
+    """One file as the recipient sees it. `watermarked`: its delivered copy carries the
+    forensic watermark (an image with watermarking left on; jobs/delivery.py), so the
+    page only promises a watermark where there will be one."""
+    item = dict(row)
+    is_image = bool(IMAGE_NAME.search(item["file_name"]))
+    watermark_on = item.pop("watermark_enabled", True) is not False
+    return {**item, "is_image": is_image, "watermarked": is_image and watermark_on}
 
 
 @router.post("/preview")

@@ -223,6 +223,9 @@ const SUPPORTED_IMAGE_MIMES = new Set([
   "image/x-mpo",
 ]);
 
+/** The API's limit for a traced image (MAX_TRACE_BYTES in backend/app/jobs/forensics.py). */
+export const MAX_TRACE_BYTES = 50 * 1024 * 1024;
+
 function isEmptyPlaceholderFile(file: File): boolean {
   return !file.name && file.size === 0;
 }
@@ -288,6 +291,10 @@ export default function TracePanel({
 
     if (!isValidImageFile(file)) {
       onError(new Error("Please upload a valid image file (JPEG, PNG, WebP, TIFF, BMP, HEIC/HEIF, or MPO)."));
+      return;
+    }
+    if (file.size > MAX_TRACE_BYTES) {
+      onError(new Error("This image is larger than 50 MB, the most that can be traced. Try a smaller copy of it."));
       return;
     }
 

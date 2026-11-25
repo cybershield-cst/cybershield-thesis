@@ -68,6 +68,11 @@ export interface SystemHealth {
   timestamp: string;
 }
 
+/** Counts with the viewer's digit grouping (5180 → "5,180" in en). */
+export function formatCount(n: number = 0): string {
+  return n.toLocaleString();
+}
+
 export function formatBytes(bytes: number = 0): string {
   if (bytes === 0) return "0 B";
   const k = 1024;

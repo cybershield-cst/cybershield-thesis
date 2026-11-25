@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   ResponsiveContainer,
   AreaChart,
@@ -18,10 +18,24 @@ const METRICS: Array<{ id: Metric; label: string }> = [
   { id: "shares", label: "Shares" },
 ];
 
-// Design-system tokens (globals.css); SVG presentation attributes accept var()
-const PRIMARY = "var(--color-primary)";
-const GRID = "var(--color-border)";
-const AXIS = "var(--color-muted)";
+// Colours come from CSS (.chart in globals.css): the series uses currentColor
+// (= --color-primary); grid and axis text are styled by class. var() inside SVG
+// presentation attributes is not reliably supported, so tokens stay in CSS.
+const SERIES = "currentColor";
+
+/** True when the OS asks for reduced motion; the chart then skips its draw-in animation. */
+function usePrefersReducedMotion(): boolean {
+  const [reduced, setReduced] = useState(false);
+  useEffect(() => {
+    const mq = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    if (!mq) return;
+    setReduced(mq.matches);
+    const onChange = (e: MediaQueryListEvent) => setReduced(e.matches);
+    mq.addEventListener?.("change", onChange);
+    return () => mq.removeEventListener?.("change", onChange);
+  }, []);
+  return reduced;
+}
 
 function ChartTooltip({ active, payload, label }: any) {
   if (!active || !payload?.length) return null;
@@ -38,6 +52,7 @@ function ChartTooltip({ active, payload, label }: any) {
 
 export function AdminActivityChart({ timeline }: { timeline?: TimelinePoint[] }) {
   const [metric, setMetric] = useState<Metric>("megabytes");
+  const reducedMotion = usePrefersReducedMotion();
 
   const chartData = (timeline ?? []).map((pt) => ({
     ...pt,
@@ -76,21 +91,22 @@ export function AdminActivityChart({ timeline }: { timeline?: TimelinePoint[] })
             <AreaChart data={chartData} margin={{ top: 10, right: 8, left: -20, bottom: 0 }}>
               <defs>
                 <linearGradient id="activityFill" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor={PRIMARY} stopOpacity={0.14} />
-                  <stop offset="95%" stopColor={PRIMARY} stopOpacity={0} />
+                  <stop offset="5%" stopColor={SERIES} stopOpacity={0.14} />
+                  <stop offset="95%" stopColor={SERIES} stopOpacity={0} />
                 </linearGradient>
               </defs>
-              <CartesianGrid stroke={GRID} vertical={false} />
-              <XAxis dataKey="label" stroke={AXIS} fontSize={11} tickLine={false} axisLine={false} />
-              <YAxis stroke={AXIS} fontSize={11} tickLine={false} axisLine={false} />
-              <Tooltip content={<ChartTooltip />} cursor={{ stroke: GRID }} />
+              <CartesianGrid vertical={false} />
+              <XAxis dataKey="label" fontSize={11} tickLine={false} axisLine={false} />
+              <YAxis fontSize={11} tickLine={false} axisLine={false} />
+              <Tooltip content={<ChartTooltip />} cursor={{ className: "chart-cursor" }} />
               <Area
                 type="monotone"
                 dataKey={metric}
                 name={current.label}
-                stroke={PRIMARY}
+                stroke={SERIES}
                 strokeWidth={2}
                 fill="url(#activityFill)"
+                isAnimationActive={!reducedMotion}
               />
             </AreaChart>
           </ResponsiveContainer>

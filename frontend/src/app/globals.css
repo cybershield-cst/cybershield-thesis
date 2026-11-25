@@ -924,7 +924,9 @@ button.link-like:hover {
 .file-list { list-style: none; margin: 0; padding: 0; }
 .file-row {
   display: grid;
-  grid-template-columns: 44px minmax(0, 1fr) auto auto;
+  /* The name column keeps at least 12rem: when space is short the action
+     buttons wrap, instead of the file name collapsing to a single letter. */
+  grid-template-columns: 44px minmax(12rem, 1fr) auto auto;
   align-items: center;
   gap: 12px 14px;
   padding: 12px 0;
@@ -957,14 +959,13 @@ button.link-like:hover {
   font-weight: 500;
   font-size: 14px;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   display: flex;
+  flex-wrap: wrap; /* tags drop below the name rather than squeezing it */
   align-items: center;
-  gap: 8px;
+  gap: 4px 8px;
   min-width: 0;
 }
-.file-name .name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.file-name .name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; max-width: 100%; }
 .shared-tag {
   flex: none;
   font: 500 11px var(--font-mono), ui-monospace, monospace;
@@ -1099,7 +1100,7 @@ details.card[open] > summary::before { content: "−"; }
 details.card .card { border: 0; padding: 0; }
 
 @container main (max-width: 680px) {
-  .file-row { grid-template-columns: 40px minmax(0, 1fr); gap: 8px 12px; }
+  .file-row { grid-template-columns: 40px minmax(0, 1fr); gap: 8px 12px; } /* stacked: no 12rem floor */
   .file-row .meta { grid-column: 2; }
   .row-actions { grid-column: 1 / -1; justify-content: flex-start; }
   .upload-row { grid-template-columns: minmax(0, 1fr) 90px; }
@@ -1524,7 +1525,13 @@ button.tab[aria-current="page"],
 .kpi-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 
 /* Admin: activity chart, user search, access denied */
-.chart { height: clamp(160px, 28vw, 220px); }
+/* Grid items default to min-width:auto and recharts sizes itself from its first
+   measurement, so without these the chart can grow wider than its card. */
+.split-main > * { min-width: 0; }
+.chart { height: clamp(160px, 28vw, 220px); width: 100%; min-width: 0; overflow: hidden; color: var(--color-primary); }
+.chart .recharts-cartesian-grid line,
+.chart .chart-cursor { stroke: var(--color-border); }
+.chart .recharts-cartesian-axis-tick-value { fill: var(--color-muted); }
 .chart-empty { padding: 40px 0; text-align: center; }
 .chart-tooltip {
   background: var(--color-surface);
@@ -1536,6 +1543,8 @@ button.tab[aria-current="page"],
   line-height: 20px;
 }
 .chart-tooltip .label { margin-bottom: 4px; }
+.service { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.service-status { display: inline-flex; align-items: center; gap: 6px; flex: none; white-space: nowrap; }
 .user-search { width: 100%; max-width: 280px; }
 .you-badge { margin-left: 8px; vertical-align: 1px; }
 .access-denied { max-width: 520px; }

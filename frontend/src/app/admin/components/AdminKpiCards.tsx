@@ -1,5 +1,5 @@
 import React from "react";
-import { formatBytes, type MetricsData } from "./types";
+import { formatBytes, formatCount as n, type MetricsData } from "./types";
 import {
   UsersSkeletonIcon,
   StorageSkeletonIcon,
@@ -41,26 +41,26 @@ export function AdminKpiCards({ metrics }: { metrics: MetricsData | null }) {
       <Kpi
         label="Users"
         icon={<UsersSkeletonIcon />}
-        value={users.total ?? 0}
-        details={[`${users.active ?? 0} active`, `${users.deactivated ?? 0} deactivated`, `+${users.new_7d ?? 0} this week`]}
+        value={n(users.total)}
+        details={[`${n(users.active)} active`, `${n(users.deactivated)} deactivated`, `+${n(users.new_7d)} this week`]}
       />
       <Kpi
         label="Vault storage"
         icon={<StorageSkeletonIcon />}
         value={formatBytes(storage.total_bytes)}
-        details={[`${storage.total_files ?? 0} packages`, `${storage.ready_files ?? 0} ready`, `${storage.watermarked_files ?? 0} watermarked`]}
+        details={[`${n(storage.total_files)} packages`, `${n(storage.ready_files)} ready`, `${n(storage.watermarked_files)} watermarked`]}
       />
       <Kpi
         label="Deliveries & shares"
         icon={<SharesSkeletonIcon />}
-        value={sharing.total_downloads ?? 0}
-        details={[`${sharing.active_shares ?? 0} active links`, `${sharing.total_shares ?? 0} transfers`]}
+        value={n(sharing.total_downloads)}
+        details={[`${n(sharing.active_shares)} active links`, `${n(sharing.total_shares)} transfers`]}
       />
       <Kpi
         label="Watermarks embedded"
         icon={<ShieldSkeletonIcon />}
-        value={forensics.total_watermarks ?? 0}
-        details={[`${forensics.total_traces ?? 0} leak traces`]}
+        value={n(forensics.total_watermarks)}
+        details={[`${n(forensics.total_traces)} leak traces`]}
       />
     </div>
   );

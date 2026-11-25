@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { formatBytes, formatDate, type AdminUser } from "./types";
+import { formatBytes, formatCount, formatDate, type AdminUser } from "./types";
 
 type ToggleRole = (userId: string, targetAdmin: boolean) => void;
 type ToggleStatus = (userId: string, targetActive: boolean) => void;
@@ -62,9 +62,9 @@ function UserRow(props: RowProps) {
       <td data-label="Status">
         <span className={`badge ${user.is_active ? "ready" : "failed"}`}>{user.is_active ? "Active" : "Suspended"}</span>
       </td>
-      <td data-label="Files" className="mono">{user.files_count}</td>
+      <td data-label="Files" className="mono">{formatCount(user.files_count)}</td>
       <td data-label="Storage" className="mono">{formatBytes(user.total_bytes)}</td>
-      <td data-label="Shares" className="mono">{user.shares_count}</td>
+      <td data-label="Shares" className="mono">{formatCount(user.shares_count)}</td>
       <td data-label="Created" className="mono">{formatDate(user.created_at)}</td>
       <td className="num">
         <UserActions {...props} />

@@ -5,9 +5,11 @@ function Service({ name, status, latency }: { name: string; status?: string; lat
   const up = status === "connected";
   return (
     <div className="health-row">
-      <span>{name}</span>
-      <span className="row" style={{ gap: 8 }}>
+      <span className="service">
+        {name}
         {up && latency !== undefined && <span className="mono muted">{latency} ms</span>}
+      </span>
+      <span className="service-status">
         <span className={`dot ${up ? "hit" : "bad"}`} aria-hidden="true" />
         <span className={up ? "ok" : "err"}>{status ? (up ? "Connected" : "Unreachable") : "n/a"}</span>
       </span>

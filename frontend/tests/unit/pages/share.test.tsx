@@ -14,6 +14,29 @@ beforeEach(() => {
 });
 afterEach(() => history.replaceState(null, "", "/"));
 
+type Routes = Parameters<typeof mockFetch>[0];
+
+/** Mock the claim → verify → items flow (plus `extra` routes), then walk through it. */
+async function verifyWith(c: typeof claim, items: ReturnType<typeof item>[], extra: Routes = [], itemsExtra = {}) {
+  const f = mockFetch([
+    { method: "POST", path: "/shares/claim", body: c },
+    { method: "POST", path: "/shares/claim/verify", body: { download_token: "dt" } },
+    { method: "POST", path: "/shares/items", body: { items, ...itemsExtra } },
+    ...extra,
+  ]);
+  render(<SharePage />);
+  await userEvent.click(screen.getByRole("button", { name: "Email me a code" }));
+  await userEvent.type(await screen.findByLabelText(/Code sent to/), "123456");
+  await userEvent.click(screen.getByRole("button", { name: "Verify" }));
+  return f;
+}
+
+/** A single-file share whose download answers `status`; clicks Download. */
+async function downloadFailing(status: number, detail: string) {
+  await verifyWith(claim, [item("a")], [{ method: "POST", path: "/shares/download", status, body: { detail } }]);
+  await userEvent.click(await screen.findByRole("button", { name: "Download" }));
+}
+
 async function toItems(c = claim, items = [item("a")]) {
   const f = mockFetch([
     { method: "POST", path: "/shares/claim", body: c },
@@ -114,26 +137,16 @@ describe("SharePage", () => {
   });
 
   it("uses the share's current mode from /shares/items, not the claim", async () => {
-    mockFetch([
-      { method: "POST", path: "/shares/claim", body: { ...claim, proof: true } },
-      { method: "POST", path: "/shares/claim/verify", body: { download_token: "dt" } },
-      { method: "POST", path: "/shares/items", body: { items: [item("a")], proof: false } },
-    ]);
-    render(<SharePage />);
-    await userEvent.click(screen.getByRole("button", { name: "Email me a code" }));
-    await userEvent.type(await screen.findByLabelText(/Code sent to/), "123456");
-    await userEvent.click(screen.getByRole("button", { name: "Verify" }));
+    await verifyWith({ ...claim, proof: true }, [item("a")], [], { proof: false });
     expect(await screen.findByText(/Every copy is uniquely watermarked to you/)).toBeInTheDocument();
     expect(screen.queryByText(/preview proofs/)).toBeNull();
   });
 
   it("keeps downloading the rest of a gallery when one file fails", async () => {
-    const f = mockFetch([
-      { method: "POST", path: "/shares/claim", body: { ...claim, gallery: true, items: 3 } },
-      { method: "POST", path: "/shares/claim/verify", body: { download_token: "dt" } },
-      { method: "POST", path: "/shares/items", body: { items: [item("a"), item("b"), item("c")] } },
+    const f = await verifyWith({ ...claim, gallery: true, items: 3 }, [item("a"), item("b"), item("c")], [
       { method: "POST", path: "/shares/preview", body: {} },
     ]);
+    // Only file "b" fails to download
     const download = vi.fn(async (_url: string, init: RequestInit) => {
       const failing = JSON.parse(String(init.body)).package_id === "b";
       return new Response(failing ? JSON.stringify({ detail: "boom" }) : "x", { status: failing ? 503 : 200 });
@@ -142,10 +155,6 @@ describe("SharePage", () => {
     f.mockImplementation(async (url: string, init: RequestInit = {}) =>
       url.endsWith("/shares/download") ? download(url, init) : base(url, init),
     );
-    render(<SharePage />);
-    await userEvent.click(screen.getByRole("button", { name: "Email me a code" }));
-    await userEvent.type(await screen.findByLabelText(/Code sent to/), "123456");
-    await userEvent.click(screen.getByRole("button", { name: "Verify" }));
     await userEvent.click(await screen.findByRole("button", { name: "Download all" }));
     expect(await screen.findByText(/Couldn't download 1 of 3 files \(b\.jpg\)/)).toBeInTheDocument();
     expect(download).toHaveBeenCalledTimes(3);
@@ -171,34 +180,14 @@ describe("SharePage", () => {
   });
 
   it("returns to the code step when the download session expires", async () => {
-    mockFetch([
-      { method: "POST", path: "/shares/claim", body: claim },
-      { method: "POST", path: "/shares/claim/verify", body: { download_token: "dt" } },
-      { method: "POST", path: "/shares/items", body: { items: [item("a")] } },
-      { method: "POST", path: "/shares/download", status: 401, body: { detail: "Invalid or expired token" } },
-    ]);
-    render(<SharePage />);
-    await userEvent.click(screen.getByRole("button", { name: "Email me a code" }));
-    await userEvent.type(await screen.findByLabelText(/Code sent to/), "123456");
-    await userEvent.click(screen.getByRole("button", { name: "Verify" }));
-    await userEvent.click(await screen.findByRole("button", { name: "Download" }));
+    await downloadFailing(401, "Invalid or expired token");
     expect(await screen.findByText(/download session has expired/)).toBeInTheDocument();
     expect(screen.getByLabelText(/Code sent to/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Send a new code" })).toBeInTheDocument();
   });
 
   it("shows download errors", async () => {
-    mockFetch([
-      { method: "POST", path: "/shares/claim", body: claim },
-      { method: "POST", path: "/shares/claim/verify", body: { download_token: "dt" } },
-      { method: "POST", path: "/shares/items", body: { items: [item("a")] } },
-      { method: "POST", path: "/shares/download", status: 403, body: { detail: "Limit reached" } },
-    ]);
-    render(<SharePage />);
-    await userEvent.click(screen.getByRole("button", { name: "Email me a code" }));
-    await userEvent.type(await screen.findByLabelText(/Code sent to/), "123456");
-    await userEvent.click(screen.getByRole("button", { name: "Verify" }));
-    await userEvent.click(await screen.findByRole("button", { name: "Download" }));
+    await downloadFailing(403, "Limit reached");
     expect(await screen.findByText("Limit reached")).toBeInTheDocument();
   });
 });

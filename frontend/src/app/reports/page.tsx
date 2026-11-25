@@ -36,31 +36,41 @@ function ResultBadge({ report }: { report: Saved }) {
 
 const fmtDate = (s: string) => new Date(s).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
-export default function ReportsPage() {
-  const router = useRouter();
-  const [reports, setReports] = useState<Saved[] | null>(null);
-  const [open, setOpen] = useState<{ info: Saved; result: Trace; raw: unknown } | null>(null);
-  const [privacy, setPrivacy] = useState<ReportPrivacy>(DEFAULT_PRIVACY);
-  const [loadingId, setLoadingId] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+type OpenReport = { info: Saved; result: Trace; raw: unknown };
 
+const reportLabel = (r: Saved) => r.title ?? r.file_name ?? "Untitled report";
+
+function useSessionGuard(setError: (m: string | null) => void) {
+  const router = useRouter();
   // Any 401 means the session ended: sign in again
-  const guard = useCallback(
+  return useCallback(
     (err: unknown) => {
       if (err instanceof ApiError && err.status === 401) router.push("/login");
       else setError((err as Error).message);
     },
-    [router],
+    [router, setError],
   );
+}
 
-  const load = useCallback(() => api<Saved[]>("/forensics/reports").then(setReports).catch(guard), [guard]);
-
+function usePrivacy() {
+  const [privacy, setPrivacy] = useState<ReportPrivacy>(DEFAULT_PRIVACY);
   useEffect(() => {
-    load();
     api<ReportPrivacy>("/auth/profile")
       .then((p) => setPrivacy({ ...DEFAULT_PRIVACY, ...p }))
       .catch(() => {});
-  }, [load]);
+  }, []);
+  return privacy;
+}
+
+function useSavedReports() {
+  const [reports, setReports] = useState<Saved[] | null>(null);
+  const [open, setOpen] = useState<OpenReport | null>(null);
+  const [loadingId, setLoadingId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const guard = useSessionGuard(setError);
+
+  const load = useCallback(() => api<Saved[]>("/forensics/reports").then(setReports).catch(guard), [guard]);
+  useEffect(() => { load(); }, [load]);
 
   async function view(r: Saved) {
     setLoadingId(r.report_id);
@@ -81,15 +91,22 @@ export default function ReportsPage() {
     if (!confirm(`Delete the report "${r.title ?? r.file_name ?? "untitled"}"? It's permanently destroyed.`)) return;
     try {
       await api(`/forensics/reports/${r.report_id}`, { method: "DELETE" });
-      if (open?.info.report_id === r.report_id) setOpen(null);
+      setOpen((o) => (o?.info.report_id === r.report_id ? null : o));
       load();
     } catch (err) {
       guard(err);
     }
   }
 
+  return { reports, open, close: () => setOpen(null), loadingId, error, view, remove };
+}
+
+export default function ReportsPage() {
+  const { reports, open, close, loadingId, error, view, remove } = useSavedReports();
+  const privacy = usePrivacy();
+
   if (open) {
-    return <OpenReportView open={open} privacy={privacy} error={error} onBack={() => setOpen(null)} onRemove={remove} />;
+    return <OpenReportView open={open} privacy={privacy} error={error} onBack={close} onRemove={remove} />;
   }
 
   return (
@@ -102,26 +119,42 @@ export default function ReportsPage() {
           actions={<Link href="/trace" className="btn small">New trace</Link>}
         />
         {error && <p className="error">{error}</p>}
-
-        {reports === null ? (
-          <>
-            <div role="status" className="sr-only">Loading reports…</div>
-            <ReportsCardSkeleton />
-          </>
-        ) : (
-          <section className="card">
-            {reports.length === 0 ? (
-              <div className="empty">
-                <p><b>No saved reports yet</b></p>
-                <p className="muted">Run a trace, then choose <b>Save to My reports</b>. <Link href="/trace">Trace an image →</Link></p>
-              </div>
-            ) : (
-              <ReportTable reports={reports} loadingId={loadingId} onView={view} onRemove={remove} />
-            )}
-          </section>
-        )}
+        <ReportsList reports={reports} loadingId={loadingId} onView={view} onRemove={remove} />
       </div>
     </main>
+  );
+}
+
+function ReportsList({
+  reports,
+  loadingId,
+  onView,
+  onRemove,
+}: {
+  reports: Saved[] | null;
+  loadingId: string | null;
+  onView: (r: Saved) => void;
+  onRemove: (r: Saved) => void;
+}) {
+  if (reports === null) {
+    return (
+      <>
+        <div role="status" className="sr-only">Loading reports…</div>
+        <ReportsCardSkeleton />
+      </>
+    );
+  }
+  return (
+    <section className="card">
+      {reports.length === 0 ? (
+        <div className="empty">
+          <p><b>No saved reports yet</b></p>
+          <p className="muted">Run a trace, then choose <b>Save to My reports</b>. <Link href="/trace">Trace an image →</Link></p>
+        </div>
+      ) : (
+        <ReportTable reports={reports} loadingId={loadingId} onView={onView} onRemove={onRemove} />
+      )}
+    </section>
   );
 }
 
@@ -132,7 +165,7 @@ function OpenReportView({
   onBack,
   onRemove,
 }: {
-  open: { info: Saved; result: Trace; raw: unknown };
+  open: OpenReport;
   privacy: ReportPrivacy;
   error: string | null;
   onBack: () => void;
@@ -147,7 +180,7 @@ function OpenReportView({
         </div>
         <PageHead
           eyebrow={`Saved report · ${fmtDate(i.saved_at)}`}
-          title={i.title ?? i.file_name ?? "Untitled report"}
+          title={reportLabel(i)}
           lead={`Traced ${fmtDate(i.analysed_at)}. Stored encrypted; only you can open it.`}
         />
         {error && <p className="error">{error}</p>}
@@ -185,44 +218,56 @@ function ReportTable({
         </thead>
         <tbody>
           {reports.map((r) => (
-            <tr key={r.report_id}>
-              <td className="name">
-                <button
-                  type="button"
-                  className="file-name link-like"
-                  onClick={() => onView(r)}
-                  title={r.file_name ?? ""}
-                >
-                  {r.title ?? r.file_name ?? "Untitled report"}
-                </button>
-                {r.title && r.file_name && r.title !== r.file_name && <div className="small muted">{r.file_name}</div>}
-              </td>
-              <td data-label="Result">
-                <ResultBadge report={r} />
-              </td>
-              <td data-label="Recipient" className="span">
-                {isVaultMatch(r) ? <span className="muted">Vault original</span> : r.recipient_email ?? <span className="muted">—</span>}
-              </td>
-              <td data-label="Traced" className="mono">{fmtDate(r.analysed_at)}</td>
-              <td className="num">
-                <div className="row">
-                  <button
-                    type="button"
-                    className="btn secondary small"
-                    onClick={() => onView(r)}
-                    disabled={loadingId === r.report_id}
-                  >
-                    {loadingId === r.report_id ? "Opening…" : "Open"}
-                  </button>
-                  <button type="button" className="btn danger small" onClick={() => onRemove(r)}>
-                    Delete
-                  </button>
-                </div>
-              </td>
-            </tr>
+            <ReportRow key={r.report_id} report={r} opening={loadingId === r.report_id} onView={onView} onRemove={onRemove} />
           ))}
         </tbody>
       </table>
     </div>
+  );
+}
+
+function RecipientCell({ report }: { report: Saved }) {
+  if (isVaultMatch(report)) return <span className="muted">Vault original</span>;
+  return <>{report.recipient_email ?? <span className="muted">—</span>}</>;
+}
+
+function ReportRow({
+  report: r,
+  opening,
+  onView,
+  onRemove,
+}: {
+  report: Saved;
+  opening: boolean;
+  onView: (r: Saved) => void;
+  onRemove: (r: Saved) => void;
+}) {
+  const showFileName = Boolean(r.title && r.file_name && r.title !== r.file_name);
+  return (
+    <tr>
+      <td className="name">
+        <button type="button" className="file-name link-like" onClick={() => onView(r)} title={r.file_name ?? ""}>
+          {reportLabel(r)}
+        </button>
+        {showFileName && <div className="small muted">{r.file_name}</div>}
+      </td>
+      <td data-label="Result">
+        <ResultBadge report={r} />
+      </td>
+      <td data-label="Recipient" className="span">
+        <RecipientCell report={r} />
+      </td>
+      <td data-label="Traced" className="mono">{fmtDate(r.analysed_at)}</td>
+      <td className="num">
+        <div className="row">
+          <button type="button" className="btn secondary small" onClick={() => onView(r)} disabled={opening}>
+            {opening ? "Opening…" : "Open"}
+          </button>
+          <button type="button" className="btn danger small" onClick={() => onRemove(r)}>
+            Delete
+          </button>
+        </div>
+      </td>
+    </tr>
   );
 }

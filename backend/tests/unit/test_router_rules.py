@@ -381,3 +381,17 @@ def test_send_email_failure_does_not_log_the_subject(monkeypatch, caplog):
     assert sharing._send_email("client@mail.com", "483920 is your CyberShield verification code", "t", "h") is False
     assert "483920" not in caplog.text and "client@mail.com" not in caplog.text
     assert "c***@mail.com" in caplog.text
+
+def test_share_image_name_matches_supported_formats_and_excludes_gif():
+    for ok_name in ("a.jpg", "b.JPEG", "c.png", "d.webp", "e.tif", "f.TIFF", "g.bmp", "h.heic", "i.heif", "j.mpo"):
+        assert sharing.IMAGE_NAME.search(ok_name), ok_name
+    for bad_name in ("anim.gif", "doc.pdf", "note.txt"):
+        assert not sharing.IMAGE_NAME.search(bad_name), bad_name
+
+
+def test_validate_package_mode_requires_watermark_for_proof():
+    sharing._validate_package_mode({"file_name": "a.jpg", "watermark_enabled": True}, "proof")
+    sharing._validate_package_mode({"file_name": "a.jpg", "watermark_enabled": False}, "original")
+    with pytest.raises(HTTPException) as e:
+        sharing._validate_package_mode({"file_name": "a.jpg", "watermark_enabled": False}, "proof")
+    assert e.value.status_code == 422

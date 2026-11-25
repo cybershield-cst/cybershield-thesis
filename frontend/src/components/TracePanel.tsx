@@ -287,7 +287,7 @@ export default function TracePanel({
     setSaved(false);
 
     if (!isValidImageFile(file)) {
-      onError(new Error("Please upload a valid image file (JPEG, PNG, WebP, TIFF, or HEIC)."));
+      onError(new Error("Please upload a valid image file (JPEG, PNG, WebP, TIFF, BMP, HEIC/HEIF, or MPO)."));
       return;
     }
 
@@ -341,7 +341,7 @@ export default function TracePanel({
           <input
             name="file"
             type="file"
-            accept=".jpg,.jpeg,.png,.webp,.tiff,.tif,.bmp,.heic,.heif,.mpo,image/jpeg,image/png,image/webp,image/tiff,image/bmp,image/heic,image/heif"
+            accept=".jpg,.jpeg,.png,.webp,.tiff,.tif,.bmp,.heic,.heif,.mpo,image/jpeg,image/png,image/webp,image/tiff,image/bmp,image/heic,image/heif,image/mpo,image/x-mpo"
             required
           />
           <button type="submit" disabled={busy} className="btn trace-submit-btn">

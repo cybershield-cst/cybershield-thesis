@@ -2,7 +2,7 @@ export type FileItem = {
   package_id: string;
   file_name: string;
   file_size_bytes: number;
-  status: "PROCESSING" | "READY" | "FAILED" | "EXPIRED";
+  status: "PROCESSING" | "READY" | "FAILED";
   created_at: string;
   active_shares: number;
   folder_id: string | null;
@@ -28,4 +28,3 @@ export function extension(name: string) {
   const m = name.match(/\.([a-z0-9]{1,5})$/i);
   return m ? m[1].toUpperCase() : "FILE";
 }
-

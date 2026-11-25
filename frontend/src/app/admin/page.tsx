@@ -105,7 +105,9 @@ export default function AdminDashboardPage() {
     try {
       await post(`/admin/users/${userId}/status`, { is_active: targetActive });
       setUsers((prev) =>
-        prev.map((u) => (u.user_id === userId ? { ...u, is_active: targetActive } : u))
+        prev.map((u) =>
+          u.user_id === userId ? { ...u, is_active: targetActive, suspended_by_admin: !targetActive } : u
+        )
       );
       if (metrics) {
         setMetrics({

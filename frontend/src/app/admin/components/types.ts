@@ -43,6 +43,7 @@ export interface AdminUser {
   display_name: string | null;
   is_admin: boolean;
   is_active: boolean;
+  suspended_by_admin?: boolean;
   created_at: string | null;
   files_count: number;
   total_bytes: number;
@@ -89,4 +90,3 @@ export function formatDate(isoString: string | null): string {
     day: "numeric",
   });
 }
-

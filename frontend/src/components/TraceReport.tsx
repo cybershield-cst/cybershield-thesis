@@ -251,33 +251,40 @@ function buildSimpleKeyFacts(r: Trace, recipient: string | null, fileName: strin
   return [["Result", r.reason]];
 }
 
+function buildSimpleSummary(r: Trace, isVault: boolean): string {
+  if (!r.found) {
+    return "Every copy shared through CyberShield carries an invisible identifier unique to its recipient. None matching this account's deliveries was found in this file.";
+  }
+  if (isVault) {
+    return "This image was matched against an unwatermarked reference in your vault via geometric feature alignment.";
+  }
+  if (r.analysis.tier4_deep_recovery?.low_confidence) {
+    return "Every copy shared through CyberShield carries an invisible identifier unique to its recipient. An identifier matching the delivery above was recovered only after turning an older reference image, so this match is low confidence and should be confirmed another way.";
+  }
+  if (r.analysis.tier4_deep_recovery) {
+    return "Every copy shared through CyberShield carries an invisible identifier unique to its recipient. The identifier recovered from this file matches the delivery above in the sender's records, having successfully survived generative AI inpainting.";
+  }
+  return "Every copy shared through CyberShield carries an invisible identifier unique to its recipient. The identifier recovered from this file matches the delivery above in the sender's records.";
+}
+
+function formatSimpleFileExamined(r: Trace, showFileName: boolean): string {
+  const prefix = showFileName ? `${r.analysis.file_name} · ` : "";
+  return `${prefix}${r.file.format} · ${r.file.width} × ${r.file.height} px · ${formatBytes(r.file.bytes)}`;
+}
+
 function SimpleReport({ r, privacy }: { r: Trace; privacy: ReportPrivacy }) {
   const a = r.analysis;
   const isVault = isVaultMatch(r);
   const recipient = resolveRecipientDisplay(r, privacy);
   const fileName = r.found && privacy.report_show_file_name ? r.file_name : null;
-  const verdict = buildSimpleVerdict(r, recipient, fileName);
-  const keyFacts = buildSimpleKeyFacts(r, recipient, fileName, privacy);
-
-  const fileExamined = `${privacy.report_show_file_name ? `${a.file_name} · ` : ""}${r.file.format} · ${r.file.width} × ${r.file.height} px · ${formatBytes(r.file.bytes)}`;
   const checkedAt = privacy.report_show_analyst ? `${a.analysed_by} · ${fmt(a.analysed_at)}` : fmt(a.analysed_at);
-
-  const summaryParagraph = !r.found
-    ? "Every copy shared through CyberShield carries an invisible identifier unique to its recipient. None matching this account's deliveries was found in this file."
-    : isVault
-    ? "This image was matched against an unwatermarked reference in your vault via geometric feature alignment."
-    : a.tier4_deep_recovery?.low_confidence
-    ? "Every copy shared through CyberShield carries an invisible identifier unique to its recipient. An identifier matching the delivery above was recovered only after turning an older reference image, so this match is low confidence and should be confirmed another way."
-    : a.tier4_deep_recovery
-    ? "Every copy shared through CyberShield carries an invisible identifier unique to its recipient. The identifier recovered from this file matches the delivery above in the sender's records, having successfully survived generative AI inpainting."
-    : "Every copy shared through CyberShield carries an invisible identifier unique to its recipient. The identifier recovered from this file matches the delivery above in the sender's records.";
 
   return (
     <>
       <CoverHeader
         r={r}
         variant="simple"
-        lead={verdict}
+        lead={buildSimpleVerdict(r, recipient, fileName)}
         leadIsVerdict
         indexItems={[
           ["01", r.found ? "Recipient match" : "Trace outcome"],
@@ -289,15 +296,15 @@ function SimpleReport({ r, privacy }: { r: Trace; privacy: ReportPrivacy }) {
       <div className="report-body">
         <SectionHead num="01" title="Key facts" first />
         <Rows rows={[
-          ...keyFacts,
-          ["File examined", fileExamined],
+          ...buildSimpleKeyFacts(r, recipient, fileName, privacy),
+          ["File examined", formatSimpleFileExamined(r, privacy.report_show_file_name)],
           ["Analysed image fingerprint (SHA-256)", <code key="h">{a.sha256}</code>],
           ["Rights", rightsSummary(r)],
           ["Checked", checkedAt],
         ]} />
 
         <div className="report-note">
-          {summaryParagraph}{" "}
+          {buildSimpleSummary(r, isVault)}{" "}
           A full forensic report with technical details is available from the sender on request. The fingerprint above
           identifies the exact file examined.
         </div>
@@ -611,12 +618,12 @@ function CustodyMethodSections({ a }: { a: Trace["analysis"] }) {
         <div className="method-card">
           <div className="method-card-title">Forensic watermark</div>
           <p>
-            Every copy delivered receives a multi-tiered forensic signature. The spatial and frequency cascade embeds a
-            112-bit payload (64-bit recipient identifier, 16-bit CRC checksum, and 32-bit Reed-Solomon forward error
-            correction) into luminance across 8×8 (fine) and 16×16 (coarse) DCT blocks with perceptual masking. Released
-            originals also embed a Tier 4 Deep Semantic Neural Watermark (Adobe TrustMark ONNX INT8 with pure-Python
-            BCH_SUPER ECC), engineered specifically to persist through diffusion re-synthesis, inpainting, and
-            aggressive watermark scrubbing. Decoding keys are cryptographically derived and never stored in client copies.
+            Every watermarked copy delivered receives a multi-tiered forensic signature: a Deep Semantic Neural Watermark
+            (Adobe TrustMark ONNX INT8 with BCH_SUPER ECC) engineered to persist through diffusion re-synthesis and
+            inpainting, paired with a spatial and frequency cascade embedding a 112-bit payload (64-bit recipient
+            identifier, 16-bit CRC checksum, and 32-bit Reed-Solomon forward error correction) into luminance across
+            full-resolution 8×8 (fine) and downscaled 8×8 (coarse) DCT blocks with perceptual masking. Decoding keys are
+            cryptographically derived and never stored in client copies.
           </p>
         </div>
         <div className="method-card">

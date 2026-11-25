@@ -22,7 +22,8 @@ const user = (id: string, email: string, extra: Record<string, unknown> = {}) =>
 const USERS = [
   user("u1", "ana@studio.com", { is_admin: true }),
   user("u2", "marius@frame.lt"),
-  user("u3", "old@example.com", { is_active: false }),
+  user("u3", "old@example.com", { is_active: false, suspended_by_admin: true }),
+  user("u4", "self@example.com", { is_active: false, suspended_by_admin: false }),
 ];
 
 const HEALTH = {
@@ -70,6 +71,7 @@ describe("AdminDashboardPage", () => {
     expect(within(table).getAllByRole("row")).toHaveLength(1 + USERS.length);
     // Phone/tablet card layout labels each value from the column heading
     expect(within(table).getAllByText("Suspended")[0].closest("td")).toHaveAttribute("data-label", "Status");
+    expect(within(table).getByText("Deactivated").closest("td")).toHaveAttribute("data-label", "Status");
   });
 
   it("shows an unreachable service and a degraded badge", async () => {

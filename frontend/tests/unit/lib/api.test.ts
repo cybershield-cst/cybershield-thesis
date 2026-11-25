@@ -33,6 +33,14 @@ describe("apiRaw", () => {
     await expect(apiRaw("/x")).rejects.toThrow("500 Server Error");
   });
 
+  it("returns generic timeout message on 504", async () => {
+    mockFetch([{ path: "/x", status: 504, body: { detail: "gateway timeout" } }]);
+    await expect(apiRaw("/x")).rejects.toMatchObject({
+      status: 504,
+      message: "The request timed out. Please try again shortly.",
+    });
+  });
+
   it.each([502, 503])("hides detail on %i and logs it", async (status) => {
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
     mockFetch([{ path: "/x", status, body: { detail: "db down" } }]);

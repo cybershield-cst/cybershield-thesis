@@ -20,6 +20,10 @@ interface RowProps {
   onToggleStatus: ToggleStatus;
 }
 
+function inactiveLabel(user: AdminUser): string {
+  return user.suspended_by_admin === false ? "Deactivated" : "Suspended";
+}
+
 function UserActions({ user, isSelf, isBusy, onToggleRole, onToggleStatus }: RowProps) {
   const roleTitle = isSelf ? "Cannot demote your own account" : user.is_admin ? "Demote to standard user" : "Promote to administrator";
   const statusTitle = isSelf ? "Cannot suspend your own account" : user.is_active ? "Suspend account" : "Reactivate account";
@@ -60,7 +64,9 @@ function UserRow(props: RowProps) {
       </td>
       <td data-label="Role">{user.is_admin ? <b>Admin</b> : <span className="muted">User</span>}</td>
       <td data-label="Status">
-        <span className={`badge ${user.is_active ? "ready" : "failed"}`}>{user.is_active ? "Active" : "Suspended"}</span>
+        <span className={`badge ${user.is_active ? "ready" : "failed"}`}>
+          {user.is_active ? "Active" : inactiveLabel(user)}
+        </span>
       </td>
       <td data-label="Files" className="mono">{formatCount(user.files_count)}</td>
       <td data-label="Storage" className="mono">{formatBytes(user.total_bytes)}</td>

@@ -24,7 +24,11 @@ RUN apk update && apk upgrade --no-cache \
     && rm -rf /var/cache/apk
 USER 101
 
-COPY nginx/default.conf /etc/nginx/conf.d/default.conf
+# default.conf is a template: the entrypoint puts the container's own DNS server
+# (from /etc/resolv.conf) into its resolver line, so the API proxy works under both
+# Docker and Podman (frontend/nginx/default.conf)
+ENV NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1
+COPY nginx/default.conf /etc/nginx/templates/default.conf.template
 COPY nginx/api_proxy.conf nginx/security_headers.conf /etc/nginx/snippets/
 COPY --from=build /src/out /usr/share/nginx/html
 

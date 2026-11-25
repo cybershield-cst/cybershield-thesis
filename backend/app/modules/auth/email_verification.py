@@ -109,6 +109,6 @@ def send_verification(user_id, email: str) -> bool:
             button=("Verify email address", link),
             details=[("Link expires", f"in {hours} hours")],
             note="If you didn't create a CyberShield account, ignore this email.",
-        ), settings.frontend_origin),
+        )),
         dev_log=f"email verification link for {email}: {link}",
     )

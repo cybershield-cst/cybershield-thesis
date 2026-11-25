@@ -552,10 +552,13 @@ def _send_email(to: str, subject: str, text_body: str, html_body: str, *, dev_lo
         return True
     resend.api_key = settings.resend_api_key.get_secret_value()
     try:
-        resend.Emails.send({
+        payload: dict = {
             "from": settings.email_from, "to": [to], "subject": subject,
             "text": text_body, "html": html_body,
-        })
+        }
+        if f"cid:{email_templates.LOGO_CID}" in html_body:
+            payload["attachments"] = [dict(email_templates.logo_attachment())]
+        resend.Emails.send(payload)
         return True
     except resend.exceptions.ResendError:
         # Not the subject: the code email's subject contains the one-time code
@@ -583,7 +586,7 @@ def _send_code(email: str, code: str, what: str) -> None:
             code=code,
             paragraphs=[f"Use it to open {what}. It expires in {minutes} minutes and works once."],
             note="If you weren't expecting files, ignore this email.",
-        ), settings.frontend_origin),
+        )),
         dev_log=f"recipient code for {email}: {code}",
     )
     if not sent:
@@ -610,7 +613,7 @@ def _email_link(to: str, link: str, sender_email: str, what: str, expires_at: da
             button=("Open secure download", link),
             details=[("Link expires", expires)],
             note="Your copies are watermarked to you, so please don't forward this link.",
-        ), settings.frontend_origin),
+        )),
         dev_log=f"share link for {to}: {link}",
     )
 

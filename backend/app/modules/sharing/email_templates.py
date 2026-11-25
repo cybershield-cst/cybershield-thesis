@@ -3,13 +3,17 @@
 Flat, single accent: electric blue on white, hairline grey borders, 12px card radius,
 heavy tight headings, uppercase mono labels. Email clients ignore stylesheets and web
 fonts unevenly, so everything is inline styles on a table layout, with Geist first in
-each font stack and system fallbacks after it. All text arguments are plain text and are
-escaped here; callers never pass HTML.
+each font stack and system fallbacks after it. Geist is also linked in <head> for the
+clients that load web fonts (Apple Mail, iOS Mail); Gmail keeps the fallbacks. All text
+arguments are plain text and are escaped here; callers never pass HTML.
 """
 from __future__ import annotations
 
+import base64
 import html
 from dataclasses import dataclass, field
+from functools import cache
+from pathlib import Path
 
 # Design tokens, copied from the light theme in globals.css
 BG = "#f4f6f8"  # --subtle, used as the page behind the card
@@ -23,12 +27,14 @@ SANS = "Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-s
 MONO = "'Geist Mono',ui-monospace,SFMono-Regular,Menlo,Consolas,monospace"
 
 BRAND = "CyberShield"
-# The app's shield mark (SiteNav Mark) as a PNG served by the frontend from public/email/.
-# Gmail strips inline SVG, so the mark has to be a hosted image. The cell behind it keeps
-# the blue square when a client blocks images, and is all that shows when the origin is
-# not https (local dev, internal staging): mail clients and Gmail's image proxy can't
-# fetch localhost or private hosts, and some flag plain-http images.
-LOGO_PATH = "/email/logo.png"
+# The app's shield mark (SiteNav Mark) as a 72px PNG, sent inside every email as an inline
+# (CID) attachment and referenced as cid:LOGO_CID. Gmail strips inline SVG, and a hosted
+# image only worked for https origins (mail clients and Gmail's image proxy can't fetch
+# localhost or private hosts), which left local and staging emails with an empty blue
+# square. The cell behind the image keeps that blue square when a client blocks images.
+LOGO_CID = "cs-logo"
+LOGO_FILE = Path(__file__).with_name("email_logo.png")
+FONTS_URL = "https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@500;600&display=swap"
 TAGLINE = "Encrypted storage &amp; leak tracing"
 # Long unbroken text (an email address, a file name) wraps instead of widening the card
 WRAP = "overflow-wrap:anywhere;word-break:break-word"
@@ -63,15 +69,20 @@ def _e(text: str) -> str:
     return html.escape(text, quote=True)
 
 
-def _logo(origin: str) -> str:
-    if not origin.startswith("https://"):
-        return "&nbsp;"
-    return (f'<img src="{_e(origin.rstrip("/") + LOGO_PATH)}" width="22" height="22" alt="" '
+@cache
+def logo_attachment() -> dict[str, str]:
+    """The shield mark as a Resend inline attachment, matching the cid: in every email."""
+    return {
+        "filename": "cybershield.png",
+        "content": base64.b64encode(LOGO_FILE.read_bytes()).decode("ascii"),
+        "content_type": "image/png",
+        "content_id": LOGO_CID,
+    }
+
+
+def _brand() -> str:
+    logo = (f'<img src="cid:{LOGO_CID}" width="22" height="22" alt="" '
             f'style="display:block;width:22px;height:22px;border:0;border-radius:5px">')
-
-
-def _brand(origin: str) -> str:
-    logo = _logo(origin)
     mark = (f'<td width="22" height="22" style="width:22px;height:22px;background:{BLUE};'
             f'border-radius:5px;font-size:0;line-height:0">{logo}</td>')
     name = (f'<td style="padding-left:10px;font:600 16px/22px {SANS};color:{TEXT};'
@@ -115,7 +126,7 @@ def _details(rows: list[tuple[str, str]]) -> str:
     """Label above value in each row, so a long value (an email address) gets the full width."""
     return "".join(
         f'<div style="padding:10px 0;border-top:1px solid {BORDER}">'
-        f'<p style="margin:0 0 2px;font:500 11px/1.4 {MONO};text-transform:uppercase;'
+        f'<p style="margin:0 0 2px;font:500 12px/1.4 {MONO};text-transform:uppercase;'
         f'letter-spacing:0.1em;color:{MUTED}">{_e(label)}</p>'
         f'<p style="margin:0;font:500 14px/1.45 {SANS};color:{TEXT};{WRAP}">{_e(value)}</p></div>'
         for label, value in rows)
@@ -140,22 +151,23 @@ def _body(email: Email) -> str:
     return "".join(parts)
 
 
-def render(email: Email, origin: str) -> str:
-    """The full HTML document for `email`. `origin` is the web app's public URL, which
-    serves the logo image."""
+def render(email: Email) -> str:
+    """The full HTML document for `email`. Send it with logo_attachment(), which carries
+    the logo the document references as cid:LOGO_CID."""
     preheader = (f'<div style="display:none;max-height:0;overflow:hidden;opacity:0">'
                  f'{_e(email.preheader)}</div>')
     card = (f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
             f'style="max-width:560px;table-layout:fixed;background:{SURFACE};border:1px solid {BORDER};border-radius:12px">'
-            f'<tr><td class="cs-pad" style="padding:28px 32px 0">{_brand(origin)}</td></tr>'
+            f'<tr><td class="cs-pad" style="padding:28px 32px 0">{_brand()}</td></tr>'
             f'<tr><td class="cs-pad" style="padding:28px 32px 32px">{_body(email)}</td></tr></table>')
-    footer = (f'<p style="margin:20px 0 0;font:500 11px/1.4 {MONO};text-transform:uppercase;'
+    footer = (f'<p style="margin:20px 0 0;font:500 12px/1.4 {MONO};text-transform:uppercase;'
               f'letter-spacing:0.1em;color:{MUTED}">{BRAND} &middot; {TAGLINE}</p>')
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         '<meta name="color-scheme" content="light"><meta name="supported-color-schemes" content="light">'
-        f'<title>{_e(email.heading)}</title><style>{MOBILE_CSS}</style></head>'
+        f'<title>{_e(email.heading)}</title><link rel="stylesheet" href="{FONTS_URL}">'
+        f'<style>{MOBILE_CSS}</style></head>'
         f'<body style="margin:0;padding:0;background:{BG}">{preheader}'
         f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:{BG}">'
         f'<tr><td class="cs-outer" align="center" style="padding:40px 16px">{card}{footer}</td></tr></table>'

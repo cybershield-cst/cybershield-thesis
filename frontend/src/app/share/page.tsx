@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { SoloShell } from "@/components/Brand";
 import Turnstile, { useTurnstile } from "@/components/Turnstile";
-import { apiRaw, fileNameFrom, formatBytes, post, saveBlob } from "@/lib/api";
+import { ApiError, apiRaw, fileNameFrom, formatBytes, post, saveBlob } from "@/lib/api";
 
 type Claim = { title: string; gallery: boolean; items: number; proof: boolean; code_sent_to: string; downloads_per_file: number };
 type Item = { package_id: string; file_name: string; file_size_bytes: number; downloads_left: number; is_image: boolean };
@@ -255,6 +255,11 @@ function ShareStepBody({
   );
 }
 
+const SESSION_EXPIRED = "Your download session has expired. Request a new code to continue.";
+
+// 401 after verifying: the 15-minute download token expired (the link itself answers 410)
+const isSessionExpired = (err: unknown) => err instanceof ApiError && err.status === 401;
+
 // Link format: /share#<token>. The fragment never reaches any server or log.
 export default function SharePage() {
   const [token, setToken] = useState<string | null | undefined>(undefined);
@@ -283,7 +288,15 @@ export default function SharePage() {
     try {
       await action();
     } catch (err) {
-      setError((err as Error).message);
+      if (downloadToken && isSessionExpired(err)) {
+        // Back to the code step: the link token is still in memory, so a new code works
+        setDownloadToken(null);
+        setItems(null);
+        setProgress(null);
+        setError(SESSION_EXPIRED);
+      } else {
+        setError((err as Error).message);
+      }
     } finally {
       setBusy(false);
     }

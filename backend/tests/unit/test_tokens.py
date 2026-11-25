@@ -85,6 +85,7 @@ def test_current_user_from_cookie_needs_the_key_in_ram():
     assert tokens.current_user(token, None, db) == {
         "user_id": uid,
         "email": "a@b.c",
+        "display_name": None,
         "email_verified": False,
         "is_admin": False,
         "session_jti": jti,

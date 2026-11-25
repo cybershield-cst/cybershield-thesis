@@ -48,6 +48,13 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
 export const post = <T,>(path: string, body?: unknown, init?: RequestInit) =>
   api<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body), ...init });
 
+/** Fired on window after the signed-in user's display name changes, so the sidebar can update. */
+export const ACCOUNT_UPDATED_EVENT = "cst:account-updated";
+
+export function announceDisplayName(displayName: string | null) {
+  window.dispatchEvent(new CustomEvent<{ display_name: string | null }>(ACCOUNT_UPDATED_EVENT, { detail: { display_name: displayName } }));
+}
+
 export function saveBlob(blob: Blob, fileName: string) {
   const url = URL.createObjectURL(blob);
   const a = Object.assign(document.createElement("a"), { href: url, download: fileName });

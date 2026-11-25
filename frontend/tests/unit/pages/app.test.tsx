@@ -79,6 +79,25 @@ describe("ReportsPage", () => {
     expect(f.mock.calls.some(([u, i]) => u.endsWith("/forensics/reports/r1") && i?.method === "DELETE")).toBe(true);
   });
 
+  it("labels vault-original matches instead of showing them as leaks", async () => {
+    mockFetch([
+      {
+        path: "/forensics/reports",
+        body: [
+          { ...saved, report_id: "v1", title: "Vault new", recipient_email: null },
+          { ...saved, report_id: "v2", title: "Vault old", recipient_email: "None (unwatermarked vault original)" },
+        ],
+      },
+      { path: "/auth/profile", body: profile },
+    ]);
+    render(<ReportsPage />);
+    expect(await screen.findByText("Vault new")).toBeInTheDocument();
+    expect(screen.getAllByText("Vault match")).toHaveLength(2);
+    expect(screen.getAllByText("Vault original")).toHaveLength(2);
+    expect(screen.queryByText("Match")).toBeNull();
+    expect(screen.queryByText(/None \(unwatermarked/)).toBeNull();
+  });
+
   it("goes back to the list", async () => {
     mockFetch([
       { path: "/forensics/reports", body: [saved] }, { path: "/auth/profile", body: profile },

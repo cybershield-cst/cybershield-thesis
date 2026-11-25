@@ -20,6 +20,20 @@ type Saved = {
   saved_at: string;
 };
 
+// Reports saved before migration 010 hold the worker's placeholder instead of NULL
+const VAULT_PLACEHOLDER = /^None \(unwatermarked vault original\)$/;
+
+/** A visual match to an unwatermarked vault original: found, but no recipient to trace. */
+function isVaultMatch(r: Saved): boolean {
+  return r.found && (!r.recipient_email || VAULT_PLACEHOLDER.test(r.recipient_email));
+}
+
+function ResultBadge({ report }: { report: Saved }) {
+  if (!report.found) return <span className="badge expired">No match</span>;
+  if (isVaultMatch(report)) return <span className="badge info">Vault match</span>;
+  return <span className="badge failed">Match</span>;
+}
+
 const fmtDate = (s: string) => new Date(s).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
 export default function ReportsPage() {
@@ -184,10 +198,10 @@ function ReportTable({
                 {r.title && r.file_name && r.title !== r.file_name && <div className="small muted">{r.file_name}</div>}
               </td>
               <td data-label="Result">
-                <span className={`badge ${r.found ? "failed" : "expired"}`}>{r.found ? "Match" : "No match"}</span>
+                <ResultBadge report={r} />
               </td>
               <td data-label="Recipient" className="span">
-                {r.recipient_email ?? <span className="muted">—</span>}
+                {isVaultMatch(r) ? <span className="muted">Vault original</span> : r.recipient_email ?? <span className="muted">—</span>}
               </td>
               <td data-label="Traced" className="mono">{fmtDate(r.analysed_at)}</td>
               <td className="num">

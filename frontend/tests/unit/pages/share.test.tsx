@@ -121,6 +121,23 @@ describe("SharePage", () => {
     expect(await screen.findByRole("button", { name: "Download all" })).toBeDisabled();
   });
 
+  it("returns to the code step when the download session expires", async () => {
+    mockFetch([
+      { method: "POST", path: "/shares/claim", body: claim },
+      { method: "POST", path: "/shares/claim/verify", body: { download_token: "dt" } },
+      { method: "POST", path: "/shares/items", body: { items: [item("a")] } },
+      { method: "POST", path: "/shares/download", status: 401, body: { detail: "Invalid or expired token" } },
+    ]);
+    render(<SharePage />);
+    await userEvent.click(screen.getByRole("button", { name: "Email me a code" }));
+    await userEvent.type(await screen.findByLabelText(/Code sent to/), "123456");
+    await userEvent.click(screen.getByRole("button", { name: "Verify" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Download" }));
+    expect(await screen.findByText(/download session has expired/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Code sent to/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Send a new code" })).toBeInTheDocument();
+  });
+
   it("shows download errors", async () => {
     mockFetch([
       { method: "POST", path: "/shares/claim", body: claim },

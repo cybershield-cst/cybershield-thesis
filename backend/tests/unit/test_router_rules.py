@@ -399,3 +399,16 @@ def test_validate_package_mode_requires_watermark_for_proof():
     with pytest.raises(HTTPException) as e:
         sharing._validate_package_mode({"file_name": "a.jpg", "watermark_enabled": False}, "proof")
     assert e.value.status_code == 422
+
+
+# --- saved trace reports ------------------------------------------------------------
+
+@pytest.mark.parametrize("trace, recipient", [
+    ({"found": True, "mode": "original", "recipient_email": "c@x.com"}, "c@x.com"),
+    ({"found": True, "mode": "vault_original", "visual_only": True,
+      "recipient_email": "None (unwatermarked vault original)"}, None),
+    ({"found": True, "visual_only": True, "recipient_email": "placeholder"}, None),
+    ({"found": False, "reason": "no mark"}, None),
+])
+def test_saved_report_recipient_is_null_for_vault_matches(trace, recipient):
+    assert forensics._report_recipient(trace) == recipient

@@ -32,7 +32,9 @@ async function errorMessage(res: Response): Promise<string> {
 /** "… Try again in 15 minutes." from Retry-After, unless the message already says when. */
 function withRetryAfter(message: string, header: string | null): string {
   const seconds = Number(header);
-  if (!Number.isFinite(seconds) || seconds < 5 || /try again in/i.test(message)) return message;
+  // Under 5 s (or missing) isn't worth mentioning
+  if (!(seconds >= 5)) return message;
+  if (/try again in/i.test(message)) return message;
   const minutes = Math.ceil(seconds / 60);
   const wait = seconds < 60 ? `${seconds} seconds` : `${minutes} minute${minutes === 1 ? "" : "s"}`;
   return `${message.replace(/\.?$/, ".")} Try again in ${wait}.`;

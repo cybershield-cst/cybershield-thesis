@@ -332,6 +332,7 @@ const isSessionExpired = (err: unknown) => err instanceof ApiError && err.status
 
 // 422 on the first request: the token isn't even the right shape (cut short in an email)
 const INCOMPLETE = "This link is incomplete. Open it again from the email, or ask the sender for a new link.";
+const isMalformedLink = (err: unknown) => err instanceof ApiError && err.status === 422;
 
 // Link format: /share#<token>. The fragment never reaches any server or log.
 export default function SharePage() {
@@ -368,7 +369,7 @@ export default function SharePage() {
         setItems(null);
         setProgress(null);
         setError(SESSION_EXPIRED);
-      } else if (!claim && err instanceof ApiError && err.status === 422) {
+      } else if (!claim && isMalformedLink(err)) {
         setError(INCOMPLETE);
       } else {
         setError((err as Error).message);

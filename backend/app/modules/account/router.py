@@ -21,7 +21,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.db import get_db
-from app.modules.auth.router import SESSION_COOKIE, _matching_totp_step, _user_kek, hasher
+from app.modules.auth.router import SESSION_COOKIE, CodeAlreadyUsed, _matching_totp_step, _user_kek, hasher
 from app.modules.auth.tokens import current_private_key, current_user
 from app.security import keystore
 from app.security.kdf import decrypt, encrypt, new_salt, open_sealed, report_aad
@@ -64,7 +64,7 @@ def _check_code(db: Session, acct: dict, code: str) -> None:
     ).first()
     db.commit()
     if not fresh:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Code already used, wait for the next one")
+        raise CodeAlreadyUsed()
 
 
 # --- read / name ----------------------------------------------------------------
@@ -115,11 +115,13 @@ def change_password(body: PasswordChange, user: dict = Depends(current_user), db
     """The private key is locked with a key derived from the password, so it's unlocked
     with the old password and re-locked with the new one; otherwise every file would
     become unreadable. Other sessions are signed out."""
+    # Before the code is checked: checking it spends it, and a retry with the same code
+    # would then fail with "Code already used"
+    if body.new_password == body.current_password:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Choose a password different from the current one")
     acct = _account(db, user["user_id"])
     _check_password(acct, body.current_password)
     _check_code(db, acct, body.code)
-    if body.new_password == body.current_password:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Choose a password different from the current one")
 
     email = acct["email"]
     try:

@@ -144,6 +144,14 @@ def _recovery_kek(recovery_key: str) -> bytes:
     return derive_kek(server_secret_a(), _normalise_recovery(recovery_key).encode(), RECOVERY_KEY_CONTEXT)
 
 
+class CodeAlreadyUsed(HTTPException):
+    """A correct code whose time step was already spent. Not a guess: it doesn't count as
+    an MFA failure (a phone clock running ahead can spend the next steps early)."""
+
+    def __init__(self):
+        super().__init__(status.HTTP_401_UNAUTHORIZED, "Code already used, wait for the next one")
+
+
 def _accept_totp(db: Session, user_id, secret: str | None, code: str) -> None:
     """Check an authenticator code and spend its time step, so each code works once."""
     step = _matching_totp_step(secret, code) if secret else None
@@ -155,7 +163,7 @@ def _accept_totp(db: Session, user_id, secret: str | None, code: str) -> None:
     ).first()
     db.commit()
     if not fresh:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Code already used, wait for the next one")
+        raise CodeAlreadyUsed()
 
 
 @router.post("/register", status_code=status.HTTP_201_CREATED)
@@ -353,13 +361,18 @@ def _handle_mfa_failure(user_id: str, jti: str | None = None) -> None:
         ) from None
 
 
+def _check_factor(db: Session, challenge: SecondFactorChallenge) -> None:
+    if challenge.recovery_code is None:
+        _accept_totp(db, challenge.user_id, challenge.mfa_secret, challenge.code)
+    elif not use_recovery_code(db, challenge.user_id, challenge.recovery_code):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid or already used recovery code")
+
+
 def _verify_second_factor_attempt(db: Session, challenge: SecondFactorChallenge) -> None:
     try:
-        if challenge.recovery_code is not None:
-            if not use_recovery_code(db, challenge.user_id, challenge.recovery_code):
-                raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid or already used recovery code")
-        else:
-            _accept_totp(db, challenge.user_id, challenge.mfa_secret, challenge.code)
+        _check_factor(db, challenge)
+    except CodeAlreadyUsed:
+        raise
     except HTTPException as exc:
         if exc.status_code == status.HTTP_401_UNAUTHORIZED:
             _handle_mfa_failure(challenge.user_id, challenge.jti)

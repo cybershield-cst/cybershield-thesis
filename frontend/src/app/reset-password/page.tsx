@@ -38,9 +38,10 @@ function SecondFactorField({
           spellCheck={false}
           placeholder="XXXXX-XXXXX"
           maxLength={16}
-          onChange={(e) => {
-            e.target.value = e.target.value.toUpperCase();
-          }}
+          // Shown in capitals without rewriting the value: rewriting it on every keystroke
+          // moves the cursor and repeats letters with some Android keyboards. The server
+          // ignores case and separators.
+          style={{ textTransform: "uppercase" }}
         />
       </label>
     );
@@ -54,7 +55,6 @@ function SecondFactorField({
         required
         inputMode="numeric"
         pattern="\d{6}"
-        maxLength={6}
         autoComplete="one-time-code"
         value={code}
         onChange={(e) => onCodeChange(e.target.value.replace(/\D/g, "").slice(0, 6))}
@@ -103,9 +103,7 @@ function ResetPasswordForm({
           spellCheck={false}
           placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX"
           maxLength={64}
-          onChange={(e) => {
-            e.target.value = e.target.value.toUpperCase();
-          }}
+          style={{ textTransform: "uppercase" }}
         />
       </label>
       <SecondFactorField useRecoveryCode={useRecoveryCode} code={code} onCodeChange={onCodeChange} />
@@ -148,13 +146,14 @@ export default function ResetPasswordPage() {
     setBusy(true);
     setError(null);
     try {
-      const proofField = useRecoveryCode ? { recovery_code: f.get("recovery_code") } : { code };
+      const upper = (name: string) => String(f.get(name) ?? "").toUpperCase();
+      const proofField = useRecoveryCode ? { recovery_code: upper("recovery_code") } : { code };
       await turnstile.withToken((options) =>
         post(
           "/auth/password-reset",
           {
             email: f.get("email"),
-            recovery_key: f.get("recovery_key"),
+            recovery_key: upper("recovery_key"),
             new_password: f.get("new_password"),
             ...proofField,
           },

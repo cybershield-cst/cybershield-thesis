@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/api";
+import { loginPath } from "@/lib/next";
 import type { FileItem, Folder } from "./types";
 
 const PAGE_SIZE = 50;
@@ -175,7 +176,7 @@ export function useDashboardData(folderId: string | null) {
   const guard = useCallback(
     (err: unknown) => {
       if (err instanceof ApiError && err.status === 401) {
-        router.push("/login");
+        router.push(loginPath());
       } else {
         setError((err as Error).message);
       }

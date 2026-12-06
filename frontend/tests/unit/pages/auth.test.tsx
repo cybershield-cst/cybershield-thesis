@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import LoginPage from "@/app/login/page";
 import RegisterPage from "@/app/register/page";
 import ResetPasswordPage from "@/app/reset-password/page";
+import { totpAt } from "@/lib/totp";
 import { bodyOf, mockFetch } from "../../helpers";
 import { nav } from "../../setup";
 
@@ -34,6 +35,65 @@ describe("LoginPage", () => {
     await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
     await waitFor(() => expect(nav.push).toHaveBeenCalledWith("/dashboard"));
     expect(bodyOf(f, "/auth/mfa/verify")).toEqual({ mfa_token: "mt", code: "123456" });
+  });
+
+  it("goes back to the page in ?next= after signing in, but never off the site", async () => {
+    mockFetch([
+      { method: "POST", path: "/auth/login", body: { mfa_token: "mt" } },
+      { method: "POST", path: "/auth/mfa/verify" },
+    ]);
+    history.replaceState(null, "", "/login?next=%2Fdashboard%3Ffolder%3Df1");
+    try {
+      render(<LoginPage />);
+      await passwordStep();
+      await type(/6-digit code/, "123456");
+      await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
+      await waitFor(() => expect(nav.push).toHaveBeenCalledWith("/dashboard?folder=f1"));
+    } finally {
+      history.replaceState(null, "", "/");
+    }
+  });
+
+  it("accepts a pasted code with a space in it", async () => {
+    mockFetch([{ method: "POST", path: "/auth/login", body: { mfa_token: "mt" } }]);
+    render(<LoginPage />);
+    await passwordStep();
+    const code = screen.getByLabelText(/6-digit code/);
+    await userEvent.click(code);
+    await userEvent.paste("123 456");
+    expect(code).toHaveValue("123456");
+  });
+
+  it("returns to step 1 when the pending sign-in has expired", async () => {
+    mockFetch([
+      { method: "POST", path: "/auth/login", body: { mfa_token: "mt" } },
+      { method: "POST", path: "/auth/mfa/verify", status: 401, body: { detail: "Login expired or already used, sign in again" } },
+    ]);
+    render(<LoginPage />);
+    await passwordStep();
+    await type(/6-digit code/, "123456");
+    await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByText("Step 1 of 2")).toBeInTheDocument();
+    expect(screen.getByText(/Login expired or already used/)).toBeInTheDocument();
+  });
+
+  it("retries once when another attempt for the account is in progress", async () => {
+    let calls = 0;
+    const f = mockFetch([{ method: "POST", path: "/auth/login", body: { mfa_token: "mt" } }]);
+    const base = f.getMockImplementation()!;
+    f.mockImplementation(async (url: string, init: RequestInit = {}) => {
+      if (!url.endsWith("/auth/mfa/verify")) return base(url, init);
+      calls++;
+      return calls === 1
+        ? new Response(JSON.stringify({ detail: "Verification attempt already in progress, please retry." }), { status: 429 })
+        : new Response("{}", { status: 200 });
+    });
+    render(<LoginPage />);
+    await passwordStep();
+    await type(/6-digit code/, "123456");
+    await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await waitFor(() => expect(nav.push).toHaveBeenCalledWith("/dashboard"), { timeout: 3000 });
+    expect(calls).toBe(2);
   });
 
   it("signs in with an uppercased recovery code", async () => {
@@ -121,7 +181,31 @@ describe("RegisterPage", () => {
     expect(screen.getByText("C1")).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /Continue to sign in/ })).toBeNull();
     await userEvent.click(screen.getByRole("checkbox"));
-    expect(screen.getByRole("link", { name: /Continue to sign in/ })).toHaveAttribute("href", "/login");
+    // Still gated: the app hasn't been checked yet
+    expect(screen.queryByRole("link", { name: /Continue to sign in/ })).toBeNull();
+
+    await userEvent.type(screen.getByLabelText(/6-digit code/), "000000");
+    await userEvent.click(screen.getByRole("button", { name: "Check code" }));
+    expect(await screen.findByText(/That code doesn't match/)).toBeInTheDocument();
+
+    const code = await totpAt("SECRET123", Math.floor(Date.now() / 30_000));
+    await userEvent.clear(screen.getByLabelText(/6-digit code/));
+    await userEvent.type(screen.getByLabelText(/6-digit code/), code);
+    await userEvent.click(screen.getByRole("button", { name: "Check code" }));
+    expect(await screen.findByRole("link", { name: /Continue to sign in/ })).toHaveAttribute("href", "/login");
+  });
+
+  it("warns before leaving the setup screen", async () => {
+    mockFetch([{
+      method: "POST", path: "/auth/register",
+      body: { otpauth_uri: "otpauth://totp/CS:a@b.c?secret=SECRET123&issuer=CS", recovery_codes: ["C1"], recovery_key: "RK" },
+    }]);
+    render(<RegisterPage />);
+    await fill();
+    await screen.findByAltText("Authenticator QR code");
+    const e = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(e);
+    expect(e.defaultPrevented).toBe(true);
   });
 });
 
@@ -147,7 +231,8 @@ describe("ResetPasswordPage", () => {
     const f = mockFetch([{ method: "POST", path: "/auth/password-reset" }]);
     render(<ResetPasswordPage />);
     await fill();
-    expect(screen.getByLabelText("Recovery key")).toHaveValue("ABC-DEF");
+    // Shown in capitals by CSS; the value itself is upper-cased when sent
+    expect(screen.getByLabelText("Recovery key")).toHaveStyle({ textTransform: "uppercase" });
     await type(/6-digit code/, "12x3456");
     await userEvent.click(screen.getByRole("button", { name: "Reset password" }));
     expect(await screen.findByText(/Your password has been changed/)).toBeInTheDocument();
@@ -160,7 +245,6 @@ describe("ResetPasswordPage", () => {
     await userEvent.click(screen.getByRole("button", { name: /Use a recovery code/ }));
     await fill();
     await type("Recovery code", "xyz-1");
-    expect(screen.getByLabelText("Recovery code")).toHaveValue("XYZ-1");
     await userEvent.click(screen.getByRole("button", { name: "Reset password" }));
     await screen.findByText(/Your password has been changed/);
     expect(bodyOf(f, "/auth/password-reset")).toMatchObject({ recovery_code: "XYZ-1" });

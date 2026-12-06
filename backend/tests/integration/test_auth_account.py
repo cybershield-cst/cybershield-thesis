@@ -72,6 +72,18 @@ def test_an_authenticator_code_works_only_once(engine, minio):
     assert r.status_code == 401 and "already used" in r.json()["detail"]
 
 
+def test_a_reused_code_is_not_counted_as_a_failed_guess(engine, minio):
+    """A phone clock running ahead spends the next time steps early: retrying a correct
+    code must not walk the account into the MFA lockout."""
+    ana = Photographer(engine, minio)
+    ana.register()
+    code = ana.code()
+    assert ana.login(code=code).status_code == 200
+    for _ in range(6):  # past the 5-failure lockout, if these counted
+        assert ana.login(code=code).status_code == 401
+    assert ana.login(code=ana.code()).status_code == 200
+
+
 def test_recovery_code_signs_in_once(engine, minio):
     ana = Photographer(engine, minio)
     ana.register()
@@ -159,6 +171,15 @@ def test_change_password_needs_the_current_password_and_a_code(engine, minio):
         "current_password": ana.password, "new_password": "new password 12345", "code": "000000"}).status_code == 401
     assert ana.http.post("/account/password", json={
         "current_password": ana.password, "new_password": ana.password, "code": ana.code()}).status_code == 422
+
+
+def test_choosing_the_same_password_does_not_spend_the_code(engine, minio):
+    ana = Photographer(engine, minio).signed_up()
+    code = ana.code()
+    assert ana.http.post("/account/password", json={
+        "current_password": ana.password, "new_password": ana.password, "code": code}).status_code == 422
+    assert ana.http.post("/account/password", json={
+        "current_password": ana.password, "new_password": "new password 12345", "code": code}).status_code == 200
 
 
 def test_deactivate_and_reactivate(engine, minio):

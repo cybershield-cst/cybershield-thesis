@@ -5,7 +5,28 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { AuthShell } from "@/components/Brand";
 import Turnstile, { useTurnstile } from "@/components/Turnstile";
-import { post } from "@/lib/api";
+import { ApiError, post } from "@/lib/api";
+import { safeNext } from "@/lib/next";
+
+// The 2FA step can't continue after these: the pending login expired or was used up
+const RESTART = /sign in again/i;
+/** "status message" of an API error, or "" for anything else */
+const apiError = (err: unknown) => (err instanceof ApiError ? `${err.status} ${err.message}` : "");
+const mustRestart = (err: unknown) => apiError(err).startsWith("401") && RESTART.test(apiError(err));
+
+// "Verification attempt already in progress": another request for this account (a second
+// tab, a double submit) holds the per-account guard for a moment. One retry is enough.
+const isBusyGuard = (err: unknown) => /^429 .*in progress/i.test(apiError(err));
+
+async function retryOnceIfBusy<T>(send: () => Promise<T>): Promise<T> {
+  try {
+    return await send();
+  } catch (err) {
+    if (!isBusyGuard(err)) throw err;
+    await new Promise((r) => setTimeout(r, 1200));
+    return send();
+  }
+}
 
 export default function LoginPage() {
   const router = useRouter();
@@ -55,11 +76,19 @@ export default function LoginPage() {
   function submitCode(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     run(async () => {
-      await post(
-        "/auth/mfa/verify",
-        useRecovery ? { mfa_token: mfaToken, recovery_code: recovery } : { mfa_token: mfaToken, code }
-      );
-      router.push("/dashboard");
+      try {
+        await retryOnceIfBusy(() =>
+          post(
+            "/auth/mfa/verify",
+            useRecovery ? { mfa_token: mfaToken, recovery_code: recovery } : { mfa_token: mfaToken, code }
+          )
+        );
+      } catch (err) {
+        // Back to step 1 with the message, instead of failing on step 2 until "Back" is found
+        if (mustRestart(err)) setMfaToken(null);
+        throw err;
+      }
+      router.push(safeNext(new URLSearchParams(window.location.search).get("next")));
     });
   }
 
@@ -157,7 +186,6 @@ export default function LoginPage() {
                 autoFocus
                 inputMode="numeric"
                 pattern="\d{6}"
-                maxLength={6}
                 autoComplete="one-time-code"
                 value={code}
                 onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}

@@ -7,6 +7,7 @@ import TracePanel from "@/components/TracePanel";
 import { TraceSkeleton } from "@/components/skeleton/Skeleton";
 import { DEFAULT_PRIVACY, type ReportPrivacy } from "@/components/TraceReport";
 import { api, ApiError } from "@/lib/api";
+import { loginPath } from "@/lib/next";
 
 export default function TracePage() {
   const router = useRouter();
@@ -17,7 +18,7 @@ export default function TracePage() {
   // Any 401 means the session ended: sign in again
   const guard = useCallback(
     (err: unknown) => {
-      if (err instanceof ApiError && err.status === 401) router.push("/login");
+      if (err instanceof ApiError && err.status === 401) router.push(loginPath());
       else setError((err as Error).message);
     },
     [router],

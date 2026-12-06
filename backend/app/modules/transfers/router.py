@@ -9,6 +9,7 @@ Upload flow:
 """
 import io
 import mimetypes
+import os.path
 import uuid
 from datetime import UTC, datetime
 from urllib.parse import quote
@@ -115,7 +116,7 @@ PACKAGE_SELECT = (
 
 def _owned(db: Session, package_id: UUID, user: dict) -> dict:
     row = db.execute(
-        text("SELECT package_id, status, storage_uuid_path, file_size_bytes FROM transfer_packages "
+        text("SELECT package_id, status, storage_uuid_path, file_size_bytes, file_name FROM transfer_packages "
              "WHERE package_id = :id AND sender_id = :uid"),
         {"id": package_id, "uid": user["user_id"]},
     ).mappings().first()
@@ -231,10 +232,26 @@ def _ensure_watermark_toggle_safe(db: Session, package_id: UUID) -> None:
         )
 
 
-def _build_package_update_fields(db: Session, package_id: UUID, user: dict, body: PackageUpdate) -> dict:
+def _renamed(current: str, new: str) -> str:
+    """The new name, keeping the file's extension. Whether a file is an image, its MIME
+    type, proof eligibility and watermarking all come from it, so "photo.jpg" renamed to
+    "photo" would silently become a non-image. A name typed without it gets it back."""
+    ext = os.path.splitext(current)[1]
+    new_ext = os.path.splitext(new)[1]
+    if new_ext.lower() == ext.lower():
+        return new
+    if not new_ext:
+        return new + ext
+    detail = (f"Keep the {ext} extension: a rename can't change the file's type" if ext
+              else "This file has no extension, and a rename can't add one: it would change the file's type")
+    raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail)
+
+
+def _build_package_update_fields(db: Session, package_id: UUID, user: dict, body: PackageUpdate,
+                                 current_name: str) -> dict:
     fields: dict = {}
     if body.file_name is not None:
-        fields["file_name"] = body.file_name
+        fields["file_name"] = _renamed(current_name, body.file_name)
     if body.folder_id is not None:
         target = None if body.folder_id == ROOT else UUID(str(body.folder_id))
         owned_folder(db, target, user)
@@ -254,8 +271,8 @@ def _invalidate_package_cache(db: Session, package_id: UUID) -> None:
 @router.patch("/{package_id}", response_model=PackageOut)
 def update_package(package_id: UUID, body: PackageUpdate, user: dict = Depends(current_user), db: Session = Depends(get_db)):
     """Rename and/or move a file, or toggle watermark."""
-    _owned(db, package_id, user)
-    fields = _build_package_update_fields(db, package_id, user, body)
+    pkg = _owned(db, package_id, user)
+    fields = _build_package_update_fields(db, package_id, user, body, pkg["file_name"])
     if not fields:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Nothing to change")
     sets = ", ".join(f"{k} = :{k}" for k in fields)

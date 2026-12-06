@@ -293,3 +293,15 @@ def test_account_mfa_attempt_budget_persists_across_token_renewal_and_locks_out(
     r_renew = ana.http.post("/auth/login", json={"email": ana.email, "password": ana.password})
     assert r_renew.status_code == 429
 
+
+
+def test_account_password_checks_count_toward_the_lockout(engine, minio):
+    """bugs.md #31: a session left signed in can't be used to guess the password."""
+    ana = Photographer(engine, minio).signed_up()
+    for _ in range(3):
+        assert ana.http.post("/account/deactivate", json={"password": "wrong"}).status_code == 401
+    # Backoff after the third failure: even the right password waits
+    r = ana.http.post("/account/deactivate", json={"password": ana.password})
+    assert r.status_code == 429 and int(r.headers["Retry-After"]) > 0
+    keystore.clear_mfa_failures(ana.user_id)
+    assert ana.http.post("/account/deactivate", json={"password": ana.password}).status_code == 200

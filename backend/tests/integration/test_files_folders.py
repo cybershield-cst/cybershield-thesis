@@ -138,3 +138,40 @@ def test_deleting_a_folder_crypto_shreds_everything_inside(engine, minio, db):
     assert [f["package_id"] for f in ana.http.get("/transfers").json()] == [keep]
     assert minio.keys("test-vault") == {f"vault/{keep}", f"vault/{keep}.thumb", f"vault/{keep}.base"}
     assert db.execute(text("SELECT count(*) FROM transfer_packages")).scalar() == 1
+
+
+def test_a_rename_keeps_the_file_type(engine, minio):
+    """bugs.md #20: whether a file is an image comes from its extension."""
+    ana = Photographer(engine, minio).signed_up()
+    pid = ana.upload("a.jpg", jpeg())
+    rename = lambda name: ana.http.patch(f"/transfers/{pid}", json={"file_name": name})  # noqa: E731
+    r = rename("Bride")
+    assert r.json()["file_name"] == "Bride.jpg" and r.json()["is_image"]
+    assert rename("Bride.JPG").json()["file_name"] == "Bride.JPG"
+    r = rename("Bride.pdf")
+    assert r.status_code == 422 and ".JPG" in r.json()["detail"]
+    assert ana.http.get(f"/transfers/{pid}").json()["file_name"] == "Bride.JPG"
+
+
+def test_a_file_added_while_a_folder_is_deleted_gives_409_and_keeps_everything(engine, minio, db):
+    """bugs.md #34: the files are deleted, then the folder; a file arriving in between
+    used to make the second step a 500."""
+    ana = Photographer(engine, minio).signed_up()
+    fid = ana.folder("Weddings")
+    inside = ana.upload("a.jpg", jpeg(), folder_id=fid)
+    late = ana.upload("b.jpg", jpeg())
+    # Simulates the race: the moment the folder's files are deleted, another file lands in it
+    db.execute(text(f"""
+        CREATE FUNCTION test_file_arrives() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN UPDATE transfer_packages SET folder_id = '{fid}' WHERE package_id = '{late}'; RETURN NULL; END $$;
+        CREATE TRIGGER test_file_arrives AFTER DELETE ON transfer_packages
+        FOR EACH STATEMENT EXECUTE FUNCTION test_file_arrives();
+    """))
+    db.commit()
+    try:
+        r = ana.http.delete(f"/folders/{fid}")
+    finally:
+        db.execute(text("DROP TRIGGER test_file_arrives ON transfer_packages; DROP FUNCTION test_file_arrives();"))
+        db.commit()
+    assert r.status_code == 409
+    assert [f["package_id"] for f in ana.http.get(f"/transfers?folder_id={fid}").json()] == [inside]

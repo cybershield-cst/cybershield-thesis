@@ -163,40 +163,33 @@ describe("SharePanel", () => {
     await waitFor(() => expect(p.onError).toHaveBeenCalledWith(expect.objectContaining({ message: "nope" })));
   });
 
-  it("copies the issued link", async () => {
-    const writeText = vi.fn(async () => {});
+  /** Issues a new link with the given clipboard behaviour, then presses Copy link. */
+  async function issueAndCopy(writeText: () => Promise<void>) {
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
     mockFetch([{ path: /^\/shares\?/, body: [share()] }, { method: "POST", path: "/shares/s1/rotate", body: { link: "NEW", emailed: true } }]);
     render(<SharePanel target={{ kind: "file", id: "p1", isImage: true }} {...props()} />);
     await userEvent.click(await screen.findByRole("button", { name: "New link" }));
     expect(await screen.findByText("NEW")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Copy link" }));
+  }
+
+  const copyLinkButtonBack = (timeout: number) =>
+    waitFor(() => expect(screen.getByRole("button", { name: "Copy link" })).toBeInTheDocument(), { timeout });
+
+  it("copies the issued link, and says Copied only for a moment", async () => {
+    const writeText = vi.fn(async () => {});
+    await issueAndCopy(writeText);
     expect(writeText).toHaveBeenCalledWith("NEW");
     expect(await screen.findByRole("button", { name: "Copied" })).toBeInTheDocument();
+    await copyLinkButtonBack(3000);
   });
 
   it("selects the link for a manual copy when the clipboard refuses, then resets the button", async () => {
-    const writeText = vi.fn(async () => { throw new Error("denied"); });
-    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
-    mockFetch([{ path: /^\/shares\?/, body: [share()] }, { method: "POST", path: "/shares/s1/rotate", body: { link: "NEW", emailed: true } }]);
-    render(<SharePanel target={{ kind: "file", id: "p1", isImage: true }} {...props()} />);
-    await userEvent.click(await screen.findByRole("button", { name: "New link" }));
-    await userEvent.click(await screen.findByRole("button", { name: "Copy link" }));
+    await issueAndCopy(vi.fn(async () => { throw new Error("denied"); }));
     expect(await screen.findByRole("button", { name: /Couldn't copy/ })).toBeInTheDocument();
     expect(window.getSelection()?.toString()).toBe("NEW");
-    await waitFor(() => expect(screen.getByRole("button", { name: "Copy link" })).toBeInTheDocument(), { timeout: 7000 });
+    await copyLinkButtonBack(7000);
   }, 10000);
-
-  it("says Copied only for a moment", async () => {
-    const writeText = vi.fn(async () => {});
-    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
-    mockFetch([{ path: /^\/shares\?/, body: [share()] }, { method: "POST", path: "/shares/s1/rotate", body: { link: "NEW", emailed: true } }]);
-    render(<SharePanel target={{ kind: "file", id: "p1", isImage: true }} {...props()} />);
-    await userEvent.click(await screen.findByRole("button", { name: "New link" }));
-    await userEvent.click(await screen.findByRole("button", { name: "Copy link" }));
-    expect(await screen.findByRole("button", { name: "Copied" })).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByRole("button", { name: "Copy link" })).toBeInTheDocument(), { timeout: 3000 });
-  });
 
   it("does nothing when a confirm is cancelled", async () => {
     vi.stubGlobal("confirm", vi.fn(() => false));

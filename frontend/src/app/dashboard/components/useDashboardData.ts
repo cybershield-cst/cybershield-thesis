@@ -23,12 +23,45 @@ function useFolderNavigation(
   return path;
 }
 
+// Poll while files are processing: every 2 s at first, slowing to 30 s for long jobs,
+// and not at all while the tab is hidden (it catches up when shown again)
+export const POLL_FIRST_MS = 2000;
+export const POLL_MAX_MS = 30000;
+
+export function pollDelay(round: number): number {
+  return Math.min(POLL_FIRST_MS * 1.5 ** round, POLL_MAX_MS);
+}
+
 function useProcessingPolling(files: FileItem[], refresh: () => void) {
+  const processing = files.some((f) => f.status === "PROCESSING");
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
   useEffect(() => {
-    if (!files.some((f) => f.status === "PROCESSING")) return;
-    const t = setInterval(refresh, 2000);
-    return () => clearInterval(t);
-  }, [files, refresh]);
+    if (!processing) return;
+    let round = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => {
+      clearTimeout(timer);
+      if (document.hidden) return;
+      timer = setTimeout(() => {
+        refreshRef.current();
+        round += 1;
+        schedule();
+      }, pollDelay(round));
+    };
+    const onVisible = () => {
+      if (document.hidden) return clearTimeout(timer);
+      round = 0;
+      refreshRef.current();
+      schedule();
+    };
+    schedule();
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [processing]);
 }
 
 function buildTransfersUrl(folderId: string | null, limit?: number, offset?: number): string {

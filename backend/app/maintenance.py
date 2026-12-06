@@ -5,8 +5,10 @@
   while a download session is still open (a broken download may be repeated for free,
   see keystore.count_session_download), and never applies to proof shares: their
   originals can still be released, which gives the downloads back.
-* Packages stuck in PROCESSING (never uploaded, or the worker died) -> FAILED, and
-  any raw unencrypted upload left in the ingest bucket is deleted.
+* Packages stuck in PROCESSING -> FAILED, and any raw unencrypted upload left in the
+  ingest bucket is deleted. Work queued by /complete is stuck after STALE_PROCESSING
+  (the worker died); an upload that never completed gets STALE_UPLOAD, since a large
+  file on a slow link can take well over an hour and must not be failed while running.
 """
 import asyncio
 import logging
@@ -22,6 +24,7 @@ log = logging.getLogger("cst.maintenance")
 
 INTERVAL_SECONDS = 300
 STALE_PROCESSING = timedelta(hours=1)
+STALE_UPLOAD = timedelta(hours=6)
 STALE_FORENSICS_STAGING = timedelta(minutes=10)
 
 
@@ -55,10 +58,11 @@ def run_cleanup() -> dict:
         stale = db.execute(
             text(
                 "UPDATE transfer_packages SET status = 'FAILED' "
-                "WHERE status = 'PROCESSING' AND created_at < now() - make_interval(secs => :secs) "
+                "WHERE status = 'PROCESSING' AND COALESCE(queued_at + make_interval(secs => :queued), "
+                "  created_at + make_interval(secs => :upload)) < now() "
                 "RETURNING package_id, sender_id"
             ),
-            {"secs": STALE_PROCESSING.total_seconds()},
+            {"queued": STALE_PROCESSING.total_seconds(), "upload": STALE_UPLOAD.total_seconds()},
         ).all()
         db.commit()
 

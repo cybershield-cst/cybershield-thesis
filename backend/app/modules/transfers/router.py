@@ -188,6 +188,9 @@ def complete_upload(
         return {"package_id": package_id, "status": pkg["status"]}
 
     _verify_uploaded_size(db, package_id, ingest_key_for(user["user_id"], package_id), pkg["file_size_bytes"])
+    # The cleanup counts a stuck job from here, not from when the upload started (maintenance.py)
+    db.execute(text("UPDATE transfer_packages SET queued_at = now() WHERE package_id = :id"), {"id": package_id})
+    db.commit()
     _enqueue_ingest_or_raise(package_id)
     return {"package_id": package_id, "status": "PROCESSING"}
 

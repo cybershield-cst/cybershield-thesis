@@ -16,6 +16,17 @@ export function refuseUpload(file: File): string | null {
   return null;
 }
 
+// The session (1 h) is extended only by API calls, and the upload PUT goes straight to
+// storage, so a long upload refreshes it, or /complete would answer 401 at the end
+export const SESSION_REFRESH_MS = 10 * 60 * 1000;
+
+export function keepSessionAlive(): () => void {
+  const t = setInterval(() => {
+    post("/auth/session/refresh").catch(() => undefined);
+  }, SESSION_REFRESH_MS);
+  return () => clearInterval(t);
+}
+
 export function useUploadManager({
   folderId,
   rightsOk,
@@ -47,6 +58,7 @@ export function useUploadManager({
       return;
     }
     setUploads((list) => [...list, { id, name: file.name, progress: 0, state: "uploading" }]);
+    const stopKeepAlive = keepSessionAlive();
     try {
       const r = await post<{ package_id: string; upload_url: string }>("/transfers", {
         file_name: file.name,
@@ -73,6 +85,8 @@ export function useUploadManager({
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) return guard(err);
       patchUpload(id, { state: "error", error: (err as Error).message });
+    } finally {
+      stopKeepAlive();
     }
   }
 

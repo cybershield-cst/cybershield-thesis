@@ -183,11 +183,31 @@ def test_cleanup_fails_stuck_uploads_and_removes_the_raw_file(engine, minio, db)
     pid = ana.http.post("/transfers", json={"file_name": "a.jpg", "file_size_bytes": 5}).json()["package_id"]
     minio.put("test-ingest", f"{ana.user_id}/{pid}", b"12345")
     assert maintenance.run_cleanup()["packages_failed"] == 0  # not stale yet
+    # Two hours in, an upload that hasn't completed may still be running on a slow link
     db.execute(text("UPDATE transfer_packages SET created_at = now() - :age"), {"age": timedelta(hours=2)})
+    db.commit()
+    assert maintenance.run_cleanup()["packages_failed"] == 0
+    db.execute(text("UPDATE transfer_packages SET created_at = now() - :age"), {"age": timedelta(hours=7)})
     db.commit()
     assert maintenance.run_cleanup()["packages_failed"] == 1
     assert ana.http.get(f"/transfers/{pid}").json()["status"] == "FAILED"
     assert not minio.keys("test-ingest")
+
+
+def test_cleanup_counts_queued_work_from_complete(engine, minio, db):
+    ana = Photographer(engine, minio).signed_up()
+    pid = ana.http.post("/transfers", json={"file_name": "a.jpg", "file_size_bytes": 5}).json()["package_id"]
+    # Queued by /complete half an hour ago: the worker may just be busy
+    db.execute(
+        text("UPDATE transfer_packages SET created_at = now() - :c, queued_at = now() - :q"),
+        {"c": timedelta(hours=3), "q": timedelta(minutes=30)},
+    )
+    db.commit()
+    assert maintenance.run_cleanup()["packages_failed"] == 0
+    db.execute(text("UPDATE transfer_packages SET queued_at = now() - :q"), {"q": timedelta(minutes=90)})
+    db.commit()
+    assert maintenance.run_cleanup()["packages_failed"] == 1
+    assert ana.http.get(f"/transfers/{pid}").json()["status"] == "FAILED"
 
 
 def test_trace_via_presigned_upload_url_and_async_job(engine, minio, outbox):

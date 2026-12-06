@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, post } from "@/lib/api";
+import { copyLabel, useCopy } from "@/lib/clipboard";
 import { useEmailVerified } from "@/lib/emailVerification";
 
 type Share = {
@@ -66,7 +67,8 @@ function buildSharePayload(
 }
 
 function IssuedCallout({ issued }: { issued: Issued }) {
-  const [copied, setCopied] = useState(false);
+  const { state, copy } = useCopy();
+  const linkRef = useRef<HTMLElement>(null);
 
   return (
     <div className="callout stack">
@@ -81,14 +83,10 @@ function IssuedCallout({ issued }: { issued: Issued }) {
         )}
         It isn&apos;t stored, so this is the only time it&apos;s shown. Lost it? Use <b>New link</b>.
       </span>
-      <code className="code-box">{issued.link}</code>
+      <code className="code-box" ref={linkRef}>{issued.link}</code>
       <div className="row">
-        <button
-          type="button"
-          className="btn secondary small"
-          onClick={() => navigator.clipboard.writeText(issued.link).then(() => setCopied(true))}
-        >
-          {copied ? "Copied" : "Copy link"}
+        <button type="button" className="btn secondary small" onClick={() => copy(issued.link, linkRef.current)}>
+          {copyLabel(state, "Copy link")}
         </button>
       </div>
     </div>

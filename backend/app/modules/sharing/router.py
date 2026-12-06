@@ -76,6 +76,7 @@ log = logging.getLogger("cst.sharing")
 
 DOWNLOAD_TOKEN_TTL = timedelta(minutes=15)
 MAX_SHARE_LIFETIME = timedelta(days=30)
+CLOCK_SLACK = timedelta(hours=1)
 MAX_GALLERY_ITEMS = 1000
 IMAGE_NAME = re.compile(r"\.(png|jpe?g|webp|tiff?|bmp|hei[cf]|mpo)$", re.IGNORECASE)
 GONE = "This link is invalid or no longer available"
@@ -221,7 +222,8 @@ def _share_folder_packages(db: Session, folder_id: UUID | None, mode: str, user:
     if mode == "proof":
         rows = _filter_proof_items(rows)
     if not rows:
-        msg = ("No shareable watermarked images in this folder (ready, with rights confirmed and watermark enabled)"
+        msg = ("No shareable watermarked images in this folder (ready, with rights confirmed and watermark enabled). "
+               "Choose \"Full originals\" to share its files as they are"
                if mode == "proof" else "No shareable files in this folder (ready, with rights confirmed)")
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, msg)
     if len(rows) > MAX_GALLERY_ITEMS:
@@ -236,12 +238,17 @@ def _share_packages(db: Session, body: ShareCreate, user: dict) -> tuple[list[di
     return _share_folder_packages(db, body.folder_id, body.mode, user)
 
 
-def _validate_share_lifetime(expires_at: datetime) -> None:
+def _share_expiry(expires_at: datetime) -> datetime:
+    """The expiry to store. The client works it out from its own clock, which can run a
+    little ahead: "30 days" then lands just past the limit, so up to CLOCK_SLACK over it
+    is clamped to the limit instead of refused."""
     now = datetime.now(UTC)
     if expires_at.tzinfo is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "expires_at needs a timezone")
-    if not (now < expires_at <= now + MAX_SHARE_LIFETIME):
+    limit = now + MAX_SHARE_LIFETIME
+    if not (now < expires_at <= limit + CLOCK_SLACK):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "expires_at must be within 30 days")
+    return min(expires_at, limit)
 
 
 def _check_user_active(db: Session, user_id: UUID) -> None:
@@ -287,7 +294,7 @@ def create_share(
     user, private_key = session
     if body.email_link:
         _require_verified_sender(user)  # before anything is created
-    _validate_share_lifetime(body.expires_at)
+    body.expires_at = _share_expiry(body.expires_at)
     _check_user_active(db, user["user_id"])
 
     packages, title = _share_packages(db, body, user)

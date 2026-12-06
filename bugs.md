@@ -404,8 +404,8 @@ were added while deleting, try again") instead.
 `backend/app/modules/forensics/router.py:273-283`. Results waiting to be saved are kept in
 a dict in the API process for an hour. A restart or deploy, which happens on every merge to
 staging, loses them, and "Save report" then says *"This trace has expired"*. Store them in
-Redis with the same TTL. (Not fixed in this pass: it needs care, because the result holds
-report data.)
+Redis with the same TTL. (Fixed in PR J: encrypted with KEYSTORE_KEK, bound to owner and
+report id, erased on account deletion.)
 
 ### 36. Withdrawn
 Abandoned trace uploads are removed after 10 minutes by
@@ -435,10 +435,11 @@ restarted from `main` for the next one.
 | F | Sender share panel: expiry, default mode, copy link | #8, #22, #23 | Done |
 | G | In-page dialogs instead of `prompt` and `confirm` | #16 | Done |
 | H | Backend hardening: rename, account re-auth limits, admin ids, folder delete, test flake | #20, #28, #31, #32, #33, #34 | Done |
+| I | Keep the migrations in one folder (`backend/app/migrations_sql`) | #37 | Done |
+| J | Unsaved trace results kept in Redis (encrypted), so a deploy doesn't lose them | #35 | Done |
 
-**Not changed in this pass:** #27 (memory use: a known MVP limit), #29 (needs the
-tester's error code first), #35 (described above), #36 (withdrawn), #37 (needs a decision about
-which folder the Docker setup should use).
+**Not changed:** #27 (memory use: a known MVP limit that needs streaming downloads),
+#29 (needs the tester's error code first), #36 (withdrawn).
 
 ---
 

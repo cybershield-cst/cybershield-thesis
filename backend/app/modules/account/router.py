@@ -30,7 +30,7 @@ from app.modules.auth.router import (
     hasher,
 )
 from app.modules.auth.tokens import current_private_key, current_user
-from app.security import keystore
+from app.security import keystore, recent_traces
 from app.security.kdf import decrypt, encrypt, new_salt, open_sealed, report_aad
 from app.storage import delete_cached_copies, delete_objects, delete_vault_object, ingest_key_for, read_vault_object
 
@@ -359,13 +359,7 @@ def delete_account(body: DeleteAccount, response: Response, user: dict = Depends
             log.exception("Could not remove stored report %s", key)
 
     keystore.end_sessions(str(uid))
-    _forget_recent_traces(uid)
+    recent_traces.forget(uid)
     response.delete_cookie(SESSION_COOKIE)
     return {"deleted": True, "erased": counts}
 
-
-def _forget_recent_traces(uid) -> None:
-    from app.modules.forensics import router as forensics
-    with forensics._recent_lock:
-        for k in [k for k in forensics._recent if k[0] == str(uid)]:
-            del forensics._recent[k]

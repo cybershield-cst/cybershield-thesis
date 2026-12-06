@@ -1,6 +1,6 @@
 """Enterprise-grade database migration runner with schema versioning and advisory locking.
 
-Applies all SQL migration scripts in database/migrations/ in alphanumeric order.
+Applies all SQL migration scripts in backend/app/migrations_sql/ in alphanumeric order.
 Tracks applied versions in `schema_migrations` so scripts run exactly once.
 """
 
@@ -11,7 +11,7 @@ from pathlib import Path
 from sqlalchemy import create_engine, text
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-MIGRATIONS_DIR = REPO_ROOT / "database" / "migrations"
+MIGRATIONS_DIR = REPO_ROOT / "backend" / "app" / "migrations_sql"
 MIGRATION_LOCK_ID = 74291001
 
 

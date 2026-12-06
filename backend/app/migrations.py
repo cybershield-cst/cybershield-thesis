@@ -16,13 +16,12 @@ logger = logging.getLogger("cybershield.migrations")
 # Postgres 64-bit advisory lock key unique to CyberShield schema migrations
 MIGRATION_LOCK_ID = 74291001
 
-# Search paths for migrations directory across local dev and Docker containers
+# The one copy of the migrations, shipped in the API image (app/migrations_sql). The dev
+# compose file mounts the same folder into Postgres's init directory, and the integration
+# tests and scripts/apply_migrations.py read it too, so every environment applies the
+# same files (bugs.md #37: a second copy in database/migrations had already drifted).
 CANDIDATE_DIRS = [
     Path(__file__).resolve().parent / "migrations_sql",
-    Path("/app/database/migrations"),
-    Path(__file__).resolve().parent.parent.parent / "database" / "migrations",
-    Path("database/migrations"),
-    Path("/docker-entrypoint-initdb.d"),
 ]
 
 
@@ -38,7 +37,7 @@ def run_migrations() -> None:
     and applies all unapplied SQL migration files in strict alphanumeric order."""
     migrations_dir = find_migrations_dir()
     if not migrations_dir:
-        logger.warning("No database/migrations directory found. Skipping automated migrations.")
+        logger.warning("No migrations directory found. Skipping automated migrations.")
         return
 
     sql_files = sorted(migrations_dir.glob("*.sql"))

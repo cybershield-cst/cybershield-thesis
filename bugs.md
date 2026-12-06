@@ -431,7 +431,7 @@ restarted from `main` for the next one.
 | B | Share downloads: free retries within a verified session, fair release, keep older code | #2, #3, #7, #9 | Done |
 | C | Sign-in, sign-up and reset flow fixes | #4, #18, #19, #24, #25, #26, #30 | Done |
 | D | Clear error messages, and the Turnstile failure path | #5, #14, #15 (upload part) | Done |
-| E | Uploads: don't fail running uploads, quieter polling, session kept alive | #6, #17 | To do |
+| E | Uploads: don't fail running uploads, quieter polling, session kept alive | #6, #17 | Done |
 | F | Sender share panel: expiry, default mode, copy link | #8, #22, #23 | To do |
 | G | In-page dialogs instead of `prompt` and `confirm` | #16 | To do |
 | H | Backend hardening: rename, account re-auth limits, admin ids, folder delete, test flake | #20, #28, #31, #32, #33, #34 | To do |

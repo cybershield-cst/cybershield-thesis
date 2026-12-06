@@ -247,6 +247,25 @@ describe("DashboardPage", () => {
     vi.useRealTimers();
   });
 
+  it("doesn't poll in a hidden tab, and catches up when it is shown", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    const f = setup([file("a", { status: "PROCESSING" })]);
+    render(<DashboardPage />);
+    await screen.findByText("PROCESSING");
+    const count = () => f.mock.calls.filter(([u]) => u.includes("/transfers")).length;
+    const before = count();
+    await act(() => vi.advanceTimersByTimeAsync(10000));
+    expect(count()).toBe(before);
+    hidden.mockReturnValue(false);
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await waitFor(() => expect(count()).toBeGreaterThan(before));
+    hidden.mockRestore();
+    vi.useRealTimers();
+  });
+
   describe("upload", () => {
     type Xhr = { status: number; upload: { onprogress?: (e: unknown) => void }; onload?: () => void; onerror?: () => void; open: ReturnType<typeof vi.fn>; send: ReturnType<typeof vi.fn> };
     let xhrs: Xhr[];

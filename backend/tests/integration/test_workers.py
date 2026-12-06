@@ -32,6 +32,10 @@ def test_complete_queues_the_ingest_job_once(engine, minio):
     ana = Photographer(engine, minio).signed_up()
     pid, _ = ana.put_upload("a.jpg", jpeg())
     assert ana.http.post(f"/transfers/{pid}/complete").json()["status"] == "PROCESSING"
+    # The cleanup counts a stuck job from here (maintenance.py)
+    with engine.connect() as c:
+        assert c.execute(text("SELECT queued_at IS NOT NULL FROM transfer_packages WHERE package_id = :p"),
+                         {"p": pid}).scalar()
     assert minio.broker.published == [("ingest", {"package_id": pid})]
     assert status(ana, pid) == "READY"
     # Repeating it is harmless: nothing more is queued for a processed package

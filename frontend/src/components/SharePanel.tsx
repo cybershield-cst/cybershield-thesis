@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, post } from "@/lib/api";
 import { copyLabel, useCopy } from "@/lib/clipboard";
+import { askConfirm } from "@/lib/dialog";
 import { useEmailVerified } from "@/lib/emailVerification";
 
 type Share = {
@@ -366,7 +367,8 @@ export default function SharePanel({
   }
 
   async function rotate(s: Share) {
-    if (!confirm(`Issue a new link for ${s.recipient_email}? The current link stops working.`)) return;
+    const message = `Issue a new link for ${s.recipient_email}? The current link stops working.`;
+    if (!(await askConfirm(message, { confirmLabel: "New link" }))) return;
     try {
       const r = await post<{ link: string; emailed: boolean; email_blocked?: string }>(`/shares/${s.share_id}/rotate`);
       setIssued({ link: r.link, to: s.recipient_email, emailed: r.emailed, blocked: r.email_blocked });
@@ -375,13 +377,15 @@ export default function SharePanel({
 
   async function release(s: Share) {
     const what = s.gallery ? "the full-resolution originals of every image" : "the full-resolution original";
-    if (!confirm(`Release originals to ${s.recipient_email}? Their link will now deliver ${what} (still watermarked to them).`)) return;
+    const message = `Release originals to ${s.recipient_email}? Their link will now deliver ${what} (still watermarked to them).`;
+    if (!(await askConfirm(message, { confirmLabel: "Release" }))) return;
     await api(`/shares/${s.share_id}`, { method: "PATCH", body: JSON.stringify({ mode: "original" }) }).catch(onError);
     load();
   }
 
   async function revoke(id: string) {
-    if (!confirm("Revoke this link? It stops working immediately and cannot be restored.")) return;
+    const message = "Revoke this link? It stops working immediately and cannot be restored.";
+    if (!(await askConfirm(message, { confirmLabel: "Revoke", danger: true }))) return;
     await api(`/shares/${id}`, { method: "PATCH", body: JSON.stringify({ status: "REVOKED" }) }).catch(onError);
     load();
     onChanged();

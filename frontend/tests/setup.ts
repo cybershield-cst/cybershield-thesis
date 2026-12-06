@@ -27,6 +27,13 @@ vi.mock("next/link", async () => {
   };
 });
 
+// Pages ask through in-page dialogs (lib/dialog.tsx, tested on its own in dialog.test.tsx).
+// Elsewhere they answer from window.confirm / window.prompt, which tests stub per case.
+vi.mock("@/lib/dialog", () => ({
+  askConfirm: async (message: string) => window.confirm(message),
+  askText: async (message: string, opts: { initial?: string } = {}) => window.prompt(message, opts.initial),
+}));
+
 vi.mock("qrcode", () => ({ default: { toDataURL: vi.fn(async () => "data:image/png;base64,QR") } }));
 
 URL.createObjectURL = vi.fn(() => "blob:mock");

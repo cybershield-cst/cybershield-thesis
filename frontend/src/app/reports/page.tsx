@@ -7,6 +7,7 @@ import { PageHead } from "@/components/Brand";
 import { normalize, TraceResult, type Trace } from "@/components/TracePanel";
 import { DEFAULT_PRIVACY, type ReportPrivacy } from "@/components/TraceReport";
 import { api, ApiError } from "@/lib/api";
+import { askConfirm } from "@/lib/dialog";
 import { loginPath } from "@/lib/next";
 import { ReportsCardSkeleton } from "@/components/skeleton/Skeleton";
 
@@ -89,7 +90,8 @@ function useSavedReports() {
   }
 
   async function remove(r: Saved) {
-    if (!confirm(`Delete the report "${r.title ?? r.file_name ?? "untitled"}"? It's permanently destroyed.`)) return;
+    const message = `Delete the report "${r.title ?? r.file_name ?? "untitled"}"? It's permanently destroyed.`;
+    if (!(await askConfirm(message, { confirmLabel: "Delete", danger: true }))) return;
     try {
       await api(`/forensics/reports/${r.report_id}`, { method: "DELETE" });
       setOpen((o) => (o?.info.report_id === r.report_id ? null : o));

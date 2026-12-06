@@ -434,7 +434,81 @@ def clear_share_failures(share_id: str) -> None:
     if not _redis:
         return
     sid = str(share_id)
-    _redis.delete(f"share_attempts:{sid}", f"share_lock:{sid}", f"share_resends:{sid}", f"share_cooldown:{sid}")
+    _redis.delete(f"share_attempts:{sid}", f"share_lock:{sid}", f"share_resends:{sid}", f"share_cooldown:{sid}",
+                  f"share_prev_otp:{sid}")
+
+
+# --- The code a resend replaced (sharing.claim / verify_claim) ------------------------
+# Mail arrives late and out of order, and people type the first code they see. The code a
+# resend replaced keeps working until it would have expired anyway, and is spent with the
+# current one.
+
+_TAKE_IF_EQUAL_LUA = """
+if redis.call('get', KEYS[1]) == ARGV[1] then
+    redis.call('del', KEYS[1])
+    return 1
+end
+return 0
+"""
+
+
+def keep_previous_otp(share_id: str, otp_hash: str | None, ttl_seconds: int) -> None:
+    """Remember the replaced code's hash for its remaining lifetime (or forget it)."""
+    if not _redis:
+        return
+    key = f"share_prev_otp:{share_id}"
+    if otp_hash and ttl_seconds > 0:
+        _redis.set(key, otp_hash, ex=int(ttl_seconds))
+    else:
+        _redis.delete(key)
+
+
+def take_previous_otp(share_id: str, otp_hash: str) -> bool:
+    """True, once, if otp_hash is the replaced code's hash."""
+    if not _redis:
+        return False
+    return bool(_redis.eval(_TAKE_IF_EQUAL_LUA, 1, f"share_prev_otp:{share_id}", otp_hash))
+
+
+# --- Repeat downloads within one verified session (sharing.download) -----------------
+# A download that fails on the way (slow mobile link, tab closed, the browser blocking a
+# second automatic download) used to cost the recipient one of their downloads. Within
+# one download token (one code, 15 minutes) a file counts once, and a few repeats of the
+# same file are free: they deliver the same cached copy, so nothing new leaves the vault.
+
+SHARE_FREE_REPEATS = 3
+
+
+def count_session_download(jti: str, package_id: str, ttl_seconds: int) -> bool:
+    """True if this download should count against the quota: the session's first for this
+    file, or a repeat beyond SHARE_FREE_REPEATS. Without Redis every download counts."""
+    if not _redis:
+        return True
+    key = f"share_dl:{jti}:{package_id}"
+    n = int(_redis.incr(key))
+    if n == 1:
+        _redis.expire(key, max(int(ttl_seconds), 1))
+    return n == 1 or n > 1 + SHARE_FREE_REPEATS
+
+
+def start_download_grace(share_id: str, ttl_seconds: int) -> None:
+    """While set, the periodic cleanup leaves this share's used-up files alone, so a
+    repeat within the open session still finds its key (maintenance.run_cleanup)."""
+    if _redis:
+        _redis.set(f"share_dl_grace:{share_id}", "1", ex=max(int(ttl_seconds), 1))
+
+
+def shares_in_download_grace() -> list[str]:
+    if not _redis:
+        return []
+    return [k.decode().rsplit(":", 1)[1] if isinstance(k, bytes) else k.rsplit(":", 1)[1]
+            for k in _redis.scan_iter("share_dl_grace:*", count=500)]
+
+
+def forget_session_download(jti: str, package_id: str) -> None:
+    """Undo count_session_download after a refund, so the next attempt counts again."""
+    if _redis:
+        _redis.delete(f"share_dl:{jti}:{package_id}")
 
 
 _CHECK_SHARE_RESEND_LUA = """

@@ -82,7 +82,25 @@ describe("SharePage", () => {
     await screen.findByText(/1 download left/);
     expect(bodyOf(f, "/shares/download")).toEqual({ token: "tok123", download_token: "dt", package_id: "a" });
     expect(click).toHaveBeenCalled();
-    await userEvent.click(screen.getByRole("button", { name: "Download" }));
+    await userEvent.click(screen.getByRole("button", { name: "Download again" }));
+    expect(await screen.findByText(/0 downloads left/)).toBeInTheDocument();
+  });
+
+  it("a free repeat leaves the count alone", async () => {
+    const f = await toItems();
+    const base = f.getMockImplementation()!;
+    f.mockImplementation(async (url: string, init: RequestInit = {}) =>
+      url.endsWith("/shares/download")
+        ? new Response("x", { headers: { "X-CST-Download-Counted": "0" } })
+        : base(url, init),
+    );
+    await userEvent.click(await screen.findByRole("button", { name: "Download" }));
+    expect(await screen.findByRole("button", { name: "Download again" })).toBeInTheDocument();
+    expect(screen.getByText(/2 downloads left/)).toBeInTheDocument();
+  });
+
+  it("shows Limit reached for a file used up before this session", async () => {
+    await toItems(claim, [item("a", { downloads_left: 0 })]);
     expect(await screen.findByRole("button", { name: "Limit reached" })).toBeDisabled();
   });
 

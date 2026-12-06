@@ -20,8 +20,8 @@ from that commit.
 | 3 | P1 | Share (recipient) | "Download all": the browser can block files after the first, and the downloads are still used up |
 | 4 | P1 | Register | Leaving the 2FA setup screen early locks the new account out for good |
 | 5 | P1 | Turnstile | When the bot check fails, the button stays enabled, but the server always rejects the request |
-| 6 | P1 | Upload | A file whose upload was abandoned stays "Processing" forever, and the dashboard polls every 2 s |
-| 7 | P2 | Share (sender) | "Release originals" doesn't give back downloads already used on proofs |
+| 6 | P1 | Upload | A slow upload is marked FAILED after 1 hour even while it's still running; the dashboard polls every 2 s meanwhile |
+| 7 | P2 | Share (sender) | "Release originals" doesn't give back proof downloads, and fails entirely once every proof is downloaded |
 | 8 | P2 | Share (sender) | A 30-day expiry fails when the user's clock is ahead of the server's |
 | 9 | P2 | Share (recipient) | An older emailed code fails after "Send a new code" and counts toward the lockout |
 | 10 | P2 | Share (recipient) | Pasting a code with a space or dash in it fails the form check |
@@ -50,7 +50,7 @@ from that commit.
 | 33 | P3 | Admin | A failed session revocation puts the raw exception text in the response |
 | 34 | P3 | Folders | Deleting a folder while a file is being uploaded into it gives a 500 |
 | 35 | P3 | Trace | Unsaved trace results live only in API memory, so a deploy loses them |
-| 36 | P3 | Trace | Abandoned trace uploads stay in storage |
+| 36 | — | Trace | *Withdrawn: abandoned trace uploads are already cleaned up* |
 | 37 | P3 | Database | Migrations are kept in two folders that have already drifted apart |
 
 ---
@@ -127,18 +127,22 @@ calls `turnstile.reset()`. Or keep it enabled but change the text so it doesn't 
 request will work. Either way, map the 400 to plain wording ("We couldn't confirm you're
 not a bot. Turn off VPN or ad blockers and reload.").
 
-### 6. An abandoned upload stays "Processing" forever, and the dashboard polls endlessly
-`backend/app/modules/transfers/router.py:127-192`, `frontend/src/app/dashboard/components/useDashboardData.ts:25-31`
+### 6. A slow upload is marked FAILED while it's still running
+`backend/app/maintenance.py:21, 48-55`, `frontend/src/app/dashboard/components/useDashboardData.ts:25-31`
 
-`POST /transfers` inserts a `PROCESSING` row before any bytes are uploaded. If the PUT never
-finishes (tab closed, network lost, presigned URL expired), or `/complete` fails, nothing
-ever moves the row on. I couldn't find any cleanup or sweep job. While one such row exists,
-`useProcessingPolling` reloads the folders and files every 2 s, forever, even when the tab
-is hidden.
+*(Corrected: the first version of this entry said nothing cleans up abandoned uploads.
+`maintenance.run_cleanup` does, every 5 minutes.)*
 
-**Fix:** a worker sweep that marks `PROCESSING` rows older than the URL TTL plus a margin
-as `FAILED`, and deletes their ingest objects. Show those files with a "Retry or Delete"
-option. Stop polling when `document.hidden` is true, and back off over time.
+The cleanup marks any `PROCESSING` file older than 1 hour **by `created_at`** as `FAILED`
+and deletes its raw upload. `created_at` is set when the upload *starts*. A 100 MB file at
+mobile speeds can take longer than an hour, so a running upload gets failed underneath the
+user, and `/complete` then answers with the status `FAILED`. Meanwhile, while any
+`PROCESSING` row exists, `useProcessingPolling` reloads folders and files every 2 s, even
+in a hidden tab.
+
+**Fix:** count staleness from the moment the upload finished (`/complete`), or allow
+uploads that haven't completed much longer than ones waiting on the worker. Stop polling
+when `document.hidden` is true, and back off over time.
 
 ---
 
@@ -151,8 +155,12 @@ Proofs and originals share `download_count`. A client who downloaded all 3 proof
 downloads left when the sender releases the originals. The sender has to notice this and
 raise the limit by hand.
 
-**Fix:** when a share switches from proof to original, reset `download_count` to 0 (or keep
-a separate count per mode). Tell the sender either way.
+It's worse than that: within 5 minutes of the last proof download,
+`maintenance.run_cleanup` marks the share EXPIRED and destroys every file's wrapped key,
+so "Release originals" delivers nothing at all.
+
+**Fix:** when a share switches from proof to original, reset `download_count` to 0, and
+don't treat a proof share as used up in the cleanup (it still expires on its date).
 
 ### 8. A 30-day expiry fails when the user's clock is ahead
 `frontend/src/components/SharePanel.tsx:61`, `backend/app/modules/sharing/router.py:228-233`
@@ -399,11 +407,9 @@ staging, loses them, and "Save report" then says *"This trace has expired"*. Sto
 Redis with the same TTL. (Not fixed in this pass: it needs care, because the result holds
 report data.)
 
-### 36. Abandoned trace uploads stay in storage
-`backend/app/modules/forensics/router.py:121-126`. `POST /forensics/upload-url` hands out a
-presigned URL for `forensics-staging/…`. The object is removed only after a trace runs. If
-the user uploads and then never runs the trace, the object stays. A MinIO lifecycle rule on
-the `forensics-staging/` prefix (for example, expire after 1 day) fixes this without code.
+### 36. Withdrawn
+Abandoned trace uploads are removed after 10 minutes by
+`maintenance.run_cleanup` (`cleanup_stale_forensics_staging`). Not a bug.
 
 ### 37. Migrations are kept in two folders
 `backend/app/migrations_sql/` and `database/migrations/` hold the same files. `006` already
@@ -422,16 +428,16 @@ restarted from `main` for the next one.
 | PR | Title | Fixes | Status |
 |----|-------|-------|--------|
 | A | Recipient share page: keep the link across reloads, friendlier code entry | #1, #10, #12, #13, #15 (link part), #11, #21 (show the wait) | Done |
-| B | Share downloads: free retries within a verified session, fair release, keep older code | #2, #3, #7, #9 | To do |
+| B | Share downloads: free retries within a verified session, fair release, keep older code | #2, #3, #7, #9 | Done |
 | C | Sign-in, sign-up and reset flow fixes | #4, #18, #19, #24, #25, #26, #30 | To do |
 | D | Clear error messages, and the Turnstile failure path | #5, #14, #15 (upload part) | To do |
-| E | Uploads: cleanup of stuck files, session kept alive, size checks | #6, #17 | To do |
+| E | Uploads: don't fail running uploads, quieter polling, session kept alive | #6, #17 | To do |
 | F | Sender share panel: expiry, default mode, copy link | #8, #22, #23 | To do |
 | G | In-page dialogs instead of `prompt` and `confirm` | #16 | To do |
 | H | Backend hardening: rename, account re-auth limits, admin ids, folder delete, test flake | #20, #28, #31, #32, #33, #34 | To do |
 
 **Not changed in this pass:** #27 (memory use: a known MVP limit), #29 (needs the
-tester's error code first), #35 and #36 (described above), #37 (needs a decision about
+tester's error code first), #35 (described above), #36 (withdrawn), #37 (needs a decision about
 which folder the Docker setup should use).
 
 ---

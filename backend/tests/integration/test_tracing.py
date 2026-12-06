@@ -9,6 +9,7 @@ from PIL import Image
 from sqlalchemy import text
 
 from app import maintenance
+from app.security import keystore
 
 
 def trace(p: Photographer, data: bytes, name="found-online.jpg"):
@@ -147,11 +148,34 @@ def test_cleanup_expires_shares_and_destroys_their_keys(engine, minio, outbox, d
                {"s": old["share_id"]})
     db.commit()
 
-    assert maintenance.run_cleanup() == {"shares_expired": 2, "packages_failed": 0, "forensics_staged_cleaned": 0}
-    status = dict(db.execute(text("SELECT share_id::text, status::text FROM transfer_shares")).all())
-    assert status == {old["share_id"]: "EXPIRED", used["share_id"]: "EXPIRED", live["share_id"]: "ACTIVE"}
+    # The used-up share's download session is still open: a broken download may be repeated
+    assert maintenance.run_cleanup()["shares_expired"] == 1
+    assert _share_status(db)[used["share_id"]] == "ACTIVE"
+    for key in keystore._redis.scan_iter("share_dl_grace:*"):  # the session's 15 minutes pass
+        keystore._redis.delete(key)
+
+    assert maintenance.run_cleanup() == {"shares_expired": 1, "packages_failed": 0, "forensics_staged_cleaned": 0}
+    assert _share_status(db) == {old["share_id"]: "EXPIRED", used["share_id"]: "EXPIRED", live["share_id"]: "ACTIVE"}
     keys = dict(db.execute(text("SELECT share_id::text, wrapped_dek IS NOT NULL FROM share_items")).all())
     assert keys == {old["share_id"]: False, used["share_id"]: False, live["share_id"]: True}
+
+
+def _share_status(db) -> dict:
+    return dict(db.execute(text("SELECT share_id::text, status::text FROM transfer_shares")).all())
+
+
+def test_cleanup_keeps_a_used_up_proof_share_for_release(engine, minio, outbox, db):
+    ana = Photographer(engine, minio).signed_up()
+    share = ana.share(package_id=ana.upload("a.jpg", jpeg()), mode="proof", max_downloads=1)
+    Client(share["link"], outbox).open().download()
+    for key in keystore._redis.scan_iter("share_dl_grace:*"):
+        keystore._redis.delete(key)
+    maintenance.run_cleanup()
+    assert _share_status(db)[share["share_id"]] == "ACTIVE"
+    assert db.execute(text("SELECT wrapped_dek IS NOT NULL FROM share_items")).scalar()
+    # Releasing the originals gives the download back, and the link works again
+    ana.http.patch(f"/shares/{share['share_id']}", json={"mode": "original"})
+    assert Client(share["link"], outbox).open().download().status_code == 200
 
 
 def test_cleanup_fails_stuck_uploads_and_removes_the_raw_file(engine, minio, db):

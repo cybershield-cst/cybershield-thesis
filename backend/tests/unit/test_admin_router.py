@@ -201,7 +201,9 @@ def test_revoke_user_sessions():
         with pytest.raises(HTTPException) as exc:
             _revoke_user_sessions("u-1", "Prefix error")
         assert exc.value.status_code == 500
-        assert "Prefix error: Redis down" in exc.value.detail
+        # The error text (hosts, ports) is logged, not sent to the browser (bugs.md #33)
+        assert exc.value.detail.startswith("Prefix error")
+        assert "Redis down" not in exc.value.detail
 
 
 def test_suspend_user():
@@ -320,3 +322,27 @@ def test_get_system_health():
          patch("app.modules.admin.router._check_queue_health", return_value=(True, {"status": "connected", "latency_ms": 3.1, "pending_jobs": 0, "queues": {}})):
         res = get_system_health(db)
         assert res["status"] == "degraded"
+
+
+def test_user_id_must_be_a_uuid_and_self_checks_ignore_its_case():
+    """bugs.md #32: a non-UUID was a 500 from Postgres, and the admin's own id in upper
+    case got past the "not yourself" checks."""
+    import uuid
+
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+    from app.modules.admin.dependencies import require_admin
+
+    me = uuid.uuid4()
+    app.dependency_overrides[require_admin] = lambda: {"user_id": me}
+    try:
+        client = TestClient(app)
+        r = client.post("/admin/users/not-a-uuid/role", json={"is_admin": True})
+        assert r.status_code == 422
+        r = client.post(f"/admin/users/{str(me).upper()}/role", json={"is_admin": False})
+        assert r.status_code == 400
+        r = client.post(f"/admin/users/{str(me).upper()}/status", json={"is_active": False})
+        assert r.status_code == 400
+    finally:
+        app.dependency_overrides.pop(require_admin, None)

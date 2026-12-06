@@ -186,7 +186,13 @@ def delete_folder(folder_id: UUID, user: dict = Depends(current_user), db: Sessi
         {"f": folder_id},
     ).all()
     # The files' watermark_log rows are kept as forensic evidence (see transfers.delete_package)
-    db.execute(text("DELETE FROM folders WHERE folder_id = :f"), {"f": folder_id})  # cascades subfolders
+    try:
+        db.execute(text("DELETE FROM folders WHERE folder_id = :f"), {"f": folder_id})  # cascades subfolders
+    except IntegrityError:
+        # A file was uploaded into the tree after the files above were deleted
+        # (transfer_packages.folder_id is ON DELETE RESTRICT). Nothing is deleted.
+        db.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, "Files were added while deleting, try again") from None
     db.commit()
     for package_id, vault_key in files:
         delete_objects(ingest_key_for(user["user_id"], package_id), vault_key)

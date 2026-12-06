@@ -434,7 +434,7 @@ restarted from `main` for the next one.
 | E | Uploads: don't fail running uploads, quieter polling, session kept alive | #6, #17 | Done |
 | F | Sender share panel: expiry, default mode, copy link | #8, #22, #23 | Done |
 | G | In-page dialogs instead of `prompt` and `confirm` | #16 | Done |
-| H | Backend hardening: rename, account re-auth limits, admin ids, folder delete, test flake | #20, #28, #31, #32, #33, #34 | To do |
+| H | Backend hardening: rename, account re-auth limits, admin ids, folder delete, test flake | #20, #28, #31, #32, #33, #34 | Done |
 
 **Not changed in this pass:** #27 (memory use: a known MVP limit), #29 (needs the
 tester's error code first), #35 (described above), #36 (withdrawn), #37 (needs a decision about

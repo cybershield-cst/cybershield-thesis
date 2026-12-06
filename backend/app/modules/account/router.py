@@ -21,7 +21,14 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.db import get_db
-from app.modules.auth.router import SESSION_COOKIE, CodeAlreadyUsed, _matching_totp_step, _user_kek, hasher
+from app.modules.auth.router import (
+    SESSION_COOKIE,
+    CodeAlreadyUsed,
+    _check_mfa_lockout,
+    _matching_totp_step,
+    _user_kek,
+    hasher,
+)
 from app.modules.auth.tokens import current_private_key, current_user
 from app.security import keystore
 from app.security.kdf import decrypt, encrypt, new_salt, open_sealed, report_aad
@@ -65,6 +72,24 @@ def _check_code(db: Session, acct: dict, code: str) -> None:
     db.commit()
     if not fresh:
         raise CodeAlreadyUsed()
+
+
+def _reauthenticate(db: Session, acct: dict, password: str, code: str | None = None) -> None:
+    """Re-check the password (and the code) before a sensitive change. Failures count
+    toward the same budget and lockout as sign-in, so a signed-in session left open
+    can't be used to guess the password or the code without limit."""
+    uid = acct["user_id"]
+    _check_mfa_lockout(uid)
+    try:
+        _check_password(acct, password)
+        if code is not None:
+            _check_code(db, acct, code)
+    except CodeAlreadyUsed:
+        raise  # a correct code, just spent: not a guess
+    except HTTPException:
+        keystore.record_mfa_failure(uid)
+        raise
+    keystore.clear_mfa_failures(uid)
 
 
 # --- read / name ----------------------------------------------------------------
@@ -120,8 +145,7 @@ def change_password(body: PasswordChange, user: dict = Depends(current_user), db
     if body.new_password == body.current_password:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Choose a password different from the current one")
     acct = _account(db, user["user_id"])
-    _check_password(acct, body.current_password)
-    _check_code(db, acct, body.code)
+    _reauthenticate(db, acct, body.current_password, body.code)
 
     email = acct["email"]
     try:
@@ -152,7 +176,7 @@ def deactivate(body: PasswordOnly, user: dict = Depends(current_user), db: Sessi
     """Reversible pause: every share link stops working and nothing new can be shared.
     Files and settings are kept; you can still sign in and reactivate."""
     acct = _account(db, user["user_id"])
-    _check_password(acct, body.password)
+    _reauthenticate(db, acct, body.password)
     db.execute(text("UPDATE users SET deactivated_at = COALESCE(deactivated_at, now()) WHERE user_id = :u"),
                {"u": user["user_id"]})
     db.commit()
@@ -301,8 +325,7 @@ def delete_account(body: DeleteAccount, response: Response, user: dict = Depends
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                             f'Tick the erasure confirmation and type "{DELETE_PHRASE}" to delete your account')
     acct = _account(db, user["user_id"])
-    _check_password(acct, body.password)
-    _check_code(db, acct, body.code)
+    _reauthenticate(db, acct, body.password, body.code)
     uid = user["user_id"]
 
     packages = db.execute(text("SELECT package_id, storage_uuid_path FROM transfer_packages WHERE sender_id = :u"),

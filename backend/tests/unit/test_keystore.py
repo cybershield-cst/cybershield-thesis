@@ -25,7 +25,11 @@ def test_keystore_entries_expire():
     keystore.put("j1", b"key", 1)
     assert keystore._redis.ttl("session:j1") > 0
     assert keystore.get("j1") == b"key"
-    time.sleep(1.2)
+    # Poll up to a generous deadline rather than sleep a fixed 200 ms past the TTL,
+    # which flaked on a busy runner (bugs.md #28)
+    deadline = time.monotonic() + 5
+    while keystore._redis.exists("session:j1") and time.monotonic() < deadline:
+        time.sleep(0.1)
     assert keystore.get("j1") is None
     assert not keystore._redis.exists("session:j1")
 

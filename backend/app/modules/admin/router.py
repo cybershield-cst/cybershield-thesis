@@ -1,7 +1,9 @@
 """Admin router providing platform metrics, user directory, and infrastructure health."""
 
+import logging
 import time
 from datetime import UTC, datetime
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
@@ -16,6 +18,7 @@ from app.security import keystore
 from app.storage import client as minio_client
 
 router = APIRouter(dependencies=[Depends(require_admin)])
+log = logging.getLogger("cst.admin")
 
 
 class UpdateRolePayload(BaseModel):
@@ -201,7 +204,7 @@ def get_admin_users(db: Session = Depends(get_db)):
 
 @router.post("/users/{user_id}/role")
 def update_user_role(
-    user_id: str,
+    user_id: UUID,
     payload: UpdateRolePayload,
     admin: dict = Depends(require_admin),
     db: Session = Depends(get_db),
@@ -223,7 +226,7 @@ def update_user_role(
     return {"status": "ok", "user_id": user_id, "is_admin": payload.is_admin}
 
 
-def _validate_status_target(user_id: str, is_active: bool, admin: dict) -> None:
+def _validate_status_target(user_id: UUID, is_active: bool, admin: dict) -> None:
     if str(user_id) == str(admin.get("user_id")) and not is_active:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -231,7 +234,7 @@ def _validate_status_target(user_id: str, is_active: bool, admin: dict) -> None:
         )
 
 
-def _require_user_exists(db: Session, user_id: str) -> None:
+def _require_user_exists(db: Session, user_id: UUID) -> None:
     user_row = db.execute(
         text("SELECT user_id FROM users WHERE user_id = :user_id;"),
         {"user_id": user_id},
@@ -240,17 +243,19 @@ def _require_user_exists(db: Session, user_id: str) -> None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
 
 
-def _revoke_user_sessions(user_id: str, error_prefix: str) -> None:
+def _revoke_user_sessions(user_id: UUID, error_prefix: str) -> None:
     try:
         keystore.end_sessions(str(user_id))
     except Exception as exc:
+        # The error text can name internal hosts and ports: it goes to the log, not the browser
+        log.exception("%s for user %s", error_prefix, user_id)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"{error_prefix}: {exc}",
+            detail=f"{error_prefix}. Try again shortly.",
         ) from exc
 
 
-def _suspend_user(db: Session, user_id: str) -> None:
+def _suspend_user(db: Session, user_id: UUID) -> None:
     _require_user_exists(db, user_id)
     db.execute(
         text("""
@@ -265,7 +270,7 @@ def _suspend_user(db: Session, user_id: str) -> None:
     _revoke_user_sessions(user_id, "User suspended, but session revocation failed")
 
 
-def _reactivate_user(db: Session, user_id: str) -> None:
+def _reactivate_user(db: Session, user_id: UUID) -> None:
     _require_user_exists(db, user_id)
     _revoke_user_sessions(user_id, "Failed to invalidate existing sessions before reactivation")
     db.execute(
@@ -282,7 +287,7 @@ def _reactivate_user(db: Session, user_id: str) -> None:
 
 @router.post("/users/{user_id}/status")
 def update_user_status(
-    user_id: str,
+    user_id: UUID,
     payload: UpdateStatusPayload,
     admin: dict = Depends(require_admin),
     db: Session = Depends(get_db),

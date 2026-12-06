@@ -51,6 +51,20 @@ describe("apiRaw", () => {
   });
 });
 
+describe("429 responses", () => {
+  it("adds the wait from Retry-After", async () => {
+    mockFetch([{ path: "/x", status: 429, body: { detail: "Share is temporarily locked." }, headers: { "Retry-After": "900" } }]);
+    await expect(api("/x")).rejects.toThrow("Share is temporarily locked. Try again in 15 minutes.");
+  });
+
+  it("leaves short waits and messages that already say when alone", async () => {
+    mockFetch([{ path: "/a", status: 429, body: { detail: "In progress, please retry" }, headers: { "Retry-After": "1" } }]);
+    await expect(api("/a")).rejects.toThrow(/^In progress, please retry$/);
+    mockFetch([{ path: "/b", status: 429, body: { detail: "Locked. Please try again in 3 minutes." }, headers: { "Retry-After": "180" } }]);
+    await expect(api("/b")).rejects.toThrow(/^Locked. Please try again in 3 minutes.$/);
+  });
+});
+
 describe("api / post", () => {
   it("parses JSON", async () => {
     mockFetch([{ path: "/x", body: { a: 1 } }]);
@@ -72,12 +86,20 @@ describe("api / post", () => {
 });
 
 describe("helpers", () => {
-  it("saveBlob clicks a temporary download link", () => {
-    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
-    saveBlob(new Blob(["x"]), "f.txt");
-    expect(click).toHaveBeenCalled();
-    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:mock");
-    expect(document.querySelector("a[download]")).toBeNull();
+  it("saveBlob clicks a temporary download link, and revokes its URL later", () => {
+    vi.useFakeTimers();
+    try {
+      const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+      saveBlob(new Blob(["x"]), "f.txt");
+      expect(click).toHaveBeenCalled();
+      expect(document.querySelector("a[download]")).toBeNull();
+      // Revoking at once can cancel the download in Safari and Firefox
+      expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(60_000);
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:mock");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("fileNameFrom reads RFC 5987 filenames", () => {

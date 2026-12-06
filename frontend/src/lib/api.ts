@@ -25,7 +25,17 @@ async function errorMessage(res: Response): Promise<string> {
     return "The system is currently experiencing high load. Please try again shortly.";
   }
 
-  return devDetail ?? `${res.status} ${res.statusText}`;
+  const message = devDetail ?? `${res.status} ${res.statusText}`;
+  return res.status === 429 ? withRetryAfter(message, res.headers.get("Retry-After")) : message;
+}
+
+/** "… Try again in 15 minutes." from Retry-After, unless the message already says when. */
+function withRetryAfter(message: string, header: string | null): string {
+  const seconds = Number(header);
+  if (!Number.isFinite(seconds) || seconds < 5 || /try again in/i.test(message)) return message;
+  const minutes = Math.ceil(seconds / 60);
+  const wait = seconds < 60 ? `${seconds} seconds` : `${minutes} minute${minutes === 1 ? "" : "s"}`;
+  return `${message.replace(/\.?$/, ".")} Try again in ${wait}.`;
 }
 
 /** Fetch against the API with the session cookie. Returns the raw Response. */
@@ -61,7 +71,9 @@ export function saveBlob(blob: Blob, fileName: string) {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  URL.revokeObjectURL(url);
+  // Not straight away: Safari and Firefox can cancel (or save an empty file for) a
+  // download whose blob URL is revoked before the download has started
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
 export function fileNameFrom(res: Response, fallback: string): string {

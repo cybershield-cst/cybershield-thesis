@@ -1,4 +1,5 @@
 import io
+from datetime import timedelta
 from urllib.parse import unquote
 
 import pytest
@@ -168,6 +169,16 @@ def test_share_rules(engine, minio):
     ana.share(expect=422, package_id=pdf, mode="proof")
     ana.share(expect=201, package_id=pdf)  # originals of any file are fine
     ana.share(expect=422, package_id=ana.upload("b.jpg", jpeg()), expires_at=in_days(31))
+    ana.share(expect=422, package_id=pdf, expires_at=in_days(-1))
+
+
+def test_a_30_day_share_from_a_clock_running_ahead_is_clamped_to_the_limit(engine, minio, db):
+    ana = Photographer(engine, minio).signed_up()
+    pid = ana.upload("a.jpg", jpeg())
+    # The device's clock is 20 minutes fast: "30 days" lands just past the limit
+    ana.share(expect=201, package_id=pid, expires_at=in_days(30 + 20 / 1440))
+    over = db.execute(text("SELECT expires_at - now() FROM transfer_shares")).scalar()
+    assert over <= timedelta(days=30)
     r = ana.http.post("/transfers", json={"file_name": "c.jpg", "file_size_bytes": 5})
     ana.share(expect=409, package_id=r.json()["package_id"])  # still processing
 

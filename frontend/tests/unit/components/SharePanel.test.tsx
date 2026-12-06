@@ -175,6 +175,29 @@ describe("SharePanel", () => {
     expect(await screen.findByRole("button", { name: "Copied" })).toBeInTheDocument();
   });
 
+  it("selects the link for a manual copy when the clipboard refuses, then resets the button", async () => {
+    const writeText = vi.fn(async () => { throw new Error("denied"); });
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    mockFetch([{ path: /^\/shares\?/, body: [share()] }, { method: "POST", path: "/shares/s1/rotate", body: { link: "NEW", emailed: true } }]);
+    render(<SharePanel target={{ kind: "file", id: "p1", isImage: true }} {...props()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "New link" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Copy link" }));
+    expect(await screen.findByRole("button", { name: /Couldn't copy/ })).toBeInTheDocument();
+    expect(window.getSelection()?.toString()).toBe("NEW");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Copy link" })).toBeInTheDocument(), { timeout: 7000 });
+  }, 10000);
+
+  it("says Copied only for a moment", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    mockFetch([{ path: /^\/shares\?/, body: [share()] }, { method: "POST", path: "/shares/s1/rotate", body: { link: "NEW", emailed: true } }]);
+    render(<SharePanel target={{ kind: "file", id: "p1", isImage: true }} {...props()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "New link" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Copy link" }));
+    expect(await screen.findByRole("button", { name: "Copied" })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Copy link" })).toBeInTheDocument(), { timeout: 3000 });
+  });
+
   it("does nothing when a confirm is cancelled", async () => {
     vi.stubGlobal("confirm", vi.fn(() => false));
     const f = mockFetch([{ path: /^\/shares\?/, body: [share()] }]);

@@ -1,8 +1,20 @@
 "use client";
 
 import { useState } from "react";
-import { ApiError, post } from "@/lib/api";
+import { ApiError, formatBytes, post } from "@/lib/api";
 import type { Upload } from "./types";
+
+// The API's limits (transfers/router.py PackageCreate), checked first so the user gets a
+// plain sentence instead of "Input should be less than or equal to 104857600"
+export const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
+const MAX_NAME_LENGTH = 255;
+
+export function refuseUpload(file: File): string | null {
+  if (file.size === 0) return "This file is empty.";
+  if (file.size > MAX_UPLOAD_BYTES) return `Files can be up to ${formatBytes(MAX_UPLOAD_BYTES)}; this one is ${formatBytes(file.size)}.`;
+  if (file.name.length > MAX_NAME_LENGTH) return `The file name is too long (over ${MAX_NAME_LENGTH} characters). Rename it and try again.`;
+  return null;
+}
 
 export function useUploadManager({
   folderId,
@@ -29,6 +41,11 @@ export function useUploadManager({
 
   async function uploadOne(file: File) {
     const id = crypto.randomUUID();
+    const refused = refuseUpload(file);
+    if (refused) {
+      setUploads((list) => [...list, { id, name: file.name, progress: 0, state: "error", error: refused }]);
+      return;
+    }
     setUploads((list) => [...list, { id, name: file.name, progress: 0, state: "uploading" }]);
     try {
       const r = await post<{ package_id: string; upload_url: string }>("/transfers", {

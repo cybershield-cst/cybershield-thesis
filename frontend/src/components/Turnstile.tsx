@@ -50,7 +50,7 @@ export function getTurnstileSiteKey(): string {
   }
 
   // Cloudflare testing dummy key: always passes on localhost
-  return "1x00000000000000000000AA";
+  return DEV_SITE_KEY;
 }
 
 let scriptPromise: Promise<void> | null = null;
@@ -91,9 +91,14 @@ type Problem = "load" | "challenge" | null;
 const PROBLEM_TEXT: Record<Exclude<Problem, null>, string> = {
   load:
     "The bot check couldn't load. Allow challenges.cloudflare.com (ad or script blockers can stop it), " +
-    "then reload the page. You can still try to continue.",
-  challenge: "The bot check failed. It retries on its own; if it keeps failing, reload the page.",
+    "then reload the page.",
+  challenge:
+    "The bot check failed on this device. Try again; if it keeps failing, turn off any VPN, private DNS or " +
+    "ad blocker, or open the page in your phone's main browser.",
 };
+
+/** Cloudflare's test key, used where no real key is set (local development) */
+const DEV_SITE_KEY = "1x00000000000000000000AA";
 
 interface TurnstileProps {
   onVerify: (token: string) => void;
@@ -228,12 +233,28 @@ export default function Turnstile({
         style={{ minHeight: "44px", width: "100%" }}
       />
       {problem && (
-        <p className="error" role="alert">
-          {PROBLEM_TEXT[problem]}
-        </p>
+        <div className="stack-sm">
+          <p className="error" role="alert">
+            {PROBLEM_TEXT[problem]}
+          </p>
+          <button type="button" className="btn secondary small" onClick={() => retryCheck(problem, widgetIdRef.current)}>
+            {problem === "load" ? "Reload page" : "Try the check again"}
+          </button>
+        </div>
       )}
     </>
   );
+}
+
+/** "load": nothing to retry without the script, so reload; "challenge": run it again. */
+function retryCheck(problem: Exclude<Problem, null>, widgetId: string | null) {
+  const api = problem === "challenge" ? window.turnstile : undefined;
+  try {
+    if (!api || !widgetId) throw new Error("nothing to reset");
+    api.reset(widgetId);
+  } catch {
+    window.location.reload();
+  }
 }
 
 type TokenOptions = { headers: { "cf-turnstile-response": string } } | undefined;
@@ -274,8 +295,16 @@ export function useTurnstile(action: string) {
     }
   }
 
-  const canSubmit = token !== null || failed;
-  const label = (ready: string) => (canSubmit ? ready : "Verifying…");
+  // Without a token the server refuses the request ("Missing or invalid bot verification
+  // token"), so a failed check no longer enables the button. Only where the dev test key
+  // is in use (local, possibly offline) may a failed check still submit: the API skips
+  // verification there.
+  const devKey = failed && getTurnstileSiteKey() === DEV_SITE_KEY;
+  const canSubmit = token !== null || devKey;
+  const label = (ready: string) => {
+    if (canSubmit) return ready;
+    return failed ? "Complete the bot check" : "Verifying…";
+  };
 
   return { canSubmit, label, widgetProps, withToken };
 }

@@ -189,7 +189,6 @@ def outbox(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def clean(engine):
-    from app.modules.forensics import router as forensics
     from app.security import keystore
     yield
     with engine.begin() as c:
@@ -197,7 +196,6 @@ def clean(engine):
         if tables:
             c.execute(text(f"TRUNCATE {', '.join(tables)} CASCADE"))
     keystore.reset()
-    forensics._recent.clear()
 
 
 @pytest.fixture

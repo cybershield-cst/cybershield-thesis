@@ -281,16 +281,19 @@ def test_report_storage_key():
     assert forensics._report_key("u", "r") == "reports/u/r.json.enc"
 
 
-def test_recent_traces_expire(monkeypatch):
-    forensics._recent.clear()
-    t = [1000.0]
-    monkeypatch.setattr(forensics.time, "monotonic", lambda: t[0])
-    forensics._remember("u", {"analysis": {"report_id": "r1"}})
-    assert ("u", "r1") in forensics._recent
-    t[0] += forensics.RECENT_TTL_S + 1
-    forensics._remember("u", {"analysis": {"report_id": "r2"}})
-    assert ("u", "r1") not in forensics._recent and ("u", "r2") in forensics._recent
-    forensics._recent.clear()
+def test_recent_traces_are_kept_in_redis_encrypted_and_per_owner():
+    from app.security import keystore, recent_traces
+    result = {"analysis": {"report_id": "r1"}, "recipient_email": "client@mail.com"}
+    forensics._remember("u", result)
+    # Outlives this process (bugs.md #35), for an hour, and isn't readable in Redis
+    assert 0 < keystore._redis.ttl("recent_trace:u:r1") <= recent_traces.RECENT_TTL_S
+    assert b"client@mail.com" not in keystore._redis.get("recent_trace:u:r1")
+    assert forensics._get_recent_trace("u", "r1") == result
+    with pytest.raises(HTTPException) as e:
+        forensics._get_recent_trace("someone-else", "r1")
+    assert e.value.status_code == 404
+    recent_traces.forget("u")
+    assert recent_traces.recall("u", "r1") is None
 
 
 def test_save_report_title_limit():

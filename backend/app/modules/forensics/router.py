@@ -14,8 +14,6 @@ Reading the mark, in order:
 """
 import json
 import logging
-import threading
-import time
 import uuid
 from dataclasses import dataclass
 from uuid import UUID
@@ -31,7 +29,7 @@ from app.db import get_db
 from app.jobs.forensics import MAX_TRACE_BYTES
 from app.modules.auth.tokens import current_private_key, current_user
 from app.queue import enqueue_forensics, get_job_status, run_forensics
-from app.security import watermark
+from app.security import recent_traces, watermark
 from app.security.kdf import base_key_for, decrypt, encrypt, new_dek, open_sealed, package_aad, report_aad, seal
 from app.storage import (
     delete_vault_object,
@@ -270,17 +268,9 @@ def trace(
 
 # --- Saved reports ("My reports") ----------------------------------------------
 
-RECENT_TTL_S = 3600
-_recent: dict[tuple[str, str], tuple[float, dict]] = {}
-_recent_lock = threading.Lock()
-
-
 def _remember(owner_id, result: dict) -> None:
-    now = time.monotonic()
-    with _recent_lock:
-        for k in [k for k, (exp, _) in _recent.items() if exp < now]:
-            del _recent[k]
-        _recent[(str(owner_id), result["analysis"]["report_id"])] = (now + RECENT_TTL_S, result)
+    # In Redis, not in this process: a deploy must not lose a result waiting to be saved
+    recent_traces.remember(owner_id, jsonable_encoder(result))
 
 
 class SaveReport(BaseModel):
@@ -296,11 +286,10 @@ def _report_key(owner_id, report_id) -> str:
 
 
 def _get_recent_trace(user_id: UUID | str, report_id: UUID) -> dict:
-    with _recent_lock:
-        entry = _recent.get((str(user_id), str(report_id)))
-    if entry is None or entry[0] < time.monotonic():
+    result = recent_traces.recall(user_id, report_id)
+    if result is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "This trace has expired; run it again to save it")
-    return entry[1]
+    return result
 
 
 def _update_existing_report(db: Session, user_id: UUID | str, report_id: UUID, title: str | None) -> bool:

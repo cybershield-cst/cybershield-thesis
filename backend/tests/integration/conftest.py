@@ -21,7 +21,7 @@ from sqlalchemy import create_engine, text
 
 BACKEND = Path(__file__).resolve().parents[2]
 REPO = BACKEND.parent
-MIGRATIONS = REPO / "database" / "migrations"
+MIGRATIONS = BACKEND / "app" / "migrations_sql"
 PG_IMAGE = "postgres:18.6"
 
 

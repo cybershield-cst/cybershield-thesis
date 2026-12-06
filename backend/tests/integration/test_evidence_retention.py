@@ -14,7 +14,7 @@ from sqlalchemy import text
 
 from app import migrations
 
-MIGRATIONS = Path(__file__).resolve().parents[3] / "database" / "migrations"
+MIGRATIONS = Path(__file__).resolve().parents[2] / "app" / "migrations_sql"
 FK_COUNT = text(
     "SELECT count(*) FROM pg_constraint WHERE contype = 'f' "
     "AND conrelid = 'watermark_log'::regclass AND confrelid = 'transfer_packages'::regclass"

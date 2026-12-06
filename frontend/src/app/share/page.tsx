@@ -18,15 +18,35 @@ type ItemsResponse = { items: Item[]; proof?: boolean };
 type Session = { token: string; download_token: string };
 type TurnstileHandle = ReturnType<typeof useTurnstile>;
 
+// Tokens are URL-safe base64. Mail apps and copy-paste often carry along punctuation
+// around a link ("…/share/#abc)." or "<…>"), which would make a valid link look invalid.
+const cleanToken = (raw: string | null): string | null =>
+  raw ? raw.trim().replace(/^[^A-Za-z0-9_-]+|[^A-Za-z0-9_-]+$/g, "") || null : null;
+
 function readShareTokenFromLocation(): string | null {
   const hashToken = window.location.hash.slice(1);
-  if (hashToken) return hashToken;
+  if (hashToken) return cleanToken(hashToken);
   const sp = new URLSearchParams(window.location.search);
   const queryToken = sp.get("token") || sp.get("t");
-  if (queryToken) return queryToken;
+  if (queryToken) return cleanToken(queryToken);
   const path = decodeURIComponent(window.location.pathname);
   const hashIdx = path.indexOf("#");
-  return hashIdx !== -1 ? path.slice(hashIdx + 1) || null : null;
+  return hashIdx !== -1 ? cleanToken(path.slice(hashIdx + 1)) : null;
+}
+
+// The token is removed from the address bar, so a reload (pull to refresh, or a phone
+// reloading the tab after the user switched to their mail app for the code) would lose
+// it. sessionStorage keeps it for this tab only, and is cleared when the tab closes.
+const TOKEN_KEY = "cst:share-token";
+
+function rememberToken(token: string | null): string | null {
+  try {
+    if (token) sessionStorage.setItem(TOKEN_KEY, token);
+    else return sessionStorage.getItem(TOKEN_KEY);
+  } catch {
+    /* storage disabled (private mode in some browsers): fall back to memory only */
+  }
+  return token;
 }
 
 function MissingTokenNotice() {
@@ -64,12 +84,16 @@ function VerifyOtpStep({
   claim,
   busy,
   turnstile,
+  code,
+  onCodeChange,
   onVerify,
   onRequestCode,
 }: {
   claim: Claim;
   busy: boolean;
   turnstile: TurnstileHandle;
+  code: string;
+  onCodeChange: (code: string) => void;
   onVerify: (e: React.FormEvent<HTMLFormElement>) => void;
   onRequestCode: () => void;
 }) {
@@ -88,8 +112,10 @@ function VerifyOtpStep({
           autoFocus
           inputMode="numeric"
           pattern="\d{6}"
-          maxLength={6}
           autoComplete="one-time-code"
+          // No maxLength: it would cut a pasted "123 456" to "123 45" before the spaces are removed
+          value={code}
+          onChange={(e) => onCodeChange(e.target.value.replace(/\D/g, "").slice(0, 6))}
         />
       </label>
       <button className="btn block" disabled={busy}>{busy ? "Verifying…" : "Verify"}</button>
@@ -103,6 +129,17 @@ function VerifyOtpStep({
         {turnstile.label("Send a new code")}
       </button>
     </form>
+  );
+}
+
+function LoadItemsRetry({ busy, onRetry }: { busy: boolean; onRetry: () => void }) {
+  return (
+    <div className="stack">
+      <p className="muted">Your code was accepted, but the list of files didn&apos;t load.</p>
+      <button type="button" className="btn block" onClick={onRetry} disabled={busy}>
+        {busy ? "Loading…" : "Try again"}
+      </button>
+    </div>
   );
 }
 
@@ -232,8 +269,11 @@ function ShareStepBody({
   busy,
   progress,
   turnstile,
+  code,
+  onCodeChange,
   onRequestCode,
   onVerify,
+  onLoadItems,
   onDownloadOne,
   onDownloadAll,
 }: {
@@ -245,16 +285,31 @@ function ShareStepBody({
   busy: boolean;
   progress: string | null;
   turnstile: TurnstileHandle;
+  code: string;
+  onCodeChange: (code: string) => void;
   onRequestCode: () => void;
   onVerify: (e: React.FormEvent<HTMLFormElement>) => void;
+  onLoadItems: () => void;
   onDownloadOne: (item: Item) => void;
   onDownloadAll: () => void;
 }) {
   if (token === undefined) return null;
   if (token === null) return <MissingTokenNotice />;
   if (!claim) return <ClaimCodeStep busy={busy} turnstile={turnstile} onRequestCode={onRequestCode} />;
+  // Verified, but the file list failed to load: the code is used up, so retry the list
+  if (session && !items) return <LoadItemsRetry busy={busy} onRetry={onLoadItems} />;
   if (!items || !session) {
-    return <VerifyOtpStep claim={claim} busy={busy} turnstile={turnstile} onVerify={onVerify} onRequestCode={onRequestCode} />;
+    return (
+      <VerifyOtpStep
+        claim={claim}
+        busy={busy}
+        turnstile={turnstile}
+        code={code}
+        onCodeChange={onCodeChange}
+        onVerify={onVerify}
+        onRequestCode={onRequestCode}
+      />
+    );
   }
   return (
     <DownloadsStep
@@ -275,6 +330,10 @@ const SESSION_EXPIRED = "Your download session has expired. Request a new code t
 // 401 after verifying: the 15-minute download token expired (the link itself answers 410)
 const isSessionExpired = (err: unknown) => err instanceof ApiError && err.status === 401;
 
+// 422 on the first request: the token isn't even the right shape (cut short in an email)
+const INCOMPLETE = "This link is incomplete. Open it again from the email, or ask the sender for a new link.";
+const isMalformedLink = (err: unknown) => err instanceof ApiError && err.status === 422;
+
 // Link format: /share#<token>. The fragment never reaches any server or log.
 export default function SharePage() {
   const [token, setToken] = useState<string | null | undefined>(undefined);
@@ -284,6 +343,7 @@ export default function SharePage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<string | null>(null);
+  const [code, setCode] = useState("");
   const turnstile = useTurnstile("share_claim");
 
   const tokenRead = useRef(false);
@@ -292,7 +352,7 @@ export default function SharePage() {
     // would see the hash already cleared below and report the link as incomplete
     if (tokenRead.current) return;
     tokenRead.current = true;
-    setToken(readShareTokenFromLocation());
+    setToken(rememberToken(readShareTokenFromLocation()));
     // Drop the token from the address bar so it isn't left in browser history
     history.replaceState(null, "", "/share/");
   }, []);
@@ -309,6 +369,8 @@ export default function SharePage() {
         setItems(null);
         setProgress(null);
         setError(SESSION_EXPIRED);
+      } else if (!claim && isMalformedLink(err)) {
+        setError(INCOMPLETE);
       } else {
         setError((err as Error).message);
       }
@@ -320,23 +382,31 @@ export default function SharePage() {
   const requestCode = () =>
     run(async () => {
       setClaim(await turnstile.withToken((options) => post<Claim>("/shares/claim", { token }, options)));
+      // A new code replaces the old one: clear what was typed so it isn't submitted by mistake
+      setCode("");
     });
+
+  async function loadItems(dt: string) {
+    const res = await post<ItemsResponse>("/shares/items", { token, download_token: dt });
+    // The share's mode can change after the claim (originals released): trust the fresh value
+    if (typeof res.proof === "boolean") {
+      const proof = res.proof;
+      setClaim((c) => (c ? { ...c, proof } : c));
+    }
+    setItems(res.items);
+  }
 
   function verify(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    const code = new FormData(e.currentTarget).get("code");
     run(async () => {
       const r = await post<{ download_token: string }>("/shares/claim/verify", { token, code });
       setDownloadToken(r.download_token);
-      const res = await post<ItemsResponse>("/shares/items", { token, download_token: r.download_token });
-      // The share's mode can change after the claim (originals released): trust the fresh value
-      if (typeof res.proof === "boolean") {
-        const proof = res.proof;
-        setClaim((c) => (c ? { ...c, proof } : c));
-      }
-      setItems(res.items);
+      setCode("");
+      await loadItems(r.download_token);
     });
   }
+
+  const retryItems = () => run(() => (downloadToken ? loadItems(downloadToken) : Promise.resolve()));
 
   async function fetchItem(item: Item) {
     const res = await apiRaw("/shares/download", {
@@ -397,8 +467,11 @@ export default function SharePage() {
           busy={busy}
           progress={progress}
           turnstile={turnstile}
+          code={code}
+          onCodeChange={setCode}
           onRequestCode={requestCode}
           onVerify={verify}
+          onLoadItems={retryItems}
           onDownloadOne={downloadOne}
           onDownloadAll={downloadAll}
         />
@@ -414,7 +487,27 @@ export default function SharePage() {
   );
 }
 
-function loadPreviewBlobUrl(session: Session, packageId: string) {
+// A gallery can hold up to 1000 files, and every preview is rendered on the server:
+// load them only as they scroll into view, a few at a time.
+const MAX_PREVIEW_REQUESTS = 4;
+let previewsInFlight = 0;
+const previewQueue: (() => void)[] = [];
+
+function throttled<T>(task: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const start = () => {
+      previewsInFlight++;
+      task().then(resolve, reject).finally(() => {
+        previewsInFlight--;
+        previewQueue.shift()?.();
+      });
+    };
+    if (previewsInFlight < MAX_PREVIEW_REQUESTS) start();
+    else previewQueue.push(start);
+  });
+}
+
+function fetchPreview(session: Session, packageId: string) {
   return apiRaw("/shares/preview", {
     method: "POST",
     body: JSON.stringify({ ...session, package_id: packageId }),
@@ -423,12 +516,30 @@ function loadPreviewBlobUrl(session: Session, packageId: string) {
     .then((b) => URL.createObjectURL(b));
 }
 
-function usePreviewSrc(session: Session, item: Item) {
+/** One retry: a single slow or dropped request shouldn't leave a blank tile for good. */
+const loadPreviewBlobUrl = (session: Session, packageId: string) =>
+  throttled(() => fetchPreview(session, packageId).catch(() => fetchPreview(session, packageId)));
+
+/** True once `ref` has come near the viewport (at once where IntersectionObserver is missing). */
+function useNearViewport(ref: React.RefObject<Element | null>) {
+  const [near, setNear] = useState(typeof IntersectionObserver === "undefined");
+  useEffect(() => {
+    if (near || !ref.current) return;
+    const io = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) setNear(true);
+    }, { rootMargin: "200px" });
+    io.observe(ref.current);
+    return () => io.disconnect();
+  }, [near, ref]);
+  return near;
+}
+
+function usePreviewSrc(session: Session, item: Item, visible: boolean) {
   const [src, setSrc] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    if (!item.is_image) return;
+    if (!item.is_image || !visible) return;
     let url: string | null = null;
     let cancelled = false;
     loadPreviewBlobUrl(session, item.package_id)
@@ -447,18 +558,20 @@ function usePreviewSrc(session: Session, item: Item) {
       cancelled = true;
       if (url) URL.revokeObjectURL(url);
     };
-  }, [session.token, session.download_token, item.package_id, item.is_image]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [session.token, session.download_token, item.package_id, item.is_image, visible]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return { src, failed };
 }
 
 /** Watermarked thumbnail, fetched with the session (POST, so no token in any URL). */
 function Preview({ session, item }: { session: Session; item: Item }) {
-  const { src, failed } = usePreviewSrc(session, item);
+  const ref = useRef<HTMLDivElement>(null);
+  const visible = useNearViewport(ref);
+  const { src, failed } = usePreviewSrc(session, item, visible);
   const ext = item.file_name.split(".").pop()?.toUpperCase();
   const placeholder = failed || !item.is_image ? ext : "…";
   return (
-    <div className="gallery-thumb">
+    <div className="gallery-thumb" ref={ref}>
       {/* eslint-disable-next-line @next/next/no-img-element */}
       {src ? <img src={src} alt={item.file_name} /> : <span className="ext">{placeholder}</span>}
     </div>

@@ -37,6 +37,7 @@ Element.prototype.scrollIntoView = vi.fn();
 
 afterEach(() => {
   cleanup();
+  sessionStorage.clear();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
   nav.pathname = "/";

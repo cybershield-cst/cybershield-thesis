@@ -190,4 +190,75 @@ describe("SharePage", () => {
     await downloadFailing(403, "Limit reached");
     expect(await screen.findByText("Limit reached")).toBeInTheDocument();
   });
+
+  it("keeps the link across a reload of the tab", async () => {
+    mockFetch([{ method: "POST", path: "/shares/claim", body: claim }]);
+    const first = render(<SharePage />);
+    expect(window.location.hash).toBe("");
+    first.unmount();
+    // The phone reloads the tab: the address bar no longer has the token
+    const f = mockFetch([{ method: "POST", path: "/shares/claim", body: claim }]);
+    render(<SharePage />);
+    await userEvent.click(screen.getByRole("button", { name: "Email me a code" }));
+    expect(bodyOf(f, "/shares/claim")).toEqual({ token: "tok123" });
+  });
+
+  it("drops punctuation copied along with the link", async () => {
+    history.replaceState(null, "", "/share#tok123).");
+    const f = mockFetch([{ method: "POST", path: "/shares/claim", body: claim }]);
+    render(<SharePage />);
+    await userEvent.click(screen.getByRole("button", { name: "Email me a code" }));
+    expect(bodyOf(f, "/shares/claim")).toEqual({ token: "tok123" });
+  });
+
+  it("calls a malformed link incomplete instead of showing a validation error", async () => {
+    mockFetch([{ method: "POST", path: "/shares/claim", status: 422, body: { detail: [{ msg: "String should have at least 20 characters" }] } }]);
+    render(<SharePage />);
+    await userEvent.click(screen.getByRole("button", { name: "Email me a code" }));
+    expect(await screen.findByText(/This link is incomplete/)).toBeInTheDocument();
+  });
+
+  it("accepts a pasted code with spaces in it", async () => {
+    const f = mockFetch([
+      { method: "POST", path: "/shares/claim", body: claim },
+      { method: "POST", path: "/shares/claim/verify", status: 400, body: { detail: "Wrong code" } },
+    ]);
+    render(<SharePage />);
+    await userEvent.click(screen.getByRole("button", { name: "Email me a code" }));
+    const input = await screen.findByLabelText(/Code sent to/);
+    await userEvent.click(input);
+    await userEvent.paste("123 456");
+    expect(input).toHaveValue("123456");
+    await userEvent.click(screen.getByRole("button", { name: "Verify" }));
+    await screen.findByText("Wrong code");
+    expect(bodyOf(f, "/shares/claim/verify")).toEqual({ token: "tok123", code: "123456" });
+  });
+
+  it("clears the typed code when a new one is sent", async () => {
+    mockFetch([{ method: "POST", path: "/shares/claim", body: claim }]);
+    render(<SharePage />);
+    await userEvent.click(screen.getByRole("button", { name: "Email me a code" }));
+    await userEvent.type(await screen.findByLabelText(/Code sent to/), "111");
+    await userEvent.click(screen.getByRole("button", { name: "Send a new code" }));
+    await waitFor(() => expect(screen.getByLabelText(/Code sent to/)).toHaveValue(""));
+  });
+
+  it("offers to reload the file list when it fails after the code was accepted", async () => {
+    const f = mockFetch([
+      { method: "POST", path: "/shares/claim", body: claim },
+      { method: "POST", path: "/shares/claim/verify", body: { download_token: "dt" } },
+      { method: "POST", path: "/shares/items", status: 500, body: { detail: "boom" } },
+    ]);
+    render(<SharePage />);
+    await userEvent.click(screen.getByRole("button", { name: "Email me a code" }));
+    await userEvent.type(await screen.findByLabelText(/Code sent to/), "123456");
+    await userEvent.click(screen.getByRole("button", { name: "Verify" }));
+    await screen.findByText(/list of files didn't load/);
+
+    const ok = mockFetch([{ method: "POST", path: "/shares/items", body: { items: [item("a")] } }]);
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText(/a\.jpg · 2\.0 KB/)).toBeInTheDocument();
+    expect(bodyOf(ok, "/shares/items")).toEqual({ token: "tok123", download_token: "dt" });
+    expect(f.mock.calls.filter(([u]) => u.endsWith("/shares/claim/verify"))).toHaveLength(1);
+  });
 });

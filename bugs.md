@@ -429,7 +429,7 @@ restarted from `main` for the next one.
 |----|-------|-------|--------|
 | A | Recipient share page: keep the link across reloads, friendlier code entry | #1, #10, #12, #13, #15 (link part), #11, #21 (show the wait) | Done |
 | B | Share downloads: free retries within a verified session, fair release, keep older code | #2, #3, #7, #9 | Done |
-| C | Sign-in, sign-up and reset flow fixes | #4, #18, #19, #24, #25, #26, #30 | To do |
+| C | Sign-in, sign-up and reset flow fixes | #4, #18, #19, #24, #25, #26, #30 | Done |
 | D | Clear error messages, and the Turnstile failure path | #5, #14, #15 (upload part) | To do |
 | E | Uploads: don't fail running uploads, quieter polling, session kept alive | #6, #17 | To do |
 | F | Sender share panel: expiry, default mode, copy link | #8, #22, #23 | To do |

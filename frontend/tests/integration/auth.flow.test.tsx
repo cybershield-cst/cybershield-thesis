@@ -7,6 +7,7 @@ import LoginPage from "@/app/login/page";
 import RegisterPage from "@/app/register/page";
 import ResetPasswordPage from "@/app/reset-password/page";
 import SiteNav from "@/components/SiteNav";
+import { totpAt } from "@/lib/totp";
 import { nav } from "../setup";
 import { db, seedUser, TOTP, useFakeApi } from "./fakeApi";
 
@@ -41,7 +42,9 @@ describe("Account lifecycle", () => {
     expect(await screen.findByText("JBSWY3DPEHPK3PXP")).toBeInTheDocument();
     expect(screen.getByText("KEY-ONE-TWO")).toBeInTheDocument();
     await u.click(screen.getByRole("checkbox"));
-    expect(screen.getByRole("link", { name: /Continue to sign in/ })).toHaveAttribute("href", "/login");
+    await u.type(screen.getByLabelText(/6-digit code/), await totpAt("JBSWY3DPEHPK3PXP", Math.floor(Date.now() / 30_000)));
+    await u.click(screen.getByRole("button", { name: "Check code" }));
+    expect(await screen.findByRole("link", { name: /Continue to sign in/ })).toHaveAttribute("href", "/login");
     reg.unmount();
 
     // 2. Sign in with password + authenticator code

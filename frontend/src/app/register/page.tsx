@@ -2,11 +2,12 @@
 
 import Link from "next/link";
 import QRCode from "qrcode";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AuthShell } from "@/components/Brand";
 import RecoveryCodes from "@/components/RecoveryCodes";
 import Turnstile, { useTurnstile } from "@/components/Turnstile";
 import { post } from "@/lib/api";
+import { verifyTotp } from "@/lib/totp";
 
 function TwoFactorSetupView({
   qr,
@@ -16,6 +17,8 @@ function TwoFactorSetupView({
   email,
   saved,
   onSavedChange,
+  confirmed,
+  onConfirmed,
 }: {
   qr: string;
   secret: string | null;
@@ -24,6 +27,8 @@ function TwoFactorSetupView({
   email: string;
   saved: boolean;
   onSavedChange: (v: boolean) => void;
+  confirmed: boolean;
+  onConfirmed: () => void;
 }) {
   return (
     <AuthShell
@@ -78,13 +83,82 @@ function TwoFactorSetupView({
         </label>
       </div>
 
-      {saved ? (
+      <ConfirmAppStep secret={secret} confirmed={confirmed} onConfirmed={onConfirmed} />
+
+      {saved && confirmed ? (
         <Link href="/login" className="btn block">Continue to sign in →</Link>
       ) : (
-        <span className="small muted">Save your recovery key and codes to continue.</span>
+        <span className="small muted">
+          {confirmed ? "Save your recovery key and codes to continue." : "Check a code from your app, and save your recovery key and codes, to continue."}
+        </span>
       )}
     </AuthShell>
   );
+}
+
+/** Step 3: a code from the app, checked in the browser against the secret, so a mistyped
+ *  manual key or a skipped scan is caught while the secret is still on screen. */
+function ConfirmAppStep({
+  secret,
+  confirmed,
+  onConfirmed,
+}: {
+  secret: string | null;
+  confirmed: boolean;
+  onConfirmed: () => void;
+}) {
+  const [code, setCode] = useState("");
+  const [wrong, setWrong] = useState(false);
+
+  async function check(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const ok = Boolean(secret) && (await verifyTotp(secret!, code));
+    setWrong(!ok);
+    if (ok) onConfirmed();
+  }
+
+  return (
+    <div className="stack">
+      <h2 className="h3">3. Check your authenticator app</h2>
+      {confirmed ? (
+        <p className="small">Your authenticator app is set up correctly.</p>
+      ) : (
+        <form className="stack" onSubmit={check}>
+          <label className="field">
+            <span>6-digit code from your authenticator app</span>
+            <input
+              className="input code"
+              required
+              inputMode="numeric"
+              pattern="\d{6}"
+              autoComplete="one-time-code"
+              value={code}
+              onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+            />
+          </label>
+          {wrong && (
+            <p className="error">
+              That code doesn&apos;t match. Scan the QR code again (or re-enter the key), wait for a new code, and try again.
+            </p>
+          )}
+          <button className="btn secondary">Check code</button>
+        </form>
+      )}
+    </div>
+  );
+}
+
+/** Warn before leaving the one screen that shows the secret and recovery codes. */
+function useLeaveWarning(active: boolean) {
+  useEffect(() => {
+    if (!active) return;
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [active]);
 }
 
 export default function RegisterPage() {
@@ -96,7 +170,11 @@ export default function RegisterPage() {
   const [recoveryKey, setRecoveryKey] = useState("");
   const [email, setEmail] = useState("");
   const [saved, setSaved] = useState(false);
+  const [confirmed, setConfirmed] = useState(false);
   const turnstile = useTurnstile("register");
+  // Leaving now would lock the new account out: nothing on it can be shown again
+  const setupDone = saved && confirmed;
+  useLeaveWarning(Boolean(qr) && !setupDone);
 
   async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -137,6 +215,8 @@ export default function RegisterPage() {
         email={email}
         saved={saved}
         onSavedChange={setSaved}
+        confirmed={confirmed}
+        onConfirmed={() => setConfirmed(true)}
       />
     );
   }

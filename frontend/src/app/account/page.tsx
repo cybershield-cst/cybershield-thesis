@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { PageHead } from "@/components/Brand";
 import { announceDisplayName, api, apiRaw, ApiError, fileNameFrom, post, saveBlob } from "@/lib/api";
+import { loginPath } from "@/lib/next";
 import { AccountSkeleton } from "@/components/skeleton/Skeleton";
 import VerifyEmailBanner from "@/components/VerifyEmailBanner";
 
@@ -23,7 +24,7 @@ export default function AccountPage() {
 
   const guard = useCallback(
     (err: unknown) => {
-      if (isSessionExpired(err)) router.push("/login");
+      if (isSessionExpired(err)) router.push(loginPath());
       else setError((err as Error).message);
     },
     [router],

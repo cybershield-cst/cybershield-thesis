@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { PageHead } from "@/components/Brand";
 import { api, ApiError } from "@/lib/api";
+import { loginPath } from "@/lib/next";
 import { AccountSkeleton } from "@/components/skeleton/Skeleton";
 
 type Use = "allowed" | "notAllowed";
@@ -38,7 +39,7 @@ export default function SettingsPage() {
 
   useEffect(() => {
     api<Profile>("/auth/profile").then(setProfile).catch((err) => {
-      if (err instanceof ApiError && err.status === 401) router.push("/login");
+      if (err instanceof ApiError && err.status === 401) router.push(loginPath());
       else setError((err as Error).message);
     });
   }, [router]);

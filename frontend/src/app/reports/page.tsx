@@ -7,6 +7,7 @@ import { PageHead } from "@/components/Brand";
 import { normalize, TraceResult, type Trace } from "@/components/TracePanel";
 import { DEFAULT_PRIVACY, type ReportPrivacy } from "@/components/TraceReport";
 import { api, ApiError } from "@/lib/api";
+import { loginPath } from "@/lib/next";
 import { ReportsCardSkeleton } from "@/components/skeleton/Skeleton";
 
 type Saved = {
@@ -45,7 +46,7 @@ function useSessionGuard(setError: (m: string | null) => void) {
   // Any 401 means the session ended: sign in again
   return useCallback(
     (err: unknown) => {
-      if (err instanceof ApiError && err.status === 401) router.push("/login");
+      if (err instanceof ApiError && err.status === 401) router.push(loginPath());
       else setError((err as Error).message);
     },
     [router, setError],

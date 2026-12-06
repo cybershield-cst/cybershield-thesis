@@ -86,6 +86,8 @@ class DownloadItemContext:
     item: dict
     dek: bytes
     cache_key: str
+    session_jti: str = ""
+    counted: bool = True  # took one of the file's downloads (refunded if delivery fails)
 
 
 def _gone() -> HTTPException:
@@ -411,6 +413,10 @@ def _handle_share_revocation(db: Session, share_id: UUID) -> None:
 
 def _handle_share_release(db: Session, share_id: UUID, private_key: bytes) -> None:
     invalidate_share_cache(share_id)
+    # Downloads used on proofs don't count against the originals: without this, a client
+    # who downloaded every proof would find no downloads left once originals are released
+    db.execute(text("UPDATE share_items SET download_count = 0 WHERE share_id = :sid"), {"sid": share_id})
+    db.commit()
     packages = db.execute(
         text("SELECT p.package_id, p.sealed_dek FROM share_items i JOIN transfer_packages p "
              "ON p.package_id = i.package_id WHERE i.share_id = :sid AND i.wrapped_dek IS NOT NULL"),
@@ -487,8 +493,11 @@ def _otp_hash(share_id, code: str) -> str:
     return hashlib.sha256(f"{share_id}:{code}".encode()).hexdigest()
 
 
-def _active_share(db: Session, token: str) -> dict:
-    """Middleware checks from plan.md 3.2: token exists, ACTIVE, not expired, a file left to download."""
+def _active_share(db: Session, token: str, respect_quota: bool = True) -> dict:
+    """Middleware checks from plan.md 3.2: token exists, ACTIVE, not expired, a file left to
+    download. With respect_quota False (a verified session), a file that is used up still
+    counts as there: the session may repeat a download (download()), and the recipient
+    should see "Limit reached" rather than "This link is invalid"."""
     share = db.execute(
         text(
             "SELECT s.share_id, s.recipient_email, s.status, s.expires_at, s.max_downloads, s.mode, s.proof_px, "
@@ -507,20 +516,26 @@ def _active_share(db: Session, token: str) -> dict:
         text("SELECT count(*) FROM share_items i JOIN transfer_packages p ON p.package_id = i.package_id "
              "JOIN users u ON u.user_id = p.sender_id "
              "WHERE i.share_id = :sid AND i.wrapped_dek IS NOT NULL AND p.status = 'READY' "
-             "  AND i.download_count < :max AND u.deactivated_at IS NULL"),  # paused while the sender is deactivated
-        {"sid": share["share_id"], "max": share["max_downloads"]},
+             "  AND (NOT :quota OR i.download_count < :max) "
+             "  AND u.deactivated_at IS NULL"),  # paused while the sender is deactivated
+        {"sid": share["share_id"], "max": share["max_downloads"], "quota": respect_quota},
     ).scalar()
     if not available:
         raise _gone()
     return dict(share)
 
 
-def _verified_share(db: Session, body: SessionBody) -> dict:
-    share = _active_share(db, body.token)
+def _verified_session(db: Session, body: SessionBody) -> tuple[dict, dict]:
+    """The share and the download token's claims, for a recipient who entered their code."""
+    share = _active_share(db, body.token, respect_quota=False)
     claims = decode(body.download_token, "download")
     if claims["sub"] != str(share["share_id"]):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Download token is for another share")
-    return share
+    return share, claims
+
+
+def _verified_share(db: Session, body: SessionBody) -> dict:
+    return _verified_session(db, body)[0]
 
 
 def _item(db: Session, share: dict, package_id: UUID | None) -> dict:
@@ -672,6 +687,7 @@ def claim(body: ClaimBody, request: Request, db: Session = Depends(get_db)):
 
     code = f"{secrets.randbelow(10**6):06d}"
     with keystore.share_guard(sid):
+        _keep_replaced_code(sid, share)
         db.execute(
             text("UPDATE transfer_shares SET otp_hash = :h, otp_expires_at = :exp, otp_attempts = 0 WHERE share_id = :sid"),
             {"h": _otp_hash(share["share_id"], code), "exp": datetime.now(UTC) + OTP_TTL, "sid": share["share_id"]},
@@ -688,6 +704,23 @@ def claim(body: ClaimBody, request: Request, db: Session = Depends(get_db)):
         "code_sent_to": _mask(share["recipient_email"]),
         "downloads_per_file": share["max_downloads"],
     }
+
+
+def _keep_replaced_code(sid: str, share: dict) -> None:
+    """The code this claim replaces keeps working until it would have expired anyway:
+    emails arrive late or out of order, and people type the first code they see."""
+    remaining = 0
+    if not _is_otp_expired(share):  # unused, unexpired and attempts left
+        remaining = int((share["otp_expires_at"] - datetime.now(UTC)).total_seconds())
+    keystore.keep_previous_otp(sid, share["otp_hash"], remaining)
+
+
+def _code_matches(sid: str, share: dict, code: str) -> bool:
+    """The current code, or (spent once) the one a resend replaced."""
+    want = _otp_hash(share["share_id"], code)
+    if secrets.compare_digest(share["otp_hash"], want):
+        return True
+    return keystore.take_previous_otp(sid, want)
 
 
 def _is_otp_expired(share: dict) -> bool:
@@ -743,7 +776,7 @@ def verify_claim(body: VerifyBody, db: Session = Depends(get_db)):
         if _is_otp_expired(share):
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Code expired, request a new one")
 
-        if not secrets.compare_digest(share["otp_hash"], _otp_hash(share["share_id"], body.code)):
+        if not _code_matches(sid, share, body.code):
             _handle_invalid_otp(db, sid, share["share_id"])
 
         # Successful verification: clear OTP code in DB and clear cumulative failures in Redis
@@ -804,6 +837,21 @@ def preview_item(body: ItemBody, db: Session = Depends(get_db)):
     return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=300"})
 
 
+def _check_still_deliverable(db: Session, share: dict, package_id) -> None:
+    """For a free repeat: the file must still be deliverable (not revoked, share not
+    expired), exactly as _reserve_download_quota checks, minus the quota."""
+    ok = db.execute(
+        text(
+            "SELECT 1 FROM share_items i JOIN transfer_shares s ON s.share_id = i.share_id "
+            "WHERE i.share_id = :sid AND i.package_id = :pid AND i.wrapped_dek IS NOT NULL "
+            "  AND s.status = 'ACTIVE' AND s.expires_at > now()"
+        ),
+        {"sid": share["share_id"], "pid": package_id},
+    ).first()
+    if not ok:
+        raise _gone()
+
+
 def _refund(db: Session, share_id, package_id) -> None:
     """Give a download back when delivery failed after the quota was taken."""
     db.execute(
@@ -814,8 +862,11 @@ def _refund(db: Session, share_id, package_id) -> None:
     db.commit()
 
 
-def _worker_failed(db: Session, share: dict, item: dict, reason) -> HTTPException:
-    _refund(db, share["share_id"], item["package_id"])
+def _worker_failed(db: Session, ctx: "DownloadItemContext", reason) -> HTTPException:
+    share, item = ctx.share, ctx.item
+    if ctx.counted:
+        _refund(db, share["share_id"], item["package_id"])
+        keystore.forget_session_download(ctx.session_jti, str(item["package_id"]))
     log.error("Delivery job failed for share %s item %s: %s", share["share_id"], item["package_id"], reason)
     return HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Your copy could not be prepared, try again")
 
@@ -844,10 +895,10 @@ def _ensure_delivery_cached(db: Session, ctx: DownloadItemContext) -> None:
             return
         res = run_delivery(ctx.share["share_id"], ctx.item["package_id"], ctx.dek)
     except Exception as e:
-        raise _worker_failed(db, ctx.share, ctx.item, e) from e
+        raise _worker_failed(db, ctx, e) from e
     if not isinstance(res, dict) or res.get("status") not in ("READY", "CACHED"):
         err = res.get("error") if isinstance(res, dict) else "no response"
-        raise _worker_failed(db, ctx.share, ctx.item, err)
+        raise _worker_failed(db, ctx, err)
 
 
 def _build_delivery_response(db: Session, ctx: DownloadItemContext) -> Response:
@@ -855,7 +906,7 @@ def _build_delivery_response(db: Session, ctx: DownloadItemContext) -> Response:
         blob, meta = read_vault_object_with_meta(ctx.cache_key)
         data = decrypt(ctx.dek, blob, aad=share_item_aad(ctx.share["share_id"], ctx.item["package_id"]))
     except Exception as e:
-        raise _worker_failed(db, ctx.share, ctx.item, e) from e
+        raise _worker_failed(db, ctx, e) from e
 
     media_type = mimetypes.guess_type(ctx.item["file_name"])[0] or "application/octet-stream"
     proof = ctx.share["mode"] == "proof"
@@ -866,19 +917,34 @@ def _build_delivery_response(db: Session, ctx: DownloadItemContext) -> Response:
         "X-CST-Watermarked": "1" if meta.get("watermarked") == "1" else "0",
         "X-CST-Proof": "1" if proof else "0",
         "X-CST-Provenance": "c2pa" if meta.get("provenance") == "1" else "none",
+        # Whether this download used one of the file's downloads (a free repeat doesn't)
+        "X-CST-Download-Counted": "1" if ctx.counted else "0",
     })
 
 
 @router.post("/download")
 def download(body: ItemBody, db: Session = Depends(get_db)):
-    share = _verified_share(db, body)
+    share, claims = _verified_session(db, body)
     item = _item(db, share, body.package_id)
     dek = _unwrap(body.token, share["share_id"], item)
     cache_key = cache_key_for(share["share_id"], item["package_id"], share["mode"])
-    ctx = DownloadItemContext(share=share, item=item, dek=dek, cache_key=cache_key)
+    # Within one verified session a file counts once, and a few repeats are free: they
+    # deliver the same cached copy (keystore.count_session_download)
+    counted = keystore.count_session_download(claims["jti"], str(item["package_id"]),
+                                              int(DOWNLOAD_TOKEN_TTL.total_seconds()))
+    ctx = DownloadItemContext(share=share, item=item, dek=dek, cache_key=cache_key,
+                              session_jti=claims["jti"], counted=counted)
 
-    # Take one download off this file's quota atomically, so parallel requests can't overspend it.
-    # Refunded below if the copy can't be delivered.
-    _reserve_download_quota(db, share, item["package_id"])
+    if counted:
+        # Take one download off this file's quota atomically, so parallel requests can't
+        # overspend it. Refunded below if the copy can't be delivered.
+        try:
+            _reserve_download_quota(db, share, item["package_id"])
+        except HTTPException:
+            keystore.forget_session_download(claims["jti"], str(item["package_id"]))
+            raise
+        keystore.start_download_grace(str(share["share_id"]), int(DOWNLOAD_TOKEN_TTL.total_seconds()))
+    else:
+        _check_still_deliverable(db, share, item["package_id"])
     _ensure_delivery_cached(db, ctx)
     return _build_delivery_response(db, ctx)

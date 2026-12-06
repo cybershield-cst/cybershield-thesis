@@ -11,7 +11,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
-from app.security import metadata, provenance, watermark
+from app.security import keystore, metadata, provenance, watermark
 
 KEY = settings.server_secret_a.get_secret_value().encode()
 
@@ -70,9 +70,61 @@ def test_download_limit_is_enforced(engine, minio, outbox):
     ana = Photographer(engine, minio).signed_up()
     pid = ana.upload("bride.jpg", jpeg())
     client = Client(ana.share(package_id=pid, max_downloads=1)["link"], outbox).open()
-    assert client.download().status_code == 200
-    assert client.download().status_code == 410
+    first = client.download()
+    assert first.status_code == 200 and first.headers["X-CST-Download-Counted"] == "1"
+    # A few repeats in the same verified session are free (a download that broke on the
+    # way); they deliver the very same copy
+    for _ in range(keystore.SHARE_FREE_REPEATS):
+        again = client.download()
+        assert again.status_code == 200 and again.headers["X-CST-Download-Counted"] == "0"
+        assert again.content == first.content
+    assert client.items().json()["items"][0]["downloads_left"] == 0  # used up, but the list still loads
+    assert client.download().status_code == 410  # past the free repeats it counts again
     assert client.claim().status_code == 410  # nothing left: the whole link is used up
+
+
+def test_a_new_session_counts_again(engine, minio, outbox):
+    ana = Photographer(engine, minio).signed_up()
+    client = Client(ana.share(package_id=ana.upload("a.jpg", jpeg()), max_downloads=2)["link"], outbox).open()
+    assert client.download().status_code == 200
+    client.open()  # a new code, a new download session
+    assert client.download().headers["X-CST-Download-Counted"] == "1"
+    assert client.items().json()["items"][0]["downloads_left"] == 0
+
+
+def test_a_failed_first_download_counts_once_on_retry(engine, minio, outbox):
+    ana = Photographer(engine, minio).signed_up()
+    client = Client(ana.share(package_id=ana.upload("a.jpg", jpeg()), max_downloads=1)["link"], outbox).open()
+    minio.broker.fail_next = "out of memory"
+    assert client.download().status_code == 503  # refunded, and the session forgets it
+    r = client.download()
+    assert r.status_code == 200 and r.headers["X-CST-Download-Counted"] == "1"
+
+
+def test_a_free_repeat_stops_once_the_share_is_revoked(engine, minio, outbox):
+    ana = Photographer(engine, minio).signed_up()
+    share = ana.share(package_id=ana.upload("a.jpg", jpeg()))
+    client = Client(share["link"], outbox).open()
+    assert client.download().status_code == 200
+    ana.http.patch(f"/shares/{share['share_id']}", json={"status": "REVOKED"})
+    assert client.download().status_code == 410
+
+
+def test_the_code_a_resend_replaced_still_works_once(engine, minio, outbox):
+    ana = Photographer(engine, minio).signed_up()
+    client = Client(ana.share(package_id=ana.upload("a.jpg", jpeg()))["link"], outbox)
+    client.claim()
+    older = outbox.last_code(client.email)
+    for key in keystore._redis.scan_iter("share_cooldown:*"):  # skip the resend cooldown
+        keystore._redis.delete(key)
+    client.claim()
+    newer = outbox.last_code(client.email)
+    if newer == older:
+        return  # one chance in a million: nothing to tell apart
+    assert client.verify(code=older).status_code == 200
+    # Both are spent now
+    assert client.verify(code=older).status_code == 401
+    assert client.verify(code=newer).status_code == 401
 
 
 def test_email_code_rules(engine, minio, outbox, db):
@@ -360,3 +412,15 @@ def test_proof_px_check_constraint_accepts_expanded_range_and_rejects_out_of_bou
         db.rollback()
         assert "transfer_shares_proof_px_check" in str(exc_info.value)
 
+
+
+def test_releasing_originals_gives_back_the_downloads_used_on_proofs(engine, minio, outbox):
+    ana = Photographer(engine, minio).signed_up()
+    share = ana.share(package_id=ana.upload("a.jpg", jpeg()), mode="proof", max_downloads=1)
+    client = Client(share["link"], outbox).open()
+    assert client.download().status_code == 200
+    assert client.items().json()["items"][0]["downloads_left"] == 0
+    ana.http.patch(f"/shares/{share['share_id']}", json={"mode": "original"})
+    client.open()
+    assert client.items().json()["items"][0]["downloads_left"] == 1
+    assert client.download().status_code == 200

@@ -113,7 +113,9 @@ describe("Upload and share", () => {
     await openAsClient(link);
     expect(await screen.findByText(/uniquely watermarked to you/)).toBeInTheDocument();
     await userEvent.click(await screen.findByRole("button", { name: "Download" }));
-    expect(await screen.findByRole("button", { name: "Limit reached" })).toBeDisabled();
+    expect(await screen.findByText(/0 downloads left/)).toBeInTheDocument();
+    // A broken download can be retried in the same session (the server doesn't count it again)
+    expect(screen.getByRole("button", { name: "Download again" })).toBeEnabled();
     expect(db.deliveries).toHaveLength(1);
   });
 

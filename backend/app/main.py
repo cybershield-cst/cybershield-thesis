@@ -59,7 +59,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
     # The download page reads the file name and watermark flag from these
-    expose_headers=["Content-Disposition", "X-CST-Watermarked", "X-CST-Proof", "X-CST-Provenance", "Retry-After"],
+    expose_headers=["Content-Disposition", "X-CST-Watermarked", "X-CST-Proof", "X-CST-Provenance", "Retry-After",
+                    "X-CST-Download-Counted"],
 )
 
 def _propagate_renewed_session_cookie(request: Request, response: Response) -> None:

@@ -8,6 +8,8 @@ import { ApiError, apiRaw, fileNameFrom, formatBytes, post, saveBlob } from "@/l
 type Claim = { title: string; gallery: boolean; items: number; proof: boolean; code_sent_to: string; downloads_per_file: number };
 type Item = {
   package_id: string;
+  /** Downloaded in this session: a repeat is free for a while (bugs.md #2), so allow it */
+  downloaded?: boolean;
   file_name: string;
   file_size_bytes: number;
   downloads_left: number;
@@ -143,6 +145,13 @@ function LoadItemsRetry({ busy, onRetry }: { busy: boolean; onRetry: () => void 
   );
 }
 
+const canDownload = (item: Item) => item.downloads_left > 0 || Boolean(item.downloaded);
+
+function downloadLabel(item: Item): string {
+  if (item.downloaded) return "Download again";
+  return item.downloads_left > 0 ? "Download" : "Limit reached";
+}
+
 function GalleryItemCard({
   session,
   item,
@@ -164,9 +173,9 @@ function GalleryItemCard({
         <button
           className="btn secondary small"
           onClick={() => onDownload(item)}
-          disabled={busy || item.downloads_left <= 0}
+          disabled={busy || !canDownload(item)}
         >
-          {item.downloads_left <= 0 ? "Limit reached" : "Download"}
+          {downloadLabel(item)}
         </button>
       </div>
     </li>
@@ -182,15 +191,14 @@ function SingleFileItemRow({
   busy: boolean;
   onDownload: (item: Item) => void;
 }) {
-  const exhausted = item.downloads_left <= 0;
-  const label = busy ? "Decrypting…" : exhausted ? "Limit reached" : "Download";
+  const label = busy ? "Decrypting…" : downloadLabel(item);
   const countWord = item.downloads_left === 1 ? "download" : "downloads";
   return (
     <li className="stack-sm" style={{ padding: "12px 0", borderBottom: "1px solid var(--color-border)" }}>
       <span className="small muted">
         {item.file_name} · {formatBytes(item.file_size_bytes)} · {item.downloads_left} {countWord} left
       </span>
-      <button className="btn block" onClick={() => onDownload(item)} disabled={busy || exhausted}>
+      <button className="btn block" onClick={() => onDownload(item)} disabled={busy || !canDownload(item)}>
         {label}
       </button>
     </li>
@@ -237,7 +245,7 @@ function DownloadsStep({
           <button
             className="btn small"
             onClick={onDownloadAll}
-            disabled={busy || items.every((i) => i.downloads_left <= 0)}
+            disabled={busy || !items.some(canDownload)}
           >
             {progress ?? "Download all"}
           </button>
@@ -245,7 +253,9 @@ function DownloadsStep({
       </div>
       <p className="small muted">
         {deliveryNote(claim.proof, items)}{" "}
-        Each file can be downloaded {claim.downloads_per_file} {perFileWord}.
+        Each file can be downloaded {claim.downloads_per_file} {perFileWord}. If a download breaks, you can
+        try it again a few times within 15 minutes without using another one.
+        {items.length > 1 && " Your browser may ask to allow several downloads at once."}
       </p>
       <ul className={inGallery ? "gallery-grid" : "file-list"}>
         {items.map((item) =>
@@ -414,14 +424,23 @@ export default function SharePage() {
       body: JSON.stringify({ token, download_token: downloadToken, package_id: item.package_id }),
     });
     saveBlob(await res.blob(), fileNameFrom(res, item.file_name));
-    setItems((list) => list?.map((i) => (i.package_id === item.package_id ? { ...i, downloads_left: i.downloads_left - 1 } : i)) ?? null);
+    // A free repeat (X-CST-Download-Counted: 0) leaves the count as it was
+    const counted = res.headers.get("X-CST-Download-Counted") !== "0";
+    setItems(
+      (list) =>
+        list?.map((i) =>
+          i.package_id === item.package_id
+            ? { ...i, downloaded: true, downloads_left: counted ? Math.max(i.downloads_left - 1, 0) : i.downloads_left }
+            : i,
+        ) ?? null,
+    );
   }
 
   const downloadOne = (item: Item) => run(() => fetchItem(item));
 
   const downloadAll = () =>
     run(async () => {
-      const todo = (items ?? []).filter((i) => i.downloads_left > 0);
+      const todo = (items ?? []).filter((i) => i.downloads_left > 0 && !i.downloaded);
       const failed: string[] = [];
       try {
         for (const [n, item] of todo.entries()) {

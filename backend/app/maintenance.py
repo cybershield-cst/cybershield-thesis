@@ -25,11 +25,6 @@ STALE_PROCESSING = timedelta(hours=1)
 STALE_FORENSICS_STAGING = timedelta(minutes=10)
 
 
-# A file or share counts as used up only outside these: proof shares wait for a possible
-# release of the originals, and shares in download grace for a repeat of a broken download
-USED_UP_EXEMPT = "s.mode <> 'proof' AND NOT (s.share_id = ANY(CAST(:grace AS uuid[])))"
-
-
 def run_cleanup() -> dict:
     grace = keystore.shares_in_download_grace()
     with SessionLocal() as db:
@@ -37,7 +32,10 @@ def run_cleanup() -> dict:
         shares = db.execute(
             text(
                 "UPDATE transfer_shares s SET status = 'EXPIRED', otp_hash = NULL, otp_expires_at = NULL "
-                "WHERE s.status = 'ACTIVE' AND (s.expires_at <= now() OR (" + USED_UP_EXEMPT + " AND NOT EXISTS ("
+                "WHERE s.status = 'ACTIVE' AND (s.expires_at <= now() OR ("
+                # Used up counts only outside these: proof shares wait for a possible release of
+                # the originals, and shares in download grace for a repeat of a broken download
+                "  s.mode <> 'proof' AND NOT (s.share_id = ANY(CAST(:grace AS uuid[]))) AND NOT EXISTS ("
                 "  SELECT 1 FROM share_items i WHERE i.share_id = s.share_id "
                 "  AND i.wrapped_dek IS NOT NULL AND i.download_count < s.max_downloads)))"
             ),
@@ -49,7 +47,8 @@ def run_cleanup() -> dict:
             text(
                 "UPDATE share_items i SET wrapped_dek = NULL FROM transfer_shares s "
                 "WHERE s.share_id = i.share_id AND i.wrapped_dek IS NOT NULL "
-                "  AND (s.status <> 'ACTIVE' OR (" + USED_UP_EXEMPT + " AND i.download_count >= s.max_downloads))"
+                "  AND (s.status <> 'ACTIVE' OR (s.mode <> 'proof' AND NOT (s.share_id = ANY(CAST(:grace AS uuid[]))) "
+                "    AND i.download_count >= s.max_downloads))"
             ),
             {"grace": grace},
         )

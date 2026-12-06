@@ -15,7 +15,6 @@ Recipient flow (no account needed):
 The link token travels in request bodies, never URL paths, so it stays out of
 server logs. It is also Secret B for this share's keys (security/kdf.py).
 """
-import hashlib
 import logging
 import mimetypes
 import re
@@ -38,6 +37,18 @@ from app.db import get_db
 from app.modules.auth.tokens import current_private_key, current_user, decode, issue
 from app.modules.folders.router import owned_folder
 from app.modules.sharing import email_templates
+from app.modules.sharing.otp import (  # noqa: F401  (_otp_hash: used by tests through this module)
+    OTP_MAX_ATTEMPTS,
+    OTP_TTL,
+    _check_share_lockout,
+    _code_matches,
+    _consume_verified_otp,
+    _enforce_claim_limits,
+    _handle_invalid_otp,
+    _is_otp_expired,
+    _keep_replaced_code,
+    _otp_hash,
+)
 from app.modules.transfers.router import no_preview, stored_thumbnail
 from app.queue import JobError, prepare_copies, run_delivery
 from app.security import delivery, keystore, watermark
@@ -63,8 +74,6 @@ from app.storage import (
 router = APIRouter()
 log = logging.getLogger("cst.sharing")
 
-OTP_TTL = timedelta(minutes=10)
-OTP_MAX_ATTEMPTS = 5
 DOWNLOAD_TOKEN_TTL = timedelta(minutes=15)
 MAX_SHARE_LIFETIME = timedelta(days=30)
 MAX_GALLERY_ITEMS = 1000
@@ -489,10 +498,6 @@ class ItemBody(SessionBody):
     package_id: UUID | None = None  # optional for single-file shares
 
 
-def _otp_hash(share_id, code: str) -> str:
-    return hashlib.sha256(f"{share_id}:{code}".encode()).hexdigest()
-
-
 def _active_share(db: Session, token: str, respect_quota: bool = True) -> dict:
     """Middleware checks from plan.md 3.2: token exists, ACTIVE, not expired, a file left to
     download. With respect_quota False (a verified session), a file that is used up still
@@ -640,40 +645,6 @@ def _email_link(to: str, link: str, sender_email: str, what: str, expires_at: da
     )
 
 
-def _share_locked_exception(remaining: int) -> HTTPException:
-    return HTTPException(
-        status.HTTP_429_TOO_MANY_REQUESTS,
-        "Too many failed verification attempts. Share is temporarily locked.",
-        headers={"Retry-After": str(remaining)},
-    )
-
-
-def _check_share_lockout(sid: str) -> None:
-    is_locked, remaining = keystore.is_share_locked(sid)
-    if is_locked:
-        raise _share_locked_exception(remaining)
-
-
-def _enforce_claim_limits(sid: str, share: dict) -> None:
-    # 1. Enforce share lockout from cumulative failed verification attempts
-    _check_share_lockout(sid)
-
-    # 2. Enforce resend cooldown and rate allowance
-    is_exhausted = (
-        share["otp_attempts"] >= OTP_MAX_ATTEMPTS
-        or (share["otp_expires_at"] is not None and share["otp_expires_at"] <= datetime.now(UTC))
-    )
-    is_limited, retry_after, reason = keystore.check_share_resend_cooldown(sid, is_exhausted=is_exhausted)
-    if is_limited:
-        msg = ("Maximum code requests exceeded for this share. Please try again later."
-               if reason == "cap" else "Please wait before requesting another code.")
-        raise HTTPException(
-            status.HTTP_429_TOO_MANY_REQUESTS,
-            msg,
-            headers={"Retry-After": str(retry_after)},
-        )
-
-
 @router.post("/claim")
 def claim(body: ClaimBody, request: Request, db: Session = Depends(get_db)):
     client_ip = request.client.host if request.client else None
@@ -704,62 +675,6 @@ def claim(body: ClaimBody, request: Request, db: Session = Depends(get_db)):
         "code_sent_to": _mask(share["recipient_email"]),
         "downloads_per_file": share["max_downloads"],
     }
-
-
-def _keep_replaced_code(sid: str, share: dict) -> None:
-    """The code this claim replaces keeps working until it would have expired anyway:
-    emails arrive late or out of order, and people type the first code they see."""
-    remaining = 0
-    if not _is_otp_expired(share):  # unused, unexpired and attempts left
-        remaining = int((share["otp_expires_at"] - datetime.now(UTC)).total_seconds())
-    keystore.keep_previous_otp(sid, share["otp_hash"], remaining)
-
-
-def _code_matches(sid: str, share: dict, code: str) -> bool:
-    """The current code, or (spent once) the one a resend replaced."""
-    want = _otp_hash(share["share_id"], code)
-    if secrets.compare_digest(share["otp_hash"], want):
-        return True
-    return keystore.take_previous_otp(sid, want)
-
-
-def _is_otp_expired(share: dict) -> bool:
-    if share["otp_hash"] is None:
-        return True
-    if share["otp_expires_at"] <= datetime.now(UTC):
-        return True
-    return share["otp_attempts"] >= OTP_MAX_ATTEMPTS
-
-
-def _handle_invalid_otp(db: Session, sid: str, share_id: UUID) -> None:
-    db.execute(
-        text(
-            "UPDATE transfer_shares SET otp_attempts = otp_attempts + 1 "
-            "WHERE share_id = :sid AND otp_attempts < :max_attempts"
-        ),
-        {"sid": share_id, "max_attempts": OTP_MAX_ATTEMPTS},
-    )
-    db.commit()
-    _, locked_now = keystore.record_share_failure(sid)
-    if locked_now:
-        _, lock_rem = keystore.is_share_locked(sid)
-        raise _share_locked_exception(lock_rem)
-    raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid code")
-
-
-def _consume_verified_otp(db: Session, sid: str, share_id: UUID, expected_hash: str) -> None:
-    res = db.execute(
-        text(
-            "UPDATE transfer_shares SET otp_hash = NULL, otp_expires_at = NULL "
-            "WHERE share_id = :sid AND otp_hash = :expected_hash"
-        ),
-        {"sid": share_id, "expected_hash": expected_hash},
-    )
-    if res.rowcount != 1:
-        db.rollback()
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Code expired or already used")
-    db.commit()
-    keystore.clear_share_failures(sid)
 
 
 @router.post("/claim/verify")

@@ -41,13 +41,33 @@ describe("apiRaw", () => {
     });
   });
 
-  it.each([502, 503])("hides detail on %i and logs it", async (status) => {
-    const err = vi.spyOn(console, "error").mockImplementation(() => {});
-    mockFetch([{ path: "/x", status, body: { detail: "db down" } }]);
+  it.each([502, 503])("shows the API's own explanation on %i", async (status) => {
+    mockFetch([{ path: "/x", status, body: { detail: "Could not send the code, try again" } }]);
     const e = await apiRaw("/x").catch((x) => x);
     expect(e).toBeInstanceOf(ApiError);
-    expect(e.message).toMatch(/high load/);
-    expect(err).toHaveBeenCalledWith("[Dev Error]", "db down");
+    expect(e.message).toBe("Could not send the code, try again");
+  });
+
+  it.each([502, 503])("says the service is unavailable on a bare %i from the proxy", async (status) => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("<html>Bad Gateway</html>", { status })));
+    const e = await apiRaw("/x").catch((x) => x);
+    expect(e.message).toMatch(/unavailable right now/);
+  });
+
+  it.each([
+    [400, "Missing or invalid bot verification token (Turnstile)."],
+    [403, "Bot verification failed. Please reload the page and try again."],
+    [502, "Could not verify bot challenge. Please try again."],
+  ])("explains a refused bot check (%i)", async (status, detail) => {
+    mockFetch([{ path: "/x", status, body: { detail } }]);
+    const e = await apiRaw("/x").catch((x) => x);
+    expect(e.message).toMatch(/couldn't confirm you're not a bot/);
+  });
+
+  it("reports a missing bot-check configuration as it is", async () => {
+    mockFetch([{ path: "/x", status: 503, body: { detail: "Bot verification is not configured." } }]);
+    const e = await apiRaw("/x").catch((x) => x);
+    expect(e.message).toBe("Bot verification is not configured.");
   });
 });
 

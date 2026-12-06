@@ -1,3 +1,11 @@
+// The API's Turnstile refusals (security/turnstile.py), except "not configured", a
+// deployment problem that should be reported as it is
+const PROXY_ERRORS = new Set([502, 503]);
+const BOT_CHECK = /bot verification (token|failed)|could not verify bot challenge/i;
+const BOT_CHECK_MESSAGE =
+  "We couldn't confirm you're not a bot. Wait for the check above to finish, or press " +
+  "\"Try the check again\". A VPN, private DNS or ad blocker can make it fail.";
+
 export const API_URL = process.env.NEXT_PUBLIC_API_URL || "/api";
 
 export class ApiError extends Error {
@@ -6,23 +14,31 @@ export class ApiError extends Error {
   }
 }
 
-async function errorMessage(res: Response): Promise<string> {
-  let devDetail: string | null = null;
+/** The API's `detail`, a string or FastAPI's list of validation errors; null if none. */
+async function readDetail(res: Response): Promise<string | null> {
   try {
     const body = await res.json();
-    if (typeof body.detail === "string") devDetail = body.detail;
-    else if (Array.isArray(body.detail)) devDetail = body.detail.map((d: { msg: string }) => d.msg).join("; ");
+    if (typeof body.detail === "string") return body.detail;
+    if (Array.isArray(body.detail)) return body.detail.map((d: { msg: string }) => d.msg).join("; ");
   } catch {
     /* not JSON */
   }
+  return null;
+}
+
+async function errorMessage(res: Response): Promise<string> {
+  const devDetail = await readDetail(res);
 
   if (res.status === 504) {
     return "The request timed out. Please try again shortly.";
   }
 
-  if (res.status === 502 || res.status === 503) {
-    if (devDetail) console.error("[Dev Error]", devDetail);
-    return "The system is currently experiencing high load. Please try again shortly.";
+  if (devDetail && BOT_CHECK.test(devDetail)) return BOT_CHECK_MESSAGE;
+
+  // A 502 or 503 from the proxy has no JSON body: the API is down or restarting. One
+  // from the API itself explains what failed (email not sent, processing busy, …).
+  if (PROXY_ERRORS.has(res.status) && !devDetail) {
+    return "The service is unavailable right now. Please try again shortly.";
   }
 
   const message = devDetail ?? `${res.status} ${res.statusText}`;

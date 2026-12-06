@@ -44,6 +44,14 @@ from that commit.
 | 27 | P3 | Downloads | Whole files are held in memory on the server and in the browser |
 | 28 | P3 | Tests | `test_keystore_entries_expire` depends on a 200 ms timing margin |
 | 29 | P3 | Turnstile | Headers that are worth checking if the bot check fails for more testers |
+| 30 | P2 | Account | Changing the password to the current one uses up the authenticator code |
+| 31 | P2 | Account | Password and code checks on account pages have no attempt limit |
+| 32 | P3 | Admin | A `user_id` that isn't a UUID gives a 500, and a differently-cased UUID gets past the self-protection check |
+| 33 | P3 | Admin | A failed session revocation puts the raw exception text in the response |
+| 34 | P3 | Folders | Deleting a folder while a file is being uploaded into it gives a 500 |
+| 35 | P3 | Trace | Unsaved trace results live only in API memory, so a deploy loses them |
+| 36 | P3 | Trace | Abandoned trace uploads stay in storage |
+| 37 | P3 | Database | Migrations are kept in two folders that have already drifted apart |
 
 ---
 
@@ -352,11 +360,86 @@ testers start failing, `Referrer-Policy: no-referrer` and
 `Cross-Origin-Embedder-Policy: credentialless` are the first things to test. Both change
 what Cloudflare's iframe can see. Get the 6-digit error code from "Troubleshoot" first.
 
+## Found in the second pass
+
+### 30. Changing the password to the current one uses up the authenticator code
+`backend/app/modules/account/router.py:118-122`. `_check_code` saves the TOTP step
+*before* the check that the new password differs. A user who types the same password gets
+*"Choose a password different from the current one"*. When they retry with the same code,
+it fails with *"Code already used, wait for the next one"*. Do the cheap checks first.
+
+### 31. Password and code checks on account pages have no attempt limit
+`backend/app/modules/account/router.py:49-67`. Password change, deactivation and deletion
+re-check the password (and the code), but failures aren't counted anywhere. Someone who
+has a signed-in session (for example, a shared computer left signed in) can guess the
+password, or the 6-digit code, with no limit. These checks should count toward the same
+MFA failure budget and lockout that sign-in uses.
+
+### 32. Admin: bad `user_id` values
+`backend/app/modules/admin/router.py:202-300`. `user_id` is typed `str`. A value that isn't
+a UUID reaches Postgres and comes back as a 500. The "you can't demote or suspend yourself"
+check compares raw strings, so the admin's own id in upper case gets past it. Type it as
+`UUID`.
+
+### 33. Admin: raw exception text in the response
+`backend/app/modules/admin/router.py:243-250`. `detail=f"{error_prefix}: {exc}"` sends the
+Redis error text (hosts, ports) to the browser. Log it on the server and return a fixed
+message.
+
+### 34. Deleting a folder during an upload into it gives a 500
+`backend/app/modules/folders/router.py:163-194`. The files in the subtree are deleted, then
+the folder. `transfer_packages.folder_id` is `ON DELETE RESTRICT`, so a file created in
+between makes the second `DELETE` fail with an IntegrityError (500). Return a 409 ("Files
+were added while deleting, try again") instead.
+
+### 35. Unsaved trace results are lost on a deploy
+`backend/app/modules/forensics/router.py:273-283`. Results waiting to be saved are kept in
+a dict in the API process for an hour. A restart or deploy, which happens on every merge to
+staging, loses them, and "Save report" then says *"This trace has expired"*. Store them in
+Redis with the same TTL. (Not fixed in this pass: it needs care, because the result holds
+report data.)
+
+### 36. Abandoned trace uploads stay in storage
+`backend/app/modules/forensics/router.py:121-126`. `POST /forensics/upload-url` hands out a
+presigned URL for `forensics-staging/…`. The object is removed only after a trace runs. If
+the user uploads and then never runs the trace, the object stays. A MinIO lifecycle rule on
+the `forensics-staging/` prefix (for example, expire after 1 day) fixes this without code.
+
+### 37. Migrations are kept in two folders
+`backend/app/migrations_sql/` and `database/migrations/` hold the same files. `006` already
+differs (by a trailing blank line). The dev compose file loads one and the API the other,
+so a future change made to only one copy will apply differently in dev and staging. Keep
+one folder and point the other users at it.
+
+---
+
+## PR plan
+
+Each PR is opened from `claude/new-session-nofu1n`, merged into `main` with a merge commit
+(`scripts/resolve_release.sh` relies on first-parent history), and the branch is then
+restarted from `main` for the next one.
+
+| PR | Title | Fixes | Status |
+|----|-------|-------|--------|
+| A | Recipient share page: keep the link across reloads, friendlier code entry | #1, #10, #12, #13, #15 (link part), #11, #21 (show the wait) | Done |
+| B | Share downloads: free retries within a verified session, fair release, keep older code | #2, #3, #7, #9 | To do |
+| C | Sign-in, sign-up and reset flow fixes | #4, #18, #19, #24, #25, #26, #30 | To do |
+| D | Clear error messages, and the Turnstile failure path | #5, #14, #15 (upload part) | To do |
+| E | Uploads: cleanup of stuck files, session kept alive, size checks | #6, #17 | To do |
+| F | Sender share panel: expiry, default mode, copy link | #8, #22, #23 | To do |
+| G | In-page dialogs instead of `prompt` and `confirm` | #16 | To do |
+| H | Backend hardening: rename, account re-auth limits, admin ids, folder delete, test flake | #20, #28, #31, #32, #33, #34 | To do |
+
+**Not changed in this pass:** #27 (memory use: a known MVP limit), #29 (needs the
+tester's error code first), #35 and #36 (described above), #37 (needs a decision about
+which folder the Docker setup should use).
+
 ---
 
 ## Not covered
 
-I didn't review the admin panel, forensics and trace jobs, the watermark algorithm, or the
-worker and queue retry logic, beyond where the flows above touch them. None of the items
+The second pass covered the account, admin, folders, forensics router, email verification,
+migrations, and the worker's retry and acknowledgement handling. I still haven't reviewed
+the watermark algorithm or the trace jobs in depth. None of the items
 above has been reproduced in a browser yet. #1, #3, #4 and #12 are the quickest to confirm
 on a real phone.

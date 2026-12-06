@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { flushSync } from "react-dom";
 import { api, formatBytes } from "@/lib/api";
+import { askText } from "@/lib/dialog";
 import TraceReport, { DEFAULT_PRIVACY, type ReportPrivacy, type ReportVariant } from "./TraceReport";
 import { uploadAndTraceFile } from "./trace/TraceService";
 import { WatermarkSection } from "./trace/WatermarkSection";
@@ -315,7 +316,7 @@ export default function TracePanel({
 
   async function save() {
     if (!result) return;
-    const title = prompt("Name this report (optional)", result.analysis.file_name);
+    const title = await askText("Name this report (optional)", { initial: result.analysis.file_name, confirmLabel: "Save" });
     if (title === null) return;
     setSaving(true);
     try {

@@ -7,6 +7,7 @@ import { PageHead } from "@/components/Brand";
 import SharePanel from "@/components/SharePanel";
 import VerifyEmailBanner from "@/components/VerifyEmailBanner";
 import { api, post } from "@/lib/api";
+import { askConfirm, askText } from "@/lib/dialog";
 import { ConsentBanner } from "./components/ConsentBanner";
 import { FileRow } from "./components/FileRow";
 import { FolderRow } from "./components/FolderRow";
@@ -25,37 +26,39 @@ export default function DashboardPage() {
   );
 }
 
-function promptTrimmed(message: string, fallback?: string): string | null {
-  const value = prompt(message, fallback);
+async function promptTrimmed(message: string, fallback?: string): Promise<string | null> {
+  const value = await askText(message, { initial: fallback, confirmLabel: fallback ? "Rename" : "Create" });
   if (!value?.trim() || value === fallback) return null;
   return value;
 }
 
-function runCreateFolder(folderId: string | null, refresh: () => void, guard: (err: unknown) => void) {
-  const name = promptTrimmed("Folder name");
+async function runCreateFolder(folderId: string | null, refresh: () => void, guard: (err: unknown) => void) {
+  const name = await promptTrimmed("Folder name");
   if (!name) return;
   return post("/folders", { name, parent_id: folderId }).then(refresh).catch(guard);
 }
 
-function runRenameFolder(f: Folder, refresh: () => void, guard: (err: unknown) => void) {
-  const name = promptTrimmed("Rename folder", f.name);
+async function runRenameFolder(f: Folder, refresh: () => void, guard: (err: unknown) => void) {
+  const name = await promptTrimmed("Rename folder", f.name);
   if (!name) return;
   return api(`/folders/${f.folder_id}`, { method: "PATCH", body: JSON.stringify({ name }) }).then(refresh).catch(guard);
 }
 
-function runDeleteFolder(f: Folder, refresh: () => void, guard: (err: unknown) => void) {
-  if (!confirm(`Delete "${f.name}" and everything inside it? Files are crypto-shredded and share links stop working.`)) return;
+async function runDeleteFolder(f: Folder, refresh: () => void, guard: (err: unknown) => void) {
+  const message = `Delete "${f.name}" and everything inside it? Files are crypto-shredded and share links stop working.`;
+  if (!(await askConfirm(message, { confirmLabel: "Delete", danger: true }))) return;
   return api(`/folders/${f.folder_id}`, { method: "DELETE" }).then(refresh).catch(guard);
 }
 
-function runRenameFile(f: FileItem, refresh: () => void, guard: (err: unknown) => void) {
-  const name = promptTrimmed("Rename file", f.file_name);
+async function runRenameFile(f: FileItem, refresh: () => void, guard: (err: unknown) => void) {
+  const name = await promptTrimmed("Rename file", f.file_name);
   if (!name) return;
   return api(`/transfers/${f.package_id}`, { method: "PATCH", body: JSON.stringify({ file_name: name }) }).then(refresh).catch(guard);
 }
 
-function runDeleteFile(f: FileItem, refresh: () => void, guard: (err: unknown) => void) {
-  if (!confirm(`Delete ${f.file_name}? Share links stop working and the file is crypto-shredded.`)) return;
+async function runDeleteFile(f: FileItem, refresh: () => void, guard: (err: unknown) => void) {
+  const message = `Delete ${f.file_name}? Share links stop working and the file is crypto-shredded.`;
+  if (!(await askConfirm(message, { confirmLabel: "Delete", danger: true }))) return;
   return api(`/transfers/${f.package_id}`, { method: "DELETE" }).then(refresh).catch(guard);
 }
 

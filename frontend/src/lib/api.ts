@@ -14,15 +14,20 @@ export class ApiError extends Error {
   }
 }
 
-async function errorMessage(res: Response): Promise<string> {
-  let devDetail: string | null = null;
+/** The API's `detail`, a string or FastAPI's list of validation errors; null if none. */
+async function readDetail(res: Response): Promise<string | null> {
   try {
     const body = await res.json();
-    if (typeof body.detail === "string") devDetail = body.detail;
-    else if (Array.isArray(body.detail)) devDetail = body.detail.map((d: { msg: string }) => d.msg).join("; ");
+    if (typeof body.detail === "string") return body.detail;
+    if (Array.isArray(body.detail)) return body.detail.map((d: { msg: string }) => d.msg).join("; ");
   } catch {
     /* not JSON */
   }
+  return null;
+}
+
+async function errorMessage(res: Response): Promise<string> {
+  const devDetail = await readDetail(res);
 
   if (res.status === 504) {
     return "The request timed out. Please try again shortly.";

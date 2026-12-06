@@ -19,41 +19,64 @@ type DialogProps = {
   onClose: (value: string | null) => void;
 };
 
-function InPageDialog({ message, input, confirmLabel, danger, onClose }: DialogProps) {
-  const [value, setValue] = useState(input?.initial ?? "");
-  const titleId = useId();
-  const firstRef = useRef<HTMLInputElement & HTMLButtonElement>(null);
-
+/** Focus the first control (selecting its text), close on Escape, and give focus back
+ *  to where it was when the dialog goes. */
+function useDialogFocus(firstRef: React.RefObject<HTMLInputElement & HTMLButtonElement | null>,
+                        onClose: (value: string | null) => void) {
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
-    firstRef.current?.focus();
-    firstRef.current?.select?.();
+    const first = firstRef.current;
+    first?.focus();
+    if (first instanceof HTMLInputElement) first.select();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose(null);
     };
     document.addEventListener("keydown", onKey);
     return () => {
       document.removeEventListener("keydown", onKey);
-      previous?.focus?.();
+      previous?.focus();
     };
-  }, [onClose]);
+  }, [firstRef, onClose]);
+}
+
+function DialogButtons({ confirmLabel, danger, confirmRef, onCancel }: {
+  confirmLabel: string;
+  danger?: boolean;
+  confirmRef?: React.Ref<HTMLButtonElement>;
+  onCancel: () => void;
+}) {
+  return (
+    <div className="row" style={{ justifyContent: "flex-end" }}>
+      <button type="button" className="btn secondary" onClick={onCancel}>Cancel</button>
+      <button ref={confirmRef} className={danger ? "btn danger-solid" : "btn"}>{confirmLabel}</button>
+    </div>
+  );
+}
+
+function InPageDialog({ message, input, confirmLabel, danger, onClose }: DialogProps) {
+  const [value, setValue] = useState(input?.initial ?? "");
+  const titleId = useId();
+  const firstRef = useRef<HTMLInputElement & HTMLButtonElement>(null);
+  useDialogFocus(firstRef, onClose);
 
   function submit(e: React.FormEvent) {
     e.preventDefault();
     onClose(input ? value : "ok");
   }
 
+  function onBackdrop(e: React.MouseEvent) {
+    if (e.target === e.currentTarget) onClose(null);
+  }
+
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose(null)}>
+    <div className="modal-backdrop" onMouseDown={onBackdrop}>
       <form className="modal-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId} onSubmit={submit}>
         <p id={titleId} style={{ margin: 0 }}>{message}</p>
         {input && (
           <input ref={firstRef} aria-labelledby={titleId} value={value} onChange={(e) => setValue(e.target.value)} />
         )}
-        <div className="row" style={{ justifyContent: "flex-end" }}>
-          <button type="button" className="btn secondary" onClick={() => onClose(null)}>Cancel</button>
-          <button ref={input ? undefined : firstRef} className={danger ? "btn danger-solid" : "btn"}>{confirmLabel}</button>
-        </div>
+        <DialogButtons confirmLabel={confirmLabel} danger={danger} onCancel={() => onClose(null)}
+                       confirmRef={input ? undefined : firstRef} />
       </form>
     </div>
   );
